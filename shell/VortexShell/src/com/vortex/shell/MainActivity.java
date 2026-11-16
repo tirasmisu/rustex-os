@@ -1,14 +1,18 @@
 package com.vortex.shell;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.view.KeyEvent;
-import android.view.WindowManager;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Stage 1 shell.
@@ -21,6 +25,13 @@ import android.view.WindowManager;
  * plus a D-pad. Every screen must be reachable without touching the screen.
  */
 public class MainActivity extends Activity {
+
+    private static final int REQ_PERMS = 41;
+    private static final String[] NEEDED = {
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.SEND_SMS,
+    };
 
     private ShellView view;
     private int batteryPct = -1;
@@ -61,6 +72,36 @@ public class MainActivity extends Activity {
                 new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (sticky != null) {
             batteryReceiver.onReceive(this, sticky);
+        }
+
+        requestNeededPermissions();
+    }
+
+    /**
+     * Ask for contacts/SMS access once.
+     *
+     * The permission dialog is a normal focusable dialog, so the D-pad works on
+     * it even though the phone has no touchscreen. Everything in the shell
+     * degrades gracefully if these are refused, so a refusal is not fatal.
+     */
+    private void requestNeededPermissions() {
+        List<String> missing = new ArrayList<>();
+        for (String p : NEEDED) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                missing.add(p);
+            }
+        }
+        if (!missing.isEmpty()) {
+            requestPermissions(missing.toArray(new String[0]), REQ_PERMS);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_PERMS && view != null) {
+            view.onPermissionsChanged();
         }
     }
 
