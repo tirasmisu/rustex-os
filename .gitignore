@@ -1,0 +1,24 @@
+# dumps and build artifacts
+*.bin
+*.img
+*.rar
+*.zip
+*.apk
+*.apex
+*.dtb.bak
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# android
+.gradle/
+.idea/
+build/
+local.properties
+*.keystore
+
+# os
+Thumbs.db
+.DS_Store

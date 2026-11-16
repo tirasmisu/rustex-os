@@ -1,0 +1,108 @@
+# VortexOS
+
+A phone OS for the Vortex V3, written from the top down, on hardware that no one
+has ever ported anything to.
+
+## The one rule
+
+**Everything above the modem is ours. The modem is not.**
+
+The MT6739 baseband firmware and its IMS/VoLTE stack are closed. US carriers no
+longer run 2G or 3G, so voice is IMS or it is nothing. Any OS that does not go
+through the stock `vendor` telephony stack makes zero calls — including 911.
+
+So the architecture is fixed:
+
+```
+your UI, your apps, your framework, your init, your kernel
+──────────────────────────── your code above this line ────
+vendor HALs + RIL + IMS + modem firmware   (closed, kept)
+MT6739 preloader / LK / ATF                (closed, kept)
+```
+
+That boundary is not a compromise on "writing everything". It is the difference
+between an OS and a brick.
+
+## Stages
+
+Each stage is shippable on its own. Each one increases the fraction of the
+phone that is your code.
+
+### Stage 0 — know the target
+**Done / in progress.** Full partition dump, GPT decoded, `super` layout
+decoded, base device tree extracted and decompiled.
+
+- `tools/dumpinfo.py` — GPT + Android LP metadata + DTBO, pure Python
+- `tools/fdt.py` — find/extract/decompile device trees, no `dtc` needed
+- `docs/HARDWARE.md` — the decoded machine
+
+Exit: panel + touch + keymap identified from the running phone.
+
+### Stage 1 — write the shell
+Your own home screen, dialer, SMS, contacts, settings, camera UI, lock screen.
+Installed over stock as ordinary apps; no flashing, fully reversible.
+
+Constraints that drive the design: 240×320, no touch, numeric keypad + D-pad,
+2 GB RAM, 1000 mAh. Every screen must be reachable with 12 keys.
+
+Exit: you can use the phone for a day without ever seeing the stock launcher.
+
+### Stage 2 — write the system image
+Compile Android 11 for `arm64` yourself, strip it to telephony + your apps,
+replace the boot animation, drop GMS entirely. Flash into `system_a`, keep
+`vendor_a` untouched, keep the stock kernel.
+
+Exit: `fastboot reboot` lands in an OS you built, calls still work.
+
+### Stage 3 — write the kernel
+Obtain MT6739 kernel source (a GPL drop from a sibling MT6739 device, since
+Vortex published none), build it against the DTBs we extracted, boot it.
+
+Exit: your `zImage` boots, display and keypad work, modem still enumerates.
+
+### Stage 4 — write everything
+Replace the Android framework with a minimal one of your own, or drop to a
+Linux userspace (Halium-style) with your own compositor, and keep telephony by
+proxying through the vendor RIL.
+
+Exit: the running system contains no code you did not choose.
+
+## Repo layout
+
+```
+tools/       dump parsers, device tree tools, device probe
+firmware/    extracted artifacts from the dump (base.dtb, base.dts)
+docs/        hardware, roadmap, decoded reports
+shell/       Stage 1 Android apps
+```
+
+## Tooling
+
+```powershell
+# whole dump report (GPT, super, DTBO) + JSON
+python tools/dumpinfo.py --dump C:\Users\edu09\Downloads\vortexv3dump --json docs/dump.json
+
+# device tree
+python tools/fdt.py scan  C:\Users\edu09\Downloads\vortexv3dump\boot_a.bin
+python tools/fdt.py extract C:\Users\edu09\Downloads\vortexv3dump\boot_a.bin --out firmware/base.dtb --dts firmware/base.dts
+python tools/fdt.py summary firmware/base.dtb
+python tools/fdt.py nodes firmware/base.dtb --grep lcm
+
+# pull the unknown hardware facts off the phone
+powershell -File tools/probe.ps1
+```
+
+## Status
+
+- [x] backup verified, partition map decoded
+- [x] `super` headroom confirmed (~900 MiB free)
+- [x] base DTB decompiled, PMIC/display/keypad/camera identified
+- [ ] panel + touch controller identified on-device
+- [ ] Stage 1 shell
+
+## Safety
+
+`super`, `boot_a`, `lk_a`, `tee_a`, `nvram`, `nvdata`, `proinfo`, `seccfg` are
+backed up in `Downloads\vortexv3dump`. Do not flash anything until
+`tools/probe.ps1` has recorded the live partition table and `nvram`/`nvdata`
+hashes — losing `nvram` loses IMEI, and losing `nvdata` loses calibration.
