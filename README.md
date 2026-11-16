@@ -111,9 +111,11 @@ powershell -File tools/probe.ps1
 - [x] kernel source registry + verification gate (`docs/KERNEL-SOURCES.md`)
 - [x] LK source tree located; orange-state screen traced to source
 - [x] panel + keymap + hinge identified on-device; no touchscreen exists
-- [ ] panel driver source does not exist publicly — must be written
+- [x] **panel init sequences recovered** from the kernel binary for both
+      controllers (`firmware/lcm/`), geometry confirmed 240x320 three ways
+- [ ] panel driver: which controller is active, and the DBI bus config
 - [ ] WSL toolchain activation (needs a reboot)
-- [ ] Stage 1 shell
+- [ ] Stage 1 shell — home, dialer, About working on-device
 
 ## Safety
 
