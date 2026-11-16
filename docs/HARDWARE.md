@@ -50,32 +50,69 @@ Consequences, all of which are load-bearing:
 
 ## Display: DBI, not DSI
 
-The panel controllers came out of the stock kernel and LK binaries, not the spec
-sheet. Strings present in both:
+Confirmed on the live device:
 
 ```
-st7789p3_dbi_4wire
-gc9305_dbi_c_4wire
-st7789_suspend / st7789_resume
+/sys/class/graphics/fb0/name          -> mtkfb
+/sys/class/graphics/fb0/virtual_size  -> 256,960     # pitch 256, 3x320 buffers
+wm size                               -> Physical size: 240x320
+wm density                            -> Physical density: 120 (override 102)
+dmesg                                 -> [DISP]lcm 2 data pin        # DBI 4-wire
 ```
 
-And the DTB has `dbi0@14013000 { compatible = "mediatek,dbi0"; }` with
-`disp_dbi0_sof` / `disp_dbi0_frame_done` interrupts, while `dsi0@14012000` is
-present but unused by the panel path.
+Only two panel drivers exist in the stock kernel and LK:
 
-Both controllers are native 240×320, so the main panel is one of them and the
-96×128 outer display is the other (or a windowed region of it). Which is which
-is the one thing dmesg will settle:
-
-```bash
-adb shell dmesg | grep -i "\[LCM\] name"
+```
+st7789p3_dbi_4wire        1 hit in LK, 1 hit in vmlinux
+gc9305_dbi_c_4wire        1 hit in LK, 1 hit in vmlinux
 ```
 
-Why this matters for Stage 3: a DBI panel needs `st7789`-family init, not a DSI
-video-mode setup, and the framebuffer path is `dbi0` not `dsi0`. A kernel built
-from the generic reference DTS (`firmware/kernel-ref/`) points at
-`nt35521_hd_dsi_vdo_truly_nt50358` at **1280×720** — that's a different board's
-panel and it will give a black screen here.
+### The `lcmname` property is a lie
+
+`/sys/firmware/devicetree/base/chosen/atag,videolfb-lcmname` says:
+
+```
+nt35521_hd_dsi_vdo_truly_nt50358_drv
+```
+
+That string appears **0 times** in both LK and the kernel binary: it is a
+leftover default from a MediaTek reference board whose driver was never
+compiled in. `atag,videolfb-islcmfound = 00 00 00 01`, so a real driver *was*
+matched — it just isn't the one the name claims. Both DBI drivers are enabled,
+and the panel is 240×320, which is native for ST7789 and GC9305.
+
+Consequence for Stage 3: do **not** copy `CONFIG_CUSTOM_KERNEL_LCM` from the
+reference defconfig (`nt35521...`, a 720p DSI panel). Keep both DBI drivers and
+the 240×320 geometry, and let LK select at boot exactly as stock does.
+
+### Outer display
+
+Handled in userspace by `com.along.sublcm` (`/system/app/SubLcm/SubLcm.apk`),
+not by the kernel. That is why there is no second framebuffer node.
+
+## Keypad (`/system/usr/keylayout/mtk-kpd.kl`)
+
+The full physical map, read off the device:
+
+| Key | Linux code | Android |
+|---|---|---|
+| number row | 2–11 | `1`–`0` |
+| `*` / `#` | 227 / 228, 523 | `STAR` / `POUND` |
+| Call / hang up | 231, 61 / 107, 62 | `CALL` / `ENDCALL` |
+| Soft right | 230, 60 | `SOFT_RIGHT` |
+| Menu | 229, 139, 59 | `MENU` |
+| Back | 158 | `BACK` |
+| D-pad | 103 / 108 / 105 / 106 | `DPAD_UP/DOWN/LEFT/RIGHT` |
+| Select | 232, 28 | `DPAD_CENTER` |
+| Home | 102 | `HOME` |
+| **Hinge open** | **100** | **`ALT_RIGHT`** |
+| **Hinge close** | **56** | **`ALT_LEFT`** |
+| Volume | 115 / 114 | `VOLUME_UP/DOWN` |
+| Power | 116 | `POWER` |
+| Camera | 212, 256 | `CAMERA` |
+
+Hinge detection is the two ALT codes — which is exactly what the existing
+`vortex_flip_chime` accessibility service listens for.
 
 ## Partition map (from `gpt.bin`)
 
@@ -149,21 +186,30 @@ androidboot.hardware=mt6739 maxcpus=8`.
 
 ## Still unknown — read it off the running phone
 
-The base DT does not name the panel or the touch controller: MTK selects the
-LCM driver at runtime (`disp_lcm_probe`) and the touch driver via `tpd`. Get
-them with the phone attached:
+Live access is working. `adb root` succeeds (the build is `userdebug`, SELinux
+`Enforcing`), so no Magisk is needed for probing.
 
 ```bash
-adb root                     # Magisk is installed
-adb shell dmesg | grep -i -E "lcm|panel|tpd|touch"
-adb shell getprop | grep -i -E "lcm|product|build"
-adb shell dumpsys input | grep -i -A3 keypad
-adb shell getevent -pl    # exact key codes the keypad sends
-adb shell dumpsys display | grep -i -E "mDisplayId|real|96x128"
+powershell -File tools/probe.ps1        # full report -> docs/device-report.txt
 ```
 
-`tools/probe.ps1` collects all of this plus the package list, partition layout
-and input map into `docs/device-report.txt` in one shot.
+## Getting adb to see the phone on Windows (solved)
+
+Symptom: phone enumerated fine, WinUSB driver healthy, correct ADB interface
+GUID registered — but `adb devices` stayed empty, and the adb server traced
+nothing but `usb_cleanup_handle`.
+
+Cause: Windows had bound the **whole composite device** (`0E8D:201C`, PTP on
+interface 0 + ADB on interface 1) to WinUSB as a single node. adb inspects
+interface 0, finds PTP (class 0x06), and silently drops the device.
+
+Fix that worked: send one raw CNXN over the ADB interface with libusb. adbd
+re-enumerated as a proper composite (`0E8D:201D`) and Windows split it into
+`MI_00` (WPD) + `MI_01` (Android Composite ADB Interface), after which adb
+attached normally.
+
+`tools/adbdirect.py` automates that path and works even when the adb server
+cannot see the device.
 
 ## Backup integrity notes
 

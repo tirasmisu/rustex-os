@@ -1,0 +1,1307 @@
+﻿Vortex V3 device probe
+generated: 2026-11-16 15:43:07 -05:00
+host:      EDUARDO-DESKTOP
+adb:       Android Debug Bridge version 1.0.41
+device:    VTXV300002554	device
+root:      no
+
+==============================================================================
+## identity
+==============================================================================
+
+--- build fingerprint
+    $ getprop ro.build.fingerprint
+google/pixel/pixel:10/QP1A.190711.020/5839501:user/release-keys
+
+--- key props
+    $ getprop | grep -E "ro.product|ro.build.version|ro.config|ro.debuggable|ro.secure|ro.adb|ro.boot"
+[ro.boot.atm]: [disabled]
+[ro.boot.avb_version]: [1.1]
+[ro.boot.boot_devices]: [bootdevice,soc/11230000.mmc,11230000.mmc]
+[ro.boot.bootreason]: [reboot]
+[ro.boot.dtb_idx]: [0]
+[ro.boot.dtbo_idx]: [0]
+[ro.boot.dynamic_partitions]: [true]
+[ro.boot.flash.locked]: [0]
+[ro.boot.force_normal_boot]: [1]
+[ro.boot.hardware]: [mt6739]
+[ro.boot.meta_log_disable]: [0]
+[ro.boot.mode]: [normal]
+[ro.boot.serialno]: [VTXV300002554]
+[ro.boot.slot]: [a]
+[ro.boot.slot_suffix]: [_a]
+[ro.boot.vbmeta.avb_version]: [1.1]
+[ro.boot.vbmeta.device_state]: [unlocked]
+[ro.boot.vbmeta.digest]: [1d678aa7a524787a1c45b60e128b226629b7e225a1274a6b0be383e88355cba2]
+[ro.boot.vbmeta.hash_alg]: [sha256]
+[ro.boot.vbmeta.size]: [8832]
+[ro.boot.verifiedbootstate]: [orange]
+[ro.boot.veritymode]: [eio]
+[ro.boot.veritymode.managed]: [yes]
+[ro.bootimage.build.date]: [Wed Nov 26 15:15:31 CST 2025]
+[ro.bootimage.build.date.utc]: [1764141331]
+[ro.bootimage.build.fingerprint]: [google/pixel/pixel:10/QP1A.190711.020/5839501:user/release-keys]
+[ro.bootloader]: [unknown]
+[ro.bootmode]: [normal]
+[ro.build.version.all_codenames]: [REL]
+[ro.build.version.base_os]: []
+[ro.build.version.codename]: [REL]
+[ro.build.version.incremental]: [mp1k61v164bspP4]
+[ro.build.version.min_supported_target_sdk]: [23]
+[ro.build.version.preview_sdk]: [0]
+[ro.build.version.preview_sdk_fingerprint]: [REL]
+[ro.build.version.release]: [11]
+[ro.build.version.release_or_codename]: [11]
+[ro.build.version.sdk]: [30]
+[ro.build.version.security_patch]: [2022-12-05]
+[ro.config.alarm_alert]: [Alarm_Classic.ogg]
+[ro.config.low_ram]: [true]
+[ro.config.notification_sound]: [OnTheHunt.ogg]
+[ro.config.per_app_memcg]: [false]
+[ro.config.ringtone]: [Ring_Synth_04.ogg]
+[ro.debuggable]: [1]
+[ro.product.board]: [k39tv1_bsp_1g]
+[ro.product.brand]: [Vortex]
+[ro.product.build.date]: [Wed Nov 26 15:15:31 CST 2025]
+[ro.product.build.date.utc]: [1764141331]
+[ro.product.build.fingerprint]: [Inco/eco_s/eco_s:8.1.0/O11019/1545360258:user/release-keys]
+[ro.product.build.id]: [O11019]
+[ro.product.build.tags]: [release-keys]
+[ro.product.build.type]: [userdebug]
+[ro.product.build.version.incremental]: [mp1k61v164bspP4]
+[ro.product.build.version.release]: [11]
+[ro.product.build.version.release_or_codename]: [11]
+[ro.product.build.version.sdk]: [30]
+[ro.product.cpu.abi]: [armeabi-v7a]
+[ro.product.cpu.abi2]: [armeabi]
+[ro.product.cpu.abilist]: [armeabi-v7a,armeabi]
+[ro.product.cpu.abilist32]: [armeabi-v7a,armeabi]
+[ro.product.cpu.abilist64]: []
+[ro.product.device]: [V3]
+[ro.product.first_api_level]: [30]
+[ro.product.locale]: [en-US]
+[ro.product.manufacturer]: [Vortex]
+[ro.product.model]: [V3]
+[ro.product.name]: [V3]
+[ro.product.odm.brand]: [Vortex]
+[ro.product.odm.device]: [V3]
+[ro.product.odm.manufacturer]: [Vortex]
+[ro.product.odm.model]: [V3]
+[ro.product.odm.name]: [V3]
+[ro.product.product.brand]: [Vortex]
+[ro.product.product.device]: [V3]
+[ro.product.product.manufacturer]: [Vortex]
+[ro.product.product.model]: [V3]
+[ro.product.product.name]: [V3]
+[ro.product.property_source_order]: [odm,vendor,product,system]
+[ro.product.system.brand]: [Vortex]
+[ro.product.system.device]: [V3]
+[ro.product.system.manufacturer]: [Vortex]
+[ro.product.system.model]: [V3]
+[ro.product.system.name]: [V3]
+[ro.product.system_ext.brand]: [Vortex]
+[ro.product.system_ext.device]: [V3]
+[ro.product.system_ext.manufacturer]: [Vortex]
+[ro.product.system_ext.model]: [V3]
+[ro.product.system_ext.name]: [V3]
+[ro.product.vendor.brand]: [Vortex]
+[ro.product.vendor.device]: [V3]
+[ro.product.vendor.manufacturer]: [Vortex]
+[ro.product.vendor.model]: [V3]
+[ro.product.vendor.name]: [V3]
+[ro.product.vndk.version]: [30]
+[ro.secure]: [1]
+
+--- soc / board
+    $ getprop | grep -E "ro.hardware|ro.board|ro.soc|ro.mediatek|ro.vendor.mediatek"
+[ro.board.platform]: [mt6739]
+[ro.hardware]: [mt6739]
+[ro.hardware.egl]: [mtk]
+[ro.mediatek.rsc_name]: [default]
+[ro.mediatek.version.branch]: [alps-mp-r0.mssi1]
+[ro.mediatek.wlan.p2p]: [1]
+[ro.mediatek.wlan.wsc]: [1]
+[ro.vendor.mediatek.version.branch]: [alps-mp-r0.mp1]
+[ro.vendor.mediatek.version.release]: [alps-mp-r0.mp1-V8.412.1_along.us.r0mp1.k61v1.64.bsp_P4]
+
+--- kernel
+    $ uname -a
+Linux localhost 4.14.186 #1 SMP PREEMPT Wed Nov 26 15:46:12 CST 2025 armv7l
+
+--- cmdline
+    $ cat /proc/cmdline
+adb.exe : cat: /proc/cmdline: Permission denied
+At C:\Users\edu09\Documents\VortexOS\tools\probe.ps1:40 char:12
++     $out = & adb shell $wrapped 2>&1
++            ~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (cat: /proc/cmdline: Permission denied:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+--- uptime / boot reason
+    $ uptime; cat /proc/bootprof 2>/dev/null | head -5
+ 15:43:55 up 5 days, 19:45,  0 users,  load average: 18.50, 18.49, 18.84
+
+==============================================================================
+## display
+==============================================================================
+
+--- wm size / density
+    $ wm size; wm density
+Physical size: 240x320
+Physical density: 120
+Override density: 102
+
+--- lcm + panel from dmesg
+    $ dmesg 2>/dev/null | grep -iE "lcm|panel|disp_lcm|ddp" | head -40
+(no output)
+
+--- physical displays
+    $ dumpsys display | grep -iE "mDisplayId|DisplayDeviceInfo|real [0-9]|uniqueId" | head -30
+  mViewports=[DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=0, uniqueId='local:0', physicalPort=0, orientation=0, logicalFrame=Rect(0, 0 - 240, 320), physicalFrame=Rect(0, 0 - 240, 320), deviceWidth=240, deviceHeight=320}]
+  DisplayDeviceInfo{"Built-in Screen": uniqueId="local:0", 240 x 320, modeId 1, defaultModeId 1, supportedModes [{id=1, width=240, height=320, fps=60.0}], colorMode 0, supportedColorModes [0], HdrCapabilities HdrCapabilities{mSupportedHdrTypes=[], mMaxLuminance=500.0, mMaxAverageLuminance=500.0, mMinLuminance=0.0}, allmSupported false, gameContentTypeSupported false, density 120, 160.0 x 160.0 dpi, appVsyncOff 8300000, presDeadline 9366667, touch INTERNAL, rotation 0, type INTERNAL, address {port=0}, deviceProductInfo null, state ON, FLAG_DEFAULT_DISPLAY, FLAG_ROTATES_WITH_CONTENT, FLAG_SECURE, FLAG_SUPPORTS_PROTECTED_BUFFERS}
+    mUniqueId=local:0
+mDisplayId=0
+    mBaseDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, FLAG_SECURE, FLAG_SUPPORTS_PROTECTED_BUFFERS, FLAG_TRUSTED, real 240 x 320, largest app 240 x 320, smallest app 240 x 320, appVsyncOff 8300000, presDeadline 9366667, mode 1, defaultMode 1, modes [{id=1, width=240, height=320, fps=60.0}], hdrCapabilities HdrCapabilities{mSupportedHdrTypes=[], mMaxLuminance=500.0, mMaxAverageLuminance=500.0, mMinLuminance=0.0}, minimalPostProcessingSupported false, rotation 0, state ON, type INTERNAL, uniqueId "local:0", app 240 x 320, density 120 (160.0 x 160.0) dpi, layerStack 0, colorMode 0, supportedColorModes [0], address {port=0}, deviceProductInfo null, removeMode 0}
+    mOverrideDisplayInfo=DisplayInfo{"Built-in Screen", displayId 0, FLAG_SECURE, FLAG_SUPPORTS_PROTECTED_BUFFERS, FLAG_TRUSTED, real 240 x 320, largest app 289 x 277, smallest app 240 x 218, appVsyncOff 8300000, presDeadline 9366667, mode 1, defaultMode 1, modes [{id=1, width=240, height=320, fps=60.0}], hdrCapabilities HdrCapabilities{mSupportedHdrTypes=[], mMaxLuminance=500.0, mMaxAverageLuminance=500.0, mMinLuminance=0.0}, minimalPostProcessingSupported false, rotation 0, state ON, type INTERNAL, uniqueId "local:0", app 240 x 296, density 102 (160.0 x 160.0) dpi, layerStack 0, colorMode 0, supportedColorModes [0], address {port=0}, deviceProductInfo null, removeMode 0}
+
+--- backlight nodes
+    $ ls -l /sys/class/leds/ 2>/dev/null; ls /sys/class/backlight/ 2>/dev/null
+(no output)
+
+--- rotation
+    $ getprop ro.sf.hwrotation; getprop persist.sys.rotation
+(no output)
+
+==============================================================================
+## input
+==============================================================================
+
+--- input devices
+    $ getevent -pl
+add device 1: /dev/input/event1
+  name:     "HALL"
+  events:
+    KEY (0001): KEY_LEFTALT           KEY_RIGHTALT          KEY_POWER            
+  input props:
+    <none>
+add device 2: /dev/input/event0
+  name:     "mtk-kpd"
+  events:
+    KEY (0001): KEY_1                 KEY_2                 KEY_3                 KEY_4                
+                KEY_5                 KEY_6                 KEY_7                 KEY_8                
+                KEY_9                 KEY_0                 KEY_ENTER             KEY_UP               
+                KEY_LEFT              KEY_RIGHT             KEY_DOWN              KEY_VOLUMEDOWN       
+                KEY_VOLUMEUP          KEY_POWER             KEY_MENU              KEY_MAIL             
+                KEY_BACK              KEY_SEARCH            KEY_SWITCHVIDEOMODE   KEY_SEND             
+                BTN_MISC              BTN_1                 KEY_OK                KEY_NUMERIC_POUND    
+  input props:
+    <none>
+
+--- input dump (keyboard/keys)
+    $ dumpsys input | grep -iE "Device [0-9]+:|classes|KEY|keyboard|KeyLayout" | head -60
+  BuiltInKeyboardId: -2
+      Classes: 0x40000023
+      KeyLayoutFile: /system/usr/keylayout/Generic.kl
+      KeyCharacterMapFile: /system/usr/keychars/Virtual.kcm
+      HaveKeyboardLayoutOverlay: false
+      Classes: 0x00000001
+      KeyLayoutFile: /system/usr/keylayout/Generic.kl
+      KeyCharacterMapFile: /system/usr/keychars/Generic.kcm
+      HaveKeyboardLayoutOverlay: false
+      Classes: 0x00000021
+      KeyLayoutFile: /system/usr/keylayout/mtk-kpd.kl
+      KeyCharacterMapFile: /system/usr/keychars/Generic.kcm
+      HaveKeyboardLayoutOverlay: false
+  Device 3: HALL
+    KeyboardType: 1
+    Keyboard Input Mapper:
+        HandlesKeyRepeat: false
+      KeyboardType: 1
+      KeyDowns: 0 keys currently down
+  Device 2: mtk-kpd
+    KeyboardType: 1
+    Keyboard Input Mapper:
+        HandlesKeyRepeat: false
+      KeyboardType: 1
+      KeyDowns: 0 keys currently down
+    KeyboardType: 2
+    Keyboard Input Mapper:
+        HandlesKeyRepeat: false
+      KeyboardType: 2
+      KeyDowns: 0 keys currently down
+    VirtualKeyQuietTime: 0.0ms
+      0: name='Window{3e25ddf u0 NavigationBar0}', displayId=0, portalToDisplayId=-1, paused=false, hasFocus=false, hasWallpaper=false, visible=false, canReceiveKeys=false, flags=0x21840068, type=0x000007e3, frame=[0,320][240,344], globalScale=1.000000, windowScale=(1.000000,1.000000), touchableRegion=[0,320][240,344], inputFeatures=0x00000000, ownerPid=1182, ownerUid=10150, dispatchingTimeout=5000ms
+      1: name='Window{62a6689 u0 StatusBar}', displayId=0, portalToDisplayId=-1, paused=false, hasFocus=false, hasWallpaper=false, visible=false, canReceiveKeys=false, flags=0x81800008, type=0x000007d0, frame=[0,0][240,22], globalScale=1.000000, windowScale=(1.000000,1.000000), touchableRegion=[0,0][240,22], inputFeatures=0x00000000, ownerPid=1182, ownerUid=10150, dispatchingTimeout=5000ms
+      2: name='Window{1c841a9 u0 Toast}', displayId=0, portalToDisplayId=-1, paused=false, hasFocus=false, hasWallpaper=false, visible=true, canReceiveKeys=false, flags=0x01000098, type=0x000007d5, frame=[30,225][210,281], globalScale=1.000000, windowScale=(1.000000,1.000000), touchableRegion=[30,225][210,281], inputFeatures=0x00000008, ownerPid=1182, ownerUid=10150, dispatchingTimeout=5000ms
+      3: name='Window{5b477c7 u0 com.example.razrlauncher/com.example.razrlauncher.MainActivity}', displayId=0, portalToDisplayId=-1, paused=false, hasFocus=true, hasWallpaper=false, visible=true, canReceiveKeys=true, flags=0x81810120, type=0x00000001, frame=[0,0][240,320], globalScale=1.000000, windowScale=(1.000000,1.000000), touchableRegion=[0,0][240,320], inputFeatures=0x00000000, ownerPid=1846, ownerUid=10167, dispatchingTimeout=5000ms
+      4: name='Window{82a5090 u0 com.android.systemui.ImageWallpaper}', displayId=0, portalToDisplayId=-1, paused=false, hasFocus=false, hasWallpaper=false, visible=false, canReceiveKeys=false, flags=0x00014318, type=0x000007dd, frame=[0,0][240,320], globalScale=1.000000, windowScale=(1.000000,1.000000), touchableRegion=[0,0][240,320], inputFeatures=0x00000000, ownerPid=1182, ownerUid=10150, dispatchingTimeout=5000ms
+    KeyEvent(eventTime=43139628284000, deviceId=3, source=0x00000101, displayId=-1, action=DOWN, flags=0x00000008, keyCode=57, scanCode=56, metaState=0x00000012, repeatCount=0), policyFlags=0x22000000, age=1247554ms
+    KeyEvent(eventTime=43139628327000, deviceId=3, source=0x00000101, displayId=-1, action=UP, flags=0x00000008, keyCode=57, scanCode=56, metaState=0x00000000, repeatCount=0), policyFlags=0x22000000, age=1247554ms
+    KeyEvent(eventTime=44314646283000, deviceId=3, source=0x00000101, displayId=-1, action=DOWN, flags=0x00000008, keyCode=58, scanCode=100, metaState=0x00000022, repeatCount=0), policyFlags=0x02000000, age=72536ms
+    KeyEvent(eventTime=44314646439000, deviceId=3, source=0x00000101, displayId=-1, action=UP, flags=0x00000008, keyCode=58, scanCode=100, metaState=0x00000000, repeatCount=0), policyFlags=0x22000000, age=72536ms
+  ReplacedKeys: <empty>
+    KeyRepeatDelay: 50ms
+    KeyRepeatTimeout: 400ms
+
+--- keylayout files
+    $ ls -l /system/usr/keylayout /vendor/usr/keylayout 2>/dev/null
+total 620
+-rw-r--r-- 1 root root  163 2025-11-26 02:42 ACCDET.kl
+-rw-r--r-- 1 root root  811 2025-11-26 02:42 AVRCP.kl
+-rw-r--r-- 1 root root 9232 2025-11-26 02:42 Generic.kl
+-rw-r--r-- 1 root root  810 2025-11-26 02:42 Vendor_0079_Product_0011.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_0079_Product_18d4.kl
+-rw-r--r-- 1 root root 1645 2025-11-26 02:42 Vendor_044f_Product_b326.kl
+-rw-r--r-- 1 root root 1543 2025-11-26 02:42 Vendor_045e_Product_028e.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_045e_Product_028f.kl
+-rw-r--r-- 1 root root 1548 2025-11-26 02:42 Vendor_045e_Product_02a1.kl
+-rw-r--r-- 1 root root 1568 2025-11-26 02:42 Vendor_045e_Product_02d1.kl
+-rw-r--r-- 1 root root 1568 2025-11-26 02:42 Vendor_045e_Product_02dd.kl
+-rw-r--r-- 1 root root 1402 2025-11-26 02:42 Vendor_045e_Product_02e0.kl
+-rw-r--r-- 1 root root 1341 2025-11-26 02:42 Vendor_045e_Product_02e3.kl
+-rw-r--r-- 1 root root 1568 2025-11-26 02:42 Vendor_045e_Product_02ea.kl
+-rw-r--r-- 1 root root 1772 2025-11-26 02:42 Vendor_045e_Product_02fd.kl
+-rw-r--r-- 1 root root 1567 2025-11-26 02:42 Vendor_045e_Product_0b12.kl
+-rw-r--r-- 1 root root 1416 2025-11-26 02:42 Vendor_046d_Product_b501.kl
+-rw-r--r-- 1 root root 1027 2025-11-26 02:42 Vendor_046d_Product_c216.kl
+-rw-r--r-- 1 root root  943 2025-11-26 02:42 Vendor_046d_Product_c219.kl
+-rw-r--r-- 1 root root  925 2025-11-26 02:42 Vendor_046d_Product_c21d.kl
+-rw-r--r-- 1 root root 1639 2025-11-26 02:42 Vendor_046d_Product_c21e.kl
+-rw-r--r-- 1 root root  950 2025-11-26 02:42 Vendor_046d_Product_c21f.kl
+-rw-r--r-- 1 root root 1649 2025-11-26 02:42 Vendor_046d_Product_c242.kl
+-rw-r--r-- 1 root root 1325 2025-11-26 02:42 Vendor_046d_Product_c294.kl
+-rw-r--r-- 1 root root 1392 2025-11-26 02:42 Vendor_046d_Product_c299.kl
+-rw-r--r-- 1 root root 2793 2025-11-26 02:42 Vendor_046d_Product_c532.kl
+-rw-r--r-- 1 root root 1560 2025-11-26 02:42 Vendor_054c_Product_0268.kl
+-rw-r--r-- 1 root root 1411 2025-11-26 02:42 Vendor_054c_Product_0268_Version_8000.kl
+-rw-r--r-- 1 root root 1411 2025-11-26 02:42 Vendor_054c_Product_0268_Version_8100.kl
+-rw-r--r-- 1 root root 1393 2025-11-26 02:42 Vendor_054c_Product_0268_Version_8111.kl
+-rw-r--r-- 1 root root 1745 2025-11-26 02:42 Vendor_054c_Product_05c4.kl
+-rw-r--r-- 1 root root 1690 2025-11-26 02:42 Vendor_054c_Product_05c4_Version_8000.kl
+-rw-r--r-- 1 root root 1690 2025-11-26 02:42 Vendor_054c_Product_05c4_Version_8100.kl
+-rw-r--r-- 1 root root 1672 2025-11-26 02:42 Vendor_054c_Product_05c4_Version_8111.kl
+-rw-r--r-- 1 root root 1745 2025-11-26 02:42 Vendor_054c_Product_09cc.kl
+-rw-r--r-- 1 root root 1690 2025-11-26 02:42 Vendor_054c_Product_09cc_Version_8000.kl
+-rw-r--r-- 1 root root 1690 2025-11-26 02:42 Vendor_054c_Product_09cc_Version_8100.kl
+-rw-r--r-- 1 root root 1672 2025-11-26 02:42 Vendor_054c_Product_09cc_Version_8111.kl
+-rw-r--r-- 1 root root 1745 2025-11-26 02:42 Vendor_054c_Product_0ba0.kl
+-rw-r--r-- 1 root root 1640 2025-11-26 02:42 Vendor_054c_Product_0ba0_Version_8111.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_056e_Product_2004.kl
+-rw-r--r-- 1 root root 2149 2025-11-26 02:42 Vendor_057e_Product_2009.kl
+-rw-r--r-- 1 root root  788 2025-11-26 02:42 Vendor_0583_Product_2060.kl
+-rw-r--r-- 1 root root 2399 2025-11-26 02:42 Vendor_05ac_Product_0239.kl
+-rw-r--r-- 1 root root 1630 2025-11-26 02:42 Vendor_06a3_Product_f51a.kl
+-rw-r--r-- 1 root root 1652 2025-11-26 02:42 Vendor_0738_Product_4716.kl
+-rw-r--r-- 1 root root 1658 2025-11-26 02:42 Vendor_0738_Product_4718.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_0738_Product_4726.kl
+-rw-r--r-- 1 root root 1643 2025-11-26 02:42 Vendor_0738_Product_4736.kl
+-rw-r--r-- 1 root root 1635 2025-11-26 02:42 Vendor_0738_Product_4740.kl
+-rw-r--r-- 1 root root 1640 2025-11-26 02:42 Vendor_0738_Product_9871.kl
+-rw-r--r-- 1 root root 1648 2025-11-26 02:42 Vendor_0738_Product_b726.kl
+-rw-r--r-- 1 root root 1658 2025-11-26 02:42 Vendor_0738_Product_beef.kl
+-rw-r--r-- 1 root root 1656 2025-11-26 02:42 Vendor_0738_Product_cb02.kl
+-rw-r--r-- 1 root root 1655 2025-11-26 02:42 Vendor_0738_Product_cb03.kl
+-rw-r--r-- 1 root root 1645 2025-11-26 02:42 Vendor_0738_Product_cb29.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_0738_Product_f738.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_07ff_Product_ffff.kl
+-rw-r--r-- 1 root root 1021 2025-11-26 02:42 Vendor_0b05_Product_4500.kl
+-rw-r--r-- 1 root root 1653 2025-11-26 02:42 Vendor_0e6f_Product_0113.kl
+-rw-r--r-- 1 root root 1653 2025-11-26 02:42 Vendor_0e6f_Product_011f.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_0e6f_Product_0131.kl
+-rw-r--r-- 1 root root 1643 2025-11-26 02:42 Vendor_0e6f_Product_0133.kl
+-rw-r--r-- 1 root root 1654 2025-11-26 02:42 Vendor_0e6f_Product_0139.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_0e6f_Product_013a.kl
+-rw-r--r-- 1 root root 1658 2025-11-26 02:42 Vendor_0e6f_Product_0146.kl
+-rw-r--r-- 1 root root 1648 2025-11-26 02:42 Vendor_0e6f_Product_0147.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_0e6f_Product_0161.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_0e6f_Product_0162.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_0e6f_Product_0163.kl
+-rw-r--r-- 1 root root 1637 2025-11-26 02:42 Vendor_0e6f_Product_0164.kl
+-rw-r--r-- 1 root root 1633 2025-11-26 02:42 Vendor_0e6f_Product_0165.kl
+-rw-r--r-- 1 root root 1665 2025-11-26 02:42 Vendor_0e6f_Product_0201.kl
+-rw-r--r-- 1 root root 1648 2025-11-26 02:42 Vendor_0e6f_Product_0213.kl
+-rw-r--r-- 1 root root 1649 2025-11-26 02:42 Vendor_0e6f_Product_021f.kl
+-rw-r--r-- 1 root root 1654 2025-11-26 02:42 Vendor_0e6f_Product_0246.kl
+-rw-r--r-- 1 root root 1320 2025-11-26 02:42 Vendor_0e6f_Product_02a4.kl
+-rw-r--r-- 1 root root 1665 2025-11-26 02:42 Vendor_0e6f_Product_02a6.kl
+-rw-r--r-- 1 root root 1645 2025-11-26 02:42 Vendor_0e6f_Product_02ab.kl
+-rw-r--r-- 1 root root 1635 2025-11-26 02:42 Vendor_0e6f_Product_0301.kl
+-rw-r--r-- 1 root root 1654 2025-11-26 02:42 Vendor_0e6f_Product_0346.kl
+-rw-r--r-- 1 root root 1635 2025-11-26 02:42 Vendor_0e6f_Product_0401.kl
+-rw-r--r-- 1 root root 1653 2025-11-26 02:42 Vendor_0e6f_Product_0413.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_0e6f_Product_0501.kl
+-rw-r--r-- 1 root root 1636 2025-11-26 02:42 Vendor_0e6f_Product_f900.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_0f0d_Product_000a.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_0f0d_Product_000c.kl
+-rw-r--r-- 1 root root 1629 2025-11-26 02:42 Vendor_0f0d_Product_0067.kl
+-rw-r--r-- 1 root root  850 2025-11-26 02:42 Vendor_1038_Product_1412.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_1038_Product_1430.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_1038_Product_1431.kl
+-rw-r--r-- 1 root root 1632 2025-11-26 02:42 Vendor_11c9_Product_55f0.kl
+-rw-r--r-- 1 root root 1636 2025-11-26 02:42 Vendor_12ab_Product_0301.kl
+-rw-r--r-- 1 root root  805 2025-11-26 02:42 Vendor_12bd_Product_d015.kl
+-rw-r--r-- 1 root root 1648 2025-11-26 02:42 Vendor_1430_Product_4748.kl
+-rw-r--r-- 1 root root 1638 2025-11-26 02:42 Vendor_1430_Product_f801.kl
+-rw-r--r-- 1 root root 1656 2025-11-26 02:42 Vendor_146b_Product_0601.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_1532_Product_0037.kl
+-rw-r--r-- 1 root root 1173 2025-11-26 02:42 Vendor_1532_Product_0900.kl
+-rw-r--r-- 1 root root 1631 2025-11-26 02:42 Vendor_1532_Product_0a03.kl
+-rw-r--r-- 1 root root 1640 2025-11-26 02:42 Vendor_15e4_Product_3f00.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_15e4_Product_3f0a.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_15e4_Product_3f10.kl
+-rw-r--r-- 1 root root 1638 2025-11-26 02:42 Vendor_162e_Product_beef.kl
+-rw-r--r-- 1 root root  988 2025-11-26 02:42 Vendor_1689_Product_fd00.kl
+-rw-r--r-- 1 root root  942 2025-11-26 02:42 Vendor_1689_Product_fd01.kl
+-rw-r--r-- 1 root root  942 2025-11-26 02:42 Vendor_1689_Product_fe00.kl
+-rw-r--r-- 1 root root 1539 2025-11-26 02:42 Vendor_18d1_Product_0200.kl
+-rw-r--r-- 1 root root 1316 2025-11-26 02:42 Vendor_18d1_Product_2c40.kl
+-rw-r--r-- 1 root root 1544 2025-11-26 02:42 Vendor_18d1_Product_5018.kl
+-rw-r--r-- 1 root root  831 2025-11-26 02:42 Vendor_1949_Product_0401.kl
+-rw-r--r-- 1 root root 1643 2025-11-26 02:42 Vendor_1bad_Product_0002.kl
+-rw-r--r-- 1 root root  935 2025-11-26 02:42 Vendor_1bad_Product_f016.kl
+-rw-r--r-- 1 root root 1649 2025-11-26 02:42 Vendor_1bad_Product_f021.kl
+-rw-r--r-- 1 root root  940 2025-11-26 02:42 Vendor_1bad_Product_f023.kl
+-rw-r--r-- 1 root root 1639 2025-11-26 02:42 Vendor_1bad_Product_f025.kl
+-rw-r--r-- 1 root root  935 2025-11-26 02:42 Vendor_1bad_Product_f027.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_1bad_Product_f028.kl
+-rw-r--r-- 1 root root  951 2025-11-26 02:42 Vendor_1bad_Product_f036.kl
+-rw-r--r-- 1 root root 1649 2025-11-26 02:42 Vendor_1bad_Product_f038.kl
+-rw-r--r-- 1 root root 1635 2025-11-26 02:42 Vendor_1bad_Product_f501.kl
+-rw-r--r-- 1 root root 1653 2025-11-26 02:42 Vendor_1bad_Product_f506.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_1bad_Product_f900.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_1bad_Product_f901.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_1bad_Product_f903.kl
+-rw-r--r-- 1 root root 1641 2025-11-26 02:42 Vendor_1bad_Product_f904.kl
+-rw-r--r-- 1 root root 1633 2025-11-26 02:42 Vendor_1bad_Product_fa01.kl
+-rw-r--r-- 1 root root 1631 2025-11-26 02:42 Vendor_1bad_Product_fd00.kl
+-rw-r--r-- 1 root root 1628 2025-11-26 02:42 Vendor_1bad_Product_fd01.kl
+-rw-r--r-- 1 root root 1017 2025-11-26 02:42 Vendor_1d79_Product_0009.kl
+-rw-r--r-- 1 root root 1994 2025-11-26 02:42 Vendor_22b8_Product_093d.kl
+-rw-r--r-- 1 root root  968 2025-11-26 02:42 Vendor_2378_Product_1008.kl
+-rw-r--r-- 1 root root  955 2025-11-26 02:42 Vendor_2378_Product_100a.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_24c6_Product_5300.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_24c6_Product_5303.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_24c6_Product_530a.kl
+-rw-r--r-- 1 root root 1631 2025-11-26 02:42 Vendor_24c6_Product_531a.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_24c6_Product_5397.kl
+-rw-r--r-- 1 root root 1655 2025-11-26 02:42 Vendor_24c6_Product_541a.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_24c6_Product_542a.kl
+-rw-r--r-- 1 root root 1650 2025-11-26 02:42 Vendor_24c6_Product_543a.kl
+-rw-r--r-- 1 root root 1647 2025-11-26 02:42 Vendor_24c6_Product_5500.kl
+-rw-r--r-- 1 root root 1644 2025-11-26 02:42 Vendor_24c6_Product_5501.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_24c6_Product_5506.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_24c6_Product_550d.kl
+-rw-r--r-- 1 root root 1646 2025-11-26 02:42 Vendor_24c6_Product_551a.kl
+-rw-r--r-- 1 root root 1642 2025-11-26 02:42 Vendor_24c6_Product_561a.kl
+-rw-r--r-- 1 root root 1651 2025-11-26 02:42 Vendor_24c6_Product_5b02.kl
+-rw-r--r-- 1 root root 1634 2025-11-26 02:42 Vendor_24c6_Product_5d04.kl
+-rw-r--r-- 1 root root 1649 2025-11-26 02:42 Vendor_24c6_Product_fafe.kl
+-rw-r--r-- 1 root root 1773 2025-11-26 02:42 Vendor_28de_Product_1102.kl
+-rw-r--r-- 1 root root 1504 2025-11-26 02:42 mtk-kpd.kl
+-rw-r--r-- 1 root root 2410 2025-11-26 02:42 qwerty.kl
+
+--- keylayout contents
+    $ cat /vendor/usr/keylayout/*.kl /system/usr/keylayout/*.kl 2>/dev/null | sort -u | head -80
+
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#     ALT + LEFT_BRACKET produces GRAVE.
+#     ALT + RIGHT_BRACKET produces SHIFT + GRAVE.
+#   00..7e : accelerator
+#   0x12a top-left gear (aliased as BUTTON_4)
+#   0x12b bottom-left gear (aliased as BUTTON_1)
+#   80..ff : brake
+#   and when connected over Bluetooth
+#   as well as several of the other fn buttons and the PIP button?
+#   connected over USB
+#   function key.
+#   implemented here.
+# - FORWARD_DEL is produced by fn + BACKSPACE
+# - Keys such as PAGE_UP and FORWARD_DEL are produced using the
+# - PAGE_UP / PAGE_DOWN is produced by fn + CHANNEL_UP / CHANNEL_DOWN
+# - Special function keys for brightness control, etc. are not
+# - The AVR / STB / TV power and input buttons seem to be non-functional
+# - The GRAVE key is emulated by the keyboard.
+# - Version 0x8000 and 0x8100 are for Linux hid-sony driver >=4.10
+# - Version 0x8000 and 0x8100 are for Linux hid-sony driver >=4.12
+# - Version 0x8111 is for Linux hid-sony driver >=4.10
+# - Version 0x8111 is for Linux hid-sony driver >=4.10 and when
+# - Version 0x8111 is for Linux hid-sony driver >=4.12 and when
+# 4 way buttons above hat
+# Accelerator
+# Accelerator / Brake
+# Afterglow AX.1 Gamepad for Xbox 360
+# Afterglow Gamepad for Xbox 360
+# Afterglow Prismatic Wired Controller
+# Amazon Fire TV remote
+# App switch = Overview key
+# Apple Wireless Keyboard
+# Asus Gamepad
+# Autogenerated based on Vendor_045e_Product_02ea.kl (XBox One Controller - Model 1708)
+# Axes that are not mapped will be assigned generic axis numbers by the input subsystem.
+# Batarang Xbox 360 controller
+# BigBen Interactive XBOX 360 Controller
+# Brake
+# Button labeled as "A" but should really produce keycode "B"
+# Button labeled as "B" but should really produce keycode "A"
+# Button labeled as "BACK" (left-pointing triangle)
+# Button labeled as "L"
+# Button labeled as "R"
+# Button labeled as "START" (right-pointing triangle)
+# Button labeled as "X" but should really product keycode "Y"
+# Button labeled as "Y" but should really produce keycode "X"
+# Buttons on wheel
+# Circle
+# Circle to the immediate right of the power button
+# Classic [S]NES Controller
+# Clutch
+# Copyright (C) 2010 The Android Open Source Project
+# Copyright (C) 2011 The Android Open Source Project
+# Copyright (C) 2013 The Android Open Source Project
+# Copyright (C) 2014 The Android Open Source Project
+# Copyright (C) 2015 The Android Open Source Project
+# Copyright (C) 2016 The Android Open Source Project
+# Copyright (C) 2017 The Android Open Source Project
+# Copyright (C) 2018 The Android Open Source Project
+# Copyright (C) 2019 The Android Open Source Project
+# Copyright (C) 2020 The Android Open Source Project
+# Cross
+# Currently, the dpad produces key events
+# DPAD
+# Do not edit the generic key layout to support a specific keyboard; instead, create
+# Dpad (clicks)
+# Elecom JC-U3613M
+# Emulator keyboard layout #1.
+# FUS1ON Tournament Controller
+# GPD Win 2 X-Box Controller
+# Gamestop Xbox 360 Controller
+# Gear shift positions
+# Generic key layout file for full alphabetic US English PC style external keyboards.
+# Generic usage buttons
+# HORIPAD ONE
+# Hamburger - 3 parallel lines
+# Harmonix Rock Band Guitar
+# Harmonix Xbox 360 Controller
+
+--- touch driver
+    $ dmesg 2>/dev/null | grep -iE "tpd|touch|fts|goodix|gt9|ilitek|novatek|himax|melfas|chipone" | head -30
+(no output)
+
+==============================================================================
+## partitions
+==============================================================================
+
+--- by-name symlinks
+    $ ls -l /dev/block/by-name
+total 0
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 boot_a -> /dev/block/mmcblk0p26
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 boot_b -> /dev/block/mmcblk0p40
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 boot_para -> /dev/block/mmcblk0p1
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 dtbo_a -> /dev/block/mmcblk0p28
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 dtbo_b -> /dev/block/mmcblk0p42
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 expdb -> /dev/block/mmcblk0p3
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 flashinfo -> /dev/block/mmcblk0p46
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 frp -> /dev/block/mmcblk0p4
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 gz_a -> /dev/block/mmcblk0p23
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 gz_b -> /dev/block/mmcblk0p37
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 lk_a -> /dev/block/mmcblk0p24
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 lk_b -> /dev/block/mmcblk0p38
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 loader_ext_a -> /dev/block/mmcblk0p25
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 loader_ext_b -> /dev/block/mmcblk0p39
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 logo -> /dev/block/mmcblk0p15
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 mcupmfw_a -> /dev/block/mmcblk0p22
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 mcupmfw_b -> /dev/block/mmcblk0p36
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 md1dsp_a -> /dev/block/mmcblk0p20
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 md1dsp_b -> /dev/block/mmcblk0p34
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 md1img_a -> /dev/block/mmcblk0p19
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 md1img_b -> /dev/block/mmcblk0p33
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 md_udc -> /dev/block/mmcblk0p7
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 metadata -> /dev/block/mmcblk0p8
+lrwxrwxrwx 1 root root 18 2026-11-10 20:03 mmcblk0 -> /dev/block/mmcblk0
+lrwxrwxrwx 1 root root 23 2026-11-10 20:03 mmcblk0boot0 -> /dev/block/mmcblk0boot0
+lrwxrwxrwx 1 root root 23 2026-11-10 20:03 mmcblk0boot1 -> /dev/block/mmcblk0boot1
+lrwxrwxrwx 1 root root 22 2026-11-10 20:03 mmcblk0rpmb -> /dev/block/mmcblk0rpmb
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 nvcfg -> /dev/block/mmcblk0p5
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 nvdata -> /dev/block/mmcblk0p6
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 nvram -> /dev/block/mmcblk0p14
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 para -> /dev/block/mmcblk0p2
+lrwxrwxrwx 1 root root 15 2026-11-10 20:03 preloader_raw_a -> /dev/block/dm-7
+lrwxrwxrwx 1 root root 15 2026-11-10 20:03 preloader_raw_b -> /dev/block/dm-9
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 proinfo -> /dev/block/mmcblk0p13
+lrwxrwxrwx 1 root root 20 2026-11-10 20:03 protect1 -> /dev/block/mmcblk0p9
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 protect2 -> /dev/block/mmcblk0p10
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 sec1 -> /dev/block/mmcblk0p12
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 seccfg -> /dev/block/mmcblk0p11
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 spmfw_a -> /dev/block/mmcblk0p21
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 spmfw_b -> /dev/block/mmcblk0p35
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 super -> /dev/block/mmcblk0p44
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 tee_a -> /dev/block/mmcblk0p29
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 tee_b -> /dev/block/mmcblk0p43
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 userdata -> /dev/block/mmcblk0p45
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_a -> /dev/block/mmcblk0p16
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_b -> /dev/block/mmcblk0p30
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_system_a -> /dev/block/mmcblk0p17
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_system_b -> /dev/block/mmcblk0p31
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_vendor_a -> /dev/block/mmcblk0p18
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vbmeta_vendor_b -> /dev/block/mmcblk0p32
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vendor_boot_a -> /dev/block/mmcblk0p27
+lrwxrwxrwx 1 root root 21 2026-11-10 20:03 vendor_boot_b -> /dev/block/mmcblk0p41
+
+--- proc partitions
+    $ cat /proc/partitions
+adb.exe : cat: /proc/partitions: Permission denied
+At C:\Users\edu09\Documents\VortexOS\tools\probe.ps1:40 char:12
++     $out = & adb shell $wrapped 2>&1
++            ~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (cat: /proc/partitions: Permission denied:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+--- mounts
+    $ mount | grep -E "super|system|vendor|product|data"
+/dev/block/mmcblk0p7 on /metadata type ext4 (rw,seclabel,nosuid,nodev,noatime,discard,data=ordered)
+/dev/block/dm-5 on /vendor type ext4 (ro,seclabel,relatime)
+/dev/block/dm-6 on /product type ext4 (ro,seclabel,relatime)
+/dev/block/dm-4 on /apex/com.android.tzdata type ext4 (ro,seclabel,relatime)
+/dev/block/mmcblk0p9 on /mnt/vendor/protect_f type ext4 (rw,seclabel,nosuid,nodev,noatime,nodelalloc,noauto_da_alloc,commit=1,data=ordered)
+/dev/block/mmcblk0p10 on /mnt/vendor/protect_s type ext4 (rw,seclabel,nosuid,nodev,noatime,nodelalloc,noauto_da_alloc,commit=1,data=ordered)
+/dev/block/mmcblk0p6 on /mnt/vendor/nvdata type ext4 (rw,seclabel,nosuid,nodev,noatime,nodelalloc,noauto_da_alloc,commit=1,data=ordered)
+/dev/block/mmcblk0p5 on /mnt/vendor/nvcfg type ext4 (rw,seclabel,nosuid,nodev,noatime,nodelalloc,noauto_da_alloc,commit=1,data=ordered)
+/dev/block/dm-8 on /data type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+/dev/block/dm-8 on /data/user/0 type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+tmpfs on /data_mirror type tmpfs (rw,seclabel,nosuid,nodev,noexec,relatime,size=981736k,mode=700,gid=1000)
+/dev/block/dm-8 on /data_mirror/data_ce/null type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+/dev/block/dm-8 on /data_mirror/data_ce/null/0 type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+/dev/block/dm-8 on /data_mirror/data_de/null type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+/dev/block/dm-8 on /data_mirror/cur_profiles type f2fs (rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,extent_cache,mode=adaptive,active_logs=6,reserve_root=5779,resuid=0,resgid=1065,alloc_mode=reuse,fsync_mode=posix)
+magisk on /system/xbin type tmpfs (ro,seclabel,relatime,size=981736k,mode=755)
+magisk on /system/xbin/magisk type tmpfs (ro,seclabel,relatime,size=981736k,mode=755)
+magisk on /system/xbin/magiskpolicy type tmpfs (ro,seclabel,relatime,size=981736k,mode=755)
+/data/media on /mnt/runtime/default/emulated type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/runtime/read/emulated type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=9997,multiuser,mask=23,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/runtime/write/emulated type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=9997,multiuser,mask=7,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/runtime/full/emulated type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=9997,multiuser,mask=7,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/pass_through/0/emulated type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=9997,multiuser,mask=7,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/user/0/emulated/0/Android/data type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /storage/emulated/0/Android/data type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/androidwritable/0/emulated/0/Android/data type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/installer/0/emulated/0/Android/data type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/user/0/emulated/0/Android/obb type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /storage/emulated/0/Android/obb type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/androidwritable/0/emulated/0/Android/obb type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=1015,multiuser,mask=6,derive_gid,default_normal,unshared_obb)
+/data/media on /mnt/installer/0/emulated/0/Android/obb type sdcardfs (rw,nosuid,nodev,noexec,noatime,fsuid=1023,fsgid=1023,gid=9997,multiuser,mask=7,derive_gid,default_normal,unshared_obb)
+
+--- df
+    $ df -h
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           959M  1.9M  957M   1% /dev
+tmpfs           959M     0  959M   0% /mnt
+/dev/block/dm-4 788M  785M     0 100% /
+/dev/block/dm-5 202M  202M     0 100% /vendor
+/dev/block/dm-6 471M  470M     0 100% /product
+magisk          959M  1.9M  957M   1% /debug_ramdisk
+tmpfs           959M     0  959M   0% /apex
+/dev/block/dm-8  12G  1.6G   10G  14% /data
+magisk          959M     0  959M   0% /system/xbin
+/dev/fuse        12G  1.6G   10G  14% /storage/emulated
+
+--- dynamic partitions
+    $ ls /dev/block/mapper 2>/dev/null; dumpsys mount 2>/dev/null | head -20
+by-uuid
+pl_a
+pl_b
+product-verity
+product_a
+system-verity
+system_a
+system_b
+userdata
+vendor-verity
+vendor_a
+Disks:
+
+Volumes:
+  VolumeInfo{emulated;0}:
+    type=EMULATED diskId=null partGuid= mountFlags=PRIMARY|VISIBLE mountUserId=0 state=MOUNTED 
+    fsType=null fsUuid=null fsLabel=null 
+    path=/storage/emulated internalPath=/data/media 
+
+Records:
+
+Primary storage UUID: null
+
+Internal storage (null) total size: 16000000000 (16777216000000000 MiB)
+
+Local unlocked users: [0]
+System unlocked users: [0]
+
+Isolated storage, local feature flag: 0
+Isolated storage, remote feature flag: 0
+Isolated storage, resolved: true
+
+==============================================================================
+## telephony
+==============================================================================
+
+--- sim state
+    $ getprop | grep -iE "gsm.sim|gsm.operator|ril|ims"
+[gsm.operator.alpha]: [Ztar Mobile]
+[gsm.operator.iso-country]: [us]
+[gsm.operator.isroaming]: [false]
+[gsm.operator.numeric]: [310410]
+[gsm.sim.num.pin]: [3]
+[gsm.sim.num.pin2]: [255]
+[gsm.sim.num.puk]: [10]
+[gsm.sim.num.puk2]: [255]
+[gsm.sim.operator.alpha]: [Ztar Mobile]
+[gsm.sim.operator.iso-country]: [us]
+[gsm.sim.operator.numeric]: [310280]
+[gsm.sim.preiccid_0]: [8901280]
+[gsm.sim.state]: [LOADED]
+[gsm.sim1.type]: [-1]
+[gsm.version.ril-impl]: [android reference-ril 1.0]
+[init.svc.volte_imsm_93]: [running]
+[persist.log.tag.C2K_RIL-DATA]: [I]
+[persist.log.tag.IMSRILRequest]: [I]
+[persist.log.tag.IMS_RILA]: [I]
+[persist.log.tag.ImsApp]: [I]
+[persist.log.tag.ImsBaseCommands]: [I]
+[persist.log.tag.ImsCall]: [I]
+[persist.log.tag.ImsCallProfile]: [I]
+[persist.log.tag.ImsCallSession]: [I]
+[persist.log.tag.ImsEcbm]: [I]
+[persist.log.tag.ImsEcbmProxy]: [I]
+[persist.log.tag.ImsManager]: [I]
+[persist.log.tag.ImsPhone]: [I]
+[persist.log.tag.ImsPhoneBase]: [I]
+[persist.log.tag.ImsPhoneCall]: [I]
+[persist.log.tag.ImsService]: [I]
+[persist.log.tag.ImsVTProvider]: [I]
+[persist.log.tag.MtkImsManager]: [I]
+[persist.log.tag.MtkImsService]: [I]
+[persist.log.tag.MwiRIL]: [I]
+[persist.log.tag.RIL]: [I]
+[persist.log.tag.RIL-CC]: [I]
+[persist.log.tag.RIL-DATA]: [I]
+[persist.log.tag.RIL-Fusion]: [I]
+[persist.log.tag.RIL-Netlink]: [I]
+[persist.log.tag.RIL-OEM]: [I]
+[persist.log.tag.RIL-PHB]: [I]
+[persist.log.tag.RIL-Parcel]: [I]
+[persist.log.tag.RIL-RP]: [I]
+[persist.log.tag.RIL-SIM]: [I]
+[persist.log.tag.RIL-SocListen]: [I]
+[persist.log.tag.RIL-Socket]: [I]
+[persist.log.tag.RILC]: [I]
+[persist.log.tag.RILC-MTK]: [I]
+[persist.log.tag.RILC-OP]: [I]
+[persist.log.tag.RILC-RP]: [I]
+[persist.log.tag.RILD]: [I]
+[persist.log.tag.RILMD2-SS]: [I]
+[persist.log.tag.RILMUXD]: [I]
+[persist.log.tag.RIL_Mux]: [I]
+[persist.log.tag.RIL_UIM_SOCKET]: [I]
+[persist.log.tag.RP_IMS]: [I]
+[persist.log.tag.RfxRilAdapter]: [I]
+[persist.log.tag.RfxRilUtils]: [I]
+[persist.log.tag.RilClient]: [I]
+[persist.log.tag.RilMalClient]: [I]
+[persist.log.tag.RilOemClient]: [I]
+[persist.log.tag.RilOpProxy]: [I]
+[persist.log.tag.RmcImsCtlReqHdl]: [I]
+[persist.log.tag.RmcImsCtlUrcHdl]: [I]
+[persist.log.tag.RpRilClientCtrl]: [I]
+[persist.log.tag.RtcIms]: [I]
+[persist.log.tag.RtcImsConference]: [I]
+[persist.log.tag.RtcImsDialog]: [I]
+[persist.log.tag.SimSwitchOP01]: [I]
+[persist.log.tag.SimSwitchOP02]: [I]
+[persist.log.tag.SimSwitchOP18]: [I]
+[persist.vendor.ims_support]: [1]
+[persist.vendor.mims_support]: [1]
+[persist.vendor.mtk_dynamic_ims_switch]: [1]
+[persist.vendor.radio.simswitch]: [1]
+[persist.vendor.radio.ut.imsi.info]: [+)(*0(*)++-*//-$$$$]
+[ril.ecclist]: [112,911,*911,#911]
+[ro.vendor.md_auto_setup_ims]: [1]
+[ro.vendor.md_mims_support]: [2]
+[ro.vendor.mtk_ril_mode]: [c6m_1rild]
+[vendor.gsm.ril.ct3g]: [0]
+[vendor.gsm.ril.eboot]: [0]
+[vendor.gsm.ril.fulluicctype]: [USIM]
+[vendor.gsm.ril.uicc.mccmnc]: [310280]
+[vendor.gsm.ril.uicctype]: [USIM]
+[vendor.gsm.sim.extended.format1]: [0]
+[vendor.gsm.sim.retry.pin1]: [3]
+[vendor.gsm.sim.retry.pin2]: [255]
+[vendor.gsm.sim.retry.puk1]: [10]
+[vendor.gsm.sim.retry.puk2]: [255]
+[vendor.gsm.sim.ril.phbready]: [true]
+[vendor.gsm.sim.ril.testsim]: [0]
+[vendor.gsm.sim.slot.lock.card.valid]: [0]
+[vendor.gsm.sim.slot.lock.policy]: [0]
+[vendor.gsm.sim.slot.lock.service.capability]: [0]
+[vendor.gsm.sim.slot.lock.state]: [1]
+[vendor.ims.eims.pdn.info]: [ims_0_1,]
+[vendor.net.ims.ipsec.version]: [2.0]
+[vendor.net.ims.volte.pid]: [837]
+[vendor.ril.active.md]: [9]
+[vendor.ril.apc.support]: [1]
+[vendor.ril.call.emci_support]: [0]
+[vendor.ril.cdma.3g.dualact]: [0]
+[vendor.ril.cdma.card.type.1]: [2]
+[vendor.ril.certificate]: [0]
+[vendor.ril.data.allow_data_slot]: [0]
+[vendor.ril.data.legacy_allow_mode]: [-1]
+[vendor.ril.data.pdn_info0]: [default_0,]
+[vendor.ril.data.prefer_data_slot]: [0]
+[vendor.ril.data.preferred_data_mode]: [1]
+[vendor.ril.data.ssc.mode]: [3]
+[vendor.ril.disable.eboot]: [0]
+[vendor.ril.ecc.service.category.list]: []
+[vendor.ril.enablecapability]: [0]
+[vendor.ril.fd.mode]: [1]
+[vendor.ril.ipo.radiooff]: [0]
+[vendor.ril.md_status_from_ccci]: [ready]
+[vendor.ril.mtk]: [1]
+[vendor.ril.mux.ee.md1]: [0]
+[vendor.ril.mux.report.case]: [0]
+[vendor.ril.mux.start]: [0]
+[vendor.ril.muxreport.run]: [0]
+[vendor.ril.no.smsc.1]: [0]
+[vendor.ril.nw.signalstrength.lte.1]: [-100,0]
+[vendor.ril.nw.worldmode.activemode]: [1]
+[vendor.ril.nw.worldmode.keep_3g_mode]: [0]
+[vendor.ril.sim.onoff.support]: [1]
+[vendor.ril.sim.uicc.applications.enable.state]: [0]
+[vendor.ril.simswitch.no_reset_support]: [1]
+[vendor.ril.simswitch.tpluswsupport]: [1]
+[vendor.ril.special.ecclist]: []
+
+--- radio props
+    $ getprop | grep -iE "ro.radio|persist.radio|vendor.ril"
+[persist.radio.multisim.config]: [ss]
+[vendor.ril.active.md]: [9]
+[vendor.ril.apc.support]: [1]
+[vendor.ril.call.emci_support]: [0]
+[vendor.ril.cdma.3g.dualact]: [0]
+[vendor.ril.cdma.card.type.1]: [2]
+[vendor.ril.certificate]: [0]
+[vendor.ril.data.allow_data_slot]: [0]
+[vendor.ril.data.legacy_allow_mode]: [-1]
+[vendor.ril.data.pdn_info0]: [default_0,]
+[vendor.ril.data.prefer_data_slot]: [0]
+[vendor.ril.data.preferred_data_mode]: [1]
+[vendor.ril.data.ssc.mode]: [3]
+[vendor.ril.disable.eboot]: [0]
+[vendor.ril.ecc.service.category.list]: []
+[vendor.ril.enablecapability]: [0]
+[vendor.ril.fd.mode]: [1]
+[vendor.ril.ipo.radiooff]: [0]
+[vendor.ril.md_status_from_ccci]: [ready]
+[vendor.ril.mtk]: [1]
+[vendor.ril.mux.ee.md1]: [0]
+[vendor.ril.mux.report.case]: [0]
+[vendor.ril.mux.start]: [0]
+[vendor.ril.muxreport.run]: [0]
+[vendor.ril.no.smsc.1]: [0]
+[vendor.ril.nw.signalstrength.lte.1]: [-100,0]
+[vendor.ril.nw.worldmode.activemode]: [1]
+[vendor.ril.nw.worldmode.keep_3g_mode]: [0]
+[vendor.ril.sim.onoff.support]: [1]
+[vendor.ril.sim.uicc.applications.enable.state]: [0]
+[vendor.ril.simswitch.no_reset_support]: [1]
+[vendor.ril.simswitch.tpluswsupport]: [1]
+[vendor.ril.special.ecclist]: []
+
+--- modem firmware
+    $ ls -l /vendor/firmware/ 2>/dev/null | head -30; getprop | grep -i md1
+total 0
+-????????? ? ?    ?    ?                ? BT_FW.cfg
+-????????? ? ?    ?    ?                ? ROMv2_lm_patch_1_0_hdr.bin
+-????????? ? ?    ?    ?                ? ROMv2_lm_patch_1_1_hdr.bin
+-????????? ? ?    ?    ?                ? WIFI_RAM_CODE_6755
+-????????? ? ?    ?    ?                ? WMT_SOC.cfg
+-????????? ? ?    ?    ?                ? WMT_STEP.cfg
+-????????? ? ?    ?    ?                ? fm_cust.cfg
+-????????? ? ?    ?    ?                ? mt6627_fm_v1_coeff.bin
+-????????? ? ?    ?    ?                ? mt6627_fm_v1_patch.bin
+-????????? ? ?    ?    ?                ? rgx.fw
+-????????? ? ?    ?    ?                ? rgx.sh
+-????????? ? ?    ?    ?                ? soc3_0_ram_bt_1_1_hdr.bin
+-????????? ? ?    ?    ?                ? soc3_0_ram_bt_1a_1_hdr.bin
+-????????? ? ?    ?    ?                ? soc3_0_ram_mcu_1_1_hdr.bin
+-????????? ? ?    ?    ?                ? soc3_0_ram_mcu_1a_1_hdr.bin
+-????????? ? ?    ?    ?                ? soc3_0_ram_mcu_e1_hdr.bin
+[ro.vendor.mtk_md1_support]: [9]
+[vendor.mtk.md1.status]: [ready]
+[vendor.ril.mux.ee.md1]: [0]
+
+--- ims features
+    $ dumpsys telephony.registry 2>/dev/null | grep -iE "ims|volte|vt|wfc" | head -20
+    mImsCallDisconnectCause=ImsReasonInfo :: {510, 0, null}
+    mPreciseDataConnectionStates={64=Data Connection state: 2, Network type: 13, APN types: ims, APN: ims, Link properties: {InterfaceName: ccmni1 LinkAddresses: [ 2600:381:e546:1a6c:eec3:7328:3d02:a5b9/64 ] DnsAddresses: [ /fc00:a:a::400 ] PcscfAddresses: [ /2001:1890:1f8:229a::1:2,/2001:1890:1f8:202f::1:2,/2001:1890:1f8:2044::1:2 ] Domains: null MTU: 1430 TcpBufferSizes: 2097152,4194304,8388608,262144,524288,2097152 Routes: [ ::/0 -> :: ccmni1 mtu 0 ]}, Fail cause: NONE, Apn Setting: [ApnSettingV7] Red Pocket, 6262, 310280, ims, null, null, null, null, null, -1, ims, IPV4V6, IPV4V6, true, 0, false, 0, 0, 0, 0, gid, null, false, 0, 0, -1, -1, 17=Data Connection state: 2, Network type: 13, APN types: hipri,default, APN: default, Link properties: {InterfaceName: ccmni0 LinkAddresses: [ 10.109.151.154/32,2600:381:e58c:6769:85bf:b983:772b:71c8/64 ] DnsAddresses: [ /fc00:a:a::400,/172.26.38.2 ] Domains: null MTU: 1430 TcpBufferSizes: 2097152,4194304,8388608,262144,524288,2097152 Routes: [ 0.0.0.0/0 -> 10.109.151.154 ccmni0 mtu 1430,::/0 -> :: ccmni0 mtu 1430 ]}, Fail cause: NONE, Apn Setting: [ApnSettingV7] ereseller, 6254, 310280, ereseller, null, http://mmsc.mobile.att.net, proxy.mobile.att.net, 80, null, -1, mms | supl | hipri | default | fota | xcap, IPV4V6, IPV4V6, true, 0, false, 0, 0, 0, 0, gid, null, false, 0, 0, -1, -1}
+  2026-11-10T20:03:55.210 - listen: E pkg=com.mediatek.ims uid=1001 events=0x20 notifyNow=true subId=2147483647 myUserId=0 callerUserId=0
+  2026-11-10T20:03:55.419 - listen: E pkg=com.mediatek.ims uid=1001 events=0x120 notifyNow=true subId=2147483647 myUserId=0 callerUserId=0
+  2026-11-10T20:03:55.762 - listen: E pkg=com.mediatek.ims uid=1001 events=0x1 notifyNow=true subId=2147483647 myUserId=0 callerUserId=0
+  2026-11-10T20:04:00.622 - listen: E pkg=com.mediatek.ims.rcsua.service uid=1001 events=0x11 notifyNow=true subId=2147483647 myUserId=0 callerUserId=0
+  {callingPackage=com.mediatek.ims callerUid=1001 binder=android.os.BinderProxy@dc0192f callback=null onSubscriptionsChangedListenererCallback=com.android.internal.telephony.IOnSubscriptionsChangedListener$Stub$Proxy@bd13b3c onOpportunisticSubscriptionsChangedListenererCallback=null subId=-1 phoneId=-1 events=0}
+  {callingPackage=com.mediatek.ims callerUid=1001 binder=android.os.BinderProxy@48ab0c5 callback=com.android.internal.telephony.IPhoneStateListener$Stub$Proxy@e477a1a onSubscriptionsChangedListenererCallback=null onOpportunisticSubscriptionsChangedListenererCallback=null subId=2147483647 phoneId=0 events=20}
+  {callingPackage=com.mediatek.ims callerUid=1001 binder=android.os.BinderProxy@5bf194b callback=null onSubscriptionsChangedListenererCallback=com.android.internal.telephony.IOnSubscriptionsChangedListener$Stub$Proxy@714cf28 onOpportunisticSubscriptionsChangedListenererCallback=null subId=-1 phoneId=-1 events=0}
+  {callingPackage=com.mediatek.ims callerUid=1001 binder=android.os.BinderProxy@bea9441 callback=com.android.internal.telephony.IPhoneStateListener$Stub$Proxy@7531de6 onSubscriptionsChangedListenererCallback=null onOpportunisticSubscriptionsChangedListenererCallback=null subId=2147483647 phoneId=0 events=120}
+  {callingPackage=com.mediatek.ims callerUid=1001 binder=android.os.BinderProxy@763ff27 callback=com.android.internal.telephony.IPhoneStateListener$Stub$Proxy@c7bb5d4 onSubscriptionsChangedListenererCallback=null onOpportunisticSubscriptionsChangedListenererCallback=null subId=2147483647 phoneId=0 events=1}
+  {callingPackage=com.mediatek.ims.rcsua.service callerUid=1001 binder=android.os.BinderProxy@b029dca callback=com.android.internal.telephony.IPhoneStateListener$Stub$Proxy@6ceb3b onSubscriptionsChangedListenererCallback=null onOpportunisticSubscriptionsChangedListenererCallback=null subId=2147483647 phoneId=0 events=11}
+
+==============================================================================
+## packages
+==============================================================================
+
+--- count
+    $ pm list packages | wc -l
+220
+
+--- third-party
+    $ pm list packages -3 -f
+package:/data/app/~~G71P93va9Q5Ghnvr9qkNHQ==/com.franco.doze--_kAdzywOQ1K0EUYc41KAQ==/base.apk=com.franco.doze
+package:/data/app/~~UJc9S-UvVNKNq8efL5CH3Q==/com.topjohnwu.magisk-0ykDB-eSnyRa1d_Hordw8g==/base.apk=com.topjohnwu.magisk
+package:/data/app/~~Ay4lXSZNb_NZldCtP0jIag==/com.example.razrlauncher-MKGQN2MLwiGgHBdX1ZEv9A==/base.apk=com.example.razrlauncher
+package:/data/app/~~5Z2DYEAelShAmiSMUAsFLA==/com.eduardo.vortexflipchime-H__AlBPOnT-Y5dEWQ6iE2Q==/base.apk=com.eduardo.vortexflipchime
+
+--- system (all)
+    $ pm list packages -s -f
+package:/system/system_ext/priv-app/FMRadio/FMRadio.apk=com.android.fmradio
+package:/system/app/Gba/Gba.apk=com.mediatek.gba
+package:/system/priv-app/ImsService/ImsService.apk=com.mediatek.ims
+package:/system/priv-app/CtsShimPrivPrebuilt/CtsShimPrivPrebuilt.apk=com.android.cts.priv.ctsshim
+package:/product/overlay/DisplayCutoutEmulationCorner/DisplayCutoutEmulationCornerOverlay.apk=com.android.internal.display.cutout.emulation.corner
+package:/product/overlay/DisplayCutoutEmulationDouble/DisplayCutoutEmulationDoubleOverlay.apk=com.android.internal.display.cutout.emulation.double
+package:/system/priv-app/MtkTelephonyProvider/MtkTelephonyProvider.apk=com.android.providers.telephony
+package:/system/priv-app/DynamicSystemInstallationService/DynamicSystemInstallationService.apk=com.android.dynsystem
+package:/product/overlay/IconShapePebble/IconShapePebbleOverlay.apk=com.android.theme.icon.pebble
+package:/system/system_ext/app/Camera/Camera.apk=com.mediatek.camera
+package:/system/priv-app/MtkCalendarProvider/MtkCalendarProvider.apk=com.android.providers.calendar
+package:/system/priv-app/MtkTelephonyAssist/MtkTelephonyAssist.apk=com.mediatek.telephony
+package:/system/app/OP20Settings/OP20Settings.apk=com.mediatek.op20.settings
+package:/system/priv-app/MediaProviderLegacy/MediaProviderLegacy.apk=com.android.providers.media
+package:/vendor/app/TetheringResOverlay/TetheringResOverlay.apk=com.android.networkstack.tethering.overlay
+package:/system/system_ext/priv-app/GoogleOneTimeInitializer/GoogleOneTimeInitializer.apk=com.google.android.onetimeinitializer
+package:/system/app/GoogleExtShared/GoogleExtShared.apk=com.google.android.ext.shared
+package:/product/overlay/NavigationBarModeGesturalWideBack/NavigationBarModeGesturalOverlayWideBack.apk=com.android.internal.systemui.navbar.gestural_wide_back
+package:/system/priv-app/LPPeService/LPPeService.apk=com.mediatek.location.lppe.main
+package:/system/system_ext/priv-app/WallpaperCropper/WallpaperCropper.apk=com.android.wallpapercropper
+package:/system/app/OP07TeleService/OP07TeleService.apk=com.mediatek.op07.phone
+package:/product/overlay/IconShapeVessel/IconShapeVesselOverlay.apk=com.android.theme.icon.vessel
+package:/product/overlay/AccentColorCinnamon/AccentColorCinnamonOverlay.apk=com.android.theme.color.cinnamon
+package:/vendor/overlay/SettingsProviderResOverlay/SettingsProviderResOverlay.apk=com.mediatek.SettingsProviderResOverlay
+package:/vendor/overlay/SystemUIResOverlay/SystemUIResOverlay.apk=com.mediatek.systemuiresoverlay
+package:/product/overlay/IconPackRoundedSystemUI/IconPackRoundedSystemUIOverlay.apk=com.android.theme.icon_pack.rounded.systemui
+package:/vendor/app/InProcessTetheringResOverlay/InProcessTetheringResOverlay.apk=com.android.networkstack.tethering.inprocess.overlay
+package:/product/overlay/IconShapeTaperedRect/IconShapeTaperedRectOverlay.apk=com.android.theme.icon.taperedrect
+package:/vendor/overlay/WifiResOverlay/WifiResOverlay.apk=com.android.wifi.resources.overlay
+package:/system/priv-app/DocumentsUI/DocumentsUI.apk=com.android.documentsui
+package:/system/priv-app/ExternalStorageProvider/ExternalStorageProvider.apk=com.android.externalstorage
+package:/system/app/YGPS/YGPS.apk=com.mediatek.ygps
+package:/system/system_ext/priv-app/GmsSimProcessor/GmsSimProcessor.apk=com.mediatek.simprocessor
+package:/system/app/HTMLViewer/HTMLViewer.apk=com.android.htmlviewer
+package:/product/app/WhatsApp/WhatsApp.apk=com.whatsapp
+package:/system/app/AutoDialer/AutoDialer.apk=com.mediatek.autodialer
+package:/system/app/CompanionDeviceManager/CompanionDeviceManager.apk=com.android.companiondevicemanager
+package:/system/priv-app/MtkMmsService/MtkMmsService.apk=com.android.mms.service
+package:/system/priv-app/DownloadProvider/DownloadProvider.apk=com.android.providers.downloads
+package:/system/priv-app/InProcessNetworkStack/InProcessNetworkStack.apk=com.android.networkstack.inprocess
+package:/vendor/app/GoogleTetheringResOverlay/GoogleTetheringResOverlay.apk=com.google.android.networkstack.tethering.overlay
+package:/system/priv-app/EngineerMode/EngineerMode.apk=com.mediatek.engineermode
+package:/system/app/SubLcm/SubLcm.apk=com.along.sublcm
+package:/product/overlay/IconPackRoundedAndroid/IconPackRoundedAndroidOverlay.apk=com.android.theme.icon_pack.rounded.android
+package:/system/system_ext/app/OP20SystemUI/OP20SystemUI.apk=com.mediatek.op20.systemui
+package:/product/app/FotaApp/FotaApp.apk=com.along.update
+package:/system/app/NineKeyIme/NineKeyIme.apk=com.gwin.ninekeyime
+package:/vendor/app/NetworkStackInProcessResOverlay/NetworkStackInProcessResOverlay.apk=com.android.networkstack.inprocess.overlay
+package:/system/system_ext/app/MtkBrowser/MtkBrowser.apk=com.android.browser
+package:/product/overlay/IconPackCircularThemePicker/IconPackCircularThemePickerOverlay.apk=com.android.theme.icon_pack.circular.themepicker
+package:/product/priv-app/ConfigUpdater/ConfigUpdater.apk=com.google.android.configupdater
+package:/system/app/OP01SoundRecorder/OP01SoundRecorder.apk=com.android.soundrecorder
+package:/system/priv-app/DownloadProviderUi/DownloadProviderUi.apk=com.android.providers.downloads.ui
+package:/data/app/~~29x-b8KkqPfh5QaNKoSlhQ==/com.android.vending-jCi1Sgb4gOaGwpw63oqf7w==/base.apk=com.android.vending
+package:/system/app/PacProcessor/PacProcessor.apk=com.android.pacprocessor
+package:/system/app/SimAppDialog/SimAppDialog.apk=com.android.simappdialog
+package:/product/overlay/DisplayCutoutEmulationHole/DisplayCutoutEmulationHoleOverlay.apk=com.android.internal.display.cutout.emulation.hole
+package:/product/overlay/DisplayCutoutEmulationTall/DisplayCutoutEmulationTallOverlay.apk=com.android.internal.display.cutout.emulation.tall
+package:/vendor/app/NetworkStackResOverlay/NetworkStackResOverlay.apk=com.android.networkstack.overlay
+package:/product/app/ModuleMetadata/ModuleMetadata.apk=com.android.modulemetadata
+package:/system/app/CertInstaller/CertInstaller.apk=com.android.certinstaller
+package:/product/overlay/AccentColorBlack/AccentColorBlackOverlay.apk=com.android.theme.color.black
+package:/system/system_ext/priv-app/MtkCarrierConfig/MtkCarrierConfig.apk=com.android.carrierconfig
+package:/product/overlay/AccentColorGreen/AccentColorGreenOverlay.apk=com.android.theme.color.green
+package:/product/overlay/AccentColorOcean/AccentColorOceanOverlay.apk=com.android.theme.color.ocean
+package:/system/app/OP08TeleService/OP08TeleService.apk=com.mediatek.op08.phone
+package:/product/overlay/AccentColorSpace/AccentColorSpaceOverlay.apk=com.android.theme.color.space
+package:/product/overlay/NavigationBarMode3Button/NavigationBarMode3ButtonOverlay.apk=com.android.internal.systemui.navbar.threebutton
+package:/system/framework/framework-res.apk=android
+package:/system/system_ext/priv-app/MtkContacts/MtkContacts.apk=com.android.contacts
+package:/system/app/OP07Telecomm/OP07Telecomm.apk=com.mediatek.op07.telecom
+package:/product/overlay/IconPackRoundedLauncher/IconPackRoundedLauncherOverlay.apk=com.android.theme.icon_pack.rounded.launcher
+package:/system/app/EasterEgg/EasterEgg.apk=com.android.egg
+package:/system/priv-app/MtkMms/MtkMms.apk=com.android.mms
+package:/system/priv-app/MtpService/MtpService.apk=com.android.mtp
+package:/system/app/NfcNci/NfcNci.apk=com.android.nfc
+package:/system/priv-app/ONS/ONS.apk=com.android.ons
+package:/system/priv-app/Stk1/Stk1.apk=com.android.stk
+package:/system/priv-app/Launcher3Go/Launcher3Go.apk=com.android.launcher3
+package:/system/priv-app/BackupRestoreConfirmation/BackupRestoreConfirmation.apk=com.android.backupconfirm
+package:/system/system_ext/priv-app/Provision/Provision.apk=com.android.provision
+package:/system/priv-app/StatementService/StatementService.apk=com.android.statementservice
+package:/system/app/OP12Telecomm/OP12Telecomm.apk=com.mediatek.op12.telecom
+package:/product/overlay/GmsConfigOverlayCommon.apk=com.google.android.overlay.gmsconfig.common
+package:/system/app/OP12Settings/OP12Settings.apk=com.mediatek.op12.settings
+package:/product/priv-app/SettingsIntelligence/SettingsIntelligence.apk=com.android.settings.intelligence
+package:/system/system_ext/app/MtkCalendar/MtkCalendar.apk=com.android.calendar
+package:/vendor/overlay/FrameworkResOverlay/FrameworkResOverlay.apk=com.mediatek.frameworkresoverlay
+package:/system/app/DebugLoggerUI/DebugLoggerUI.apk=com.debug.loggerui
+package:/product/priv-app/GoogleSearchGo/GoogleSearchGo.apk=com.google.android.apps.searchlite
+package:/product/overlay/NavigationBarModeGesturalExtraWideBack/NavigationBarModeGesturalOverlayExtraWideBack.apk=com.android.internal.systemui.navbar.gestural_extra_wide_back
+package:/system/app/OP07Dialer/OP07Dialer.apk=com.mediatek.op07.dialer
+package:/system/priv-app/MtkSettingsProvider/MtkSettingsProvider.apk=com.android.providers.settings
+package:/system/priv-app/SharedStorageBackup/SharedStorageBackup.apk=com.android.sharedstoragebackup
+package:/system/app/PrintSpooler/PrintSpooler.apk=com.android.printspooler
+package:/product/overlay/IconPackFilledSettings/IconPackFilledSettingsOverlay.apk=com.android.theme.icon_pack.filled.settings
+package:/system/app/OP20TeleService/OP20TeleService.apk=com.mediatek.op20.phone
+package:/system/app/BasicDreams/BasicDreams.apk=com.android.dreams.basic
+package:/system/app/OP12TeleService/OP12TeleService.apk=com.mediatek.op12.phone
+package:/system/priv-app/InputDevices/InputDevices.apk=com.android.inputdevices
+package:/product/priv-app/Wellbeing/Wellbeing.apk=com.google.android.apps.wellbeing
+package:/system/priv-app/BuiltInPrintService/BuiltInPrintService.apk=com.android.bips
+package:/system/framework/mediatek-res.apk=com.mediatek
+package:/product/overlay/IconPackCircularSettings/IconPackCircularSettingsOverlay.apk=com.android.theme.icon_pack.circular.settings
+package:/system/priv-app/MusicFX/MusicFX.apk=com.android.musicfx
+package:/system/app/OP08Settings/OP08Settings.apk=com.mediatek.op08.settings
+package:/system/priv-app/CellBroadcastReceiverGo/CellBroadcastReceiverGo.apk=com.android.cellbroadcastreceiver
+package:/data/app/~~UU_ilOWF8fPHf3QvdmU4-w==/com.google.android.webview-8RPfPUVPrlX8J_z2VQYJfg==/base.apk=com.google.android.webview
+package:/product/overlay/IconShapeTeardrop/IconShapeTeardropOverlay.apk=com.android.theme.icon.teardrop
+package:/system/app/OneTimeInitializerGo/OneTimeInitializerGo.apk=com.android.onetimeinitializer
+package:/system/app/NlpService/NlpService.apk=com.mediatek.nlpservice
+package:/system/priv-app/MtkTelecom/MtkTelecom.apk=com.android.server.telecom
+package:/product/app/GoogleContactsSyncAdapter/GoogleContactsSyncAdapter.apk=com.google.android.syncadapters.contacts
+package:/system/priv-app/CellBroadcastServiceModulePlatform/CellBroadcastServiceModulePlatform.apk=com.android.cellbroadcastservice
+package:/product/overlay/IconPackRoundedThemePicker/IconPackRoundedThemePickerOverlay.apk=com.android.theme.icon_pack.rounded.themepicker
+package:/system/app/KeyChain/KeyChain.apk=com.android.keychain
+package:/system/system_ext/priv-app/MtkDialer/MtkDialer.apk=com.android.dialer
+package:/system/priv-app/AutoConfigService/AutoConfigService.apk=com.mediatek.rcs.provisioning
+package:/system/system_ext/priv-app/MtkGallery2/MtkGallery2.apk=com.android.gallery3d
+package:/product/overlay/IconPackFilledSystemUI/IconPackFilledSystemUIOverlay.apk=com.android.theme.icon_pack.filled.systemui
+package:/system/priv-app/GooglePackageInstaller/GooglePackageInstaller.apk=com.google.android.packageinstaller
+package:/system/app/OP07Settings/OP07Settings.apk=com.mediatek.op07.settings
+package:/data/app/~~q-oK_JSNFHPwa1Yce0ZrPA==/com.google.android.gms-SqiXCWusWizFOpZFjGQsDw==/base.apk=com.google.android.gms
+package:/system/system_ext/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk=com.google.android.gsf
+package:/product/app/SpeechServicesByGoogle/SpeechServicesByGoogle.apk=com.google.android.tts
+package:/apex/com.android.extservices/priv-app/ExtServices/ExtServices.apk=android.ext.services
+package:/apex/com.android.wifi/priv-app/ServiceWifiResources/ServiceWifiResources.apk=com.android.wifi.resources
+package:/system/priv-app/CallLogBackup/CallLogBackup.apk=com.android.calllogbackup
+package:/product/priv-app/GooglePartnerSetup/GooglePartnerSetup.apk=com.google.android.partnersetup
+package:/system/priv-app/LocalTransport/LocalTransport.apk=com.android.localtransport
+package:/system/app/CarrierDefaultApp/CarrierDefaultApp.apk=com.android.carrierdefaultapp
+package:/product/overlay/FontNotoSerifSource/FontNotoSerifSourceOverlay.apk=com.android.theme.font.notoserifsource
+package:/product/overlay/IconPackFilledAndroid/IconPackFilledAndroidOverlay.apk=com.android.theme.icon_pack.filled.android
+package:/system/priv-app/ProxyHandler/ProxyHandler.apk=com.android.proxyhandler
+package:/product/overlay/DisplayCutoutEmulationWaterfall/DisplayCutoutEmulationWaterfallOverlay.apk=com.android.internal.display.cutout.emulation.waterfall
+package:/product/overlay/IconPackCircularSystemUI/IconPackCircularSystemUIOverlay.apk=com.android.theme.icon_pack.circular.systemui
+package:/system/system_ext/priv-app/GoogleFeedback/GoogleFeedback.apk=com.google.android.feedback
+package:/system/app/GooglePrintRecommendationService/GooglePrintRecommendationService.apk=com.google.android.printservice.recommendation
+package:/product/app/GoogleCalendarSyncAdapter/GoogleCalendarSyncAdapter.apk=com.google.android.syncadapters.calendar
+package:/system/priv-app/ManagedProvisioning/ManagedProvisioning.apk=com.android.managedprovisioning
+package:/system/app/OP07Wos/OP07Wos.apk=com.mediatek.op07.wfo
+package:/system/app/OP08Ims/OP08Ims.apk=com.mediatek.op08.ims
+package:/system/app/OP08Wos/OP08Wos.apk=com.mediatek.op08.wfo
+package:/system/priv-app/AtciService/AtciService.apk=com.mediatek.atci.service
+package:/system/priv-app/SoundPicker/SoundPicker.apk=com.android.soundpicker
+package:/system/app/OP12Ims/OP12Ims.apk=com.mediatek.op12.ims
+package:/system/priv-app/MtkCapCtrl/MtkCapCtrl.apk=com.mediatek.capctrl.service
+package:/system/system_ext/app/OP08SystemUI/OP08SystemUI.apk=com.mediatek.op08.systemui
+package:/system/app/Facebook/Facebook.apk=com.facebook.katana
+package:/product/priv-app/GoogleSpeechServices/GoogleSpeechServices.apk=com.google.android.apps.speechservices
+package:/system/app/OP07Entitlement-Fcm/OP07Entitlement-Fcm.apk=com.mediatek.entitlement.fcm
+package:/system/app/OP07Browser/OP07Browser.apk=com.mediatek.op07.browser
+package:/system/system_ext/app/OP07SystemUI/OP07SystemUI.apk=com.mediatek.op07.systemui
+package:/product/priv-app/GmsCore/m/independent/AndroidPlatformServices.apk=com.google.android.gms.policy_sidecar_aps
+package:/system/app/OP12Contacts/OP12Contacts.apk=com.mediatek.contacts.plugin
+package:/product/overlay/IconShapeSquircle/IconShapeSquircleOverlay.apk=com.android.theme.icon.squircle
+package:/product/overlay/GmsConfigOverlayAssistantGo.apk=com.google.android.overlay.gmsconfig.assistantgo
+package:/system/system_ext/priv-app/StorageManager/StorageManager.apk=com.android.storagemanager
+package:/system/app/BookmarkProvider/BookmarkProvider.apk=com.android.bookmarkprovider
+package:/system/system_ext/priv-app/MtkSettings/MtkSettings.apk=com.android.settings
+package:/system/priv-app/RcsUaService/RcsUaService.apk=com.mediatek.ims.rcsua.service
+package:/vendor/app/GoogleNetworkStackResOverlay/GoogleNetworkStackResOverlay.apk=com.google.android.networkstack.overlay
+package:/product/overlay/IconPackFilledLauncher/IconPackFilledLauncherOverlay.apk=com.android.theme.icon_pack.filled.launcher
+package:/apex/com.android.tethering/priv-app/InProcessTethering/InProcessTethering.apk=com.android.networkstack.tethering.inprocess
+package:/system/priv-app/PlatformNetworkPermissionConfig/PlatformNetworkPermissionConfig.apk=com.android.networkstack.permissionconfig
+package:/system/app/ExactCalculator/ExactCalculator.apk=com.android.calculator2
+package:/system/app/FactoryTest/FactoryTest.apk=com.along.factorytest
+package:/system/app/LocationEM2/LocationEM2.apk=com.mediatek.lbs.em2.ui
+package:/system/app/CtsShimPrebuilt/CtsShimPrebuilt.apk=com.android.cts.ctsshim
+package:/system/app/OP08Dialer/OP08Dialer.apk=com.mediatek.op08.dialer
+package:/system/priv-app/Presence/Presence.apk=com.mediatek.presence
+package:/product/overlay/IconPackCircularLauncher/IconPackCircularLauncherOverlay.apk=com.android.theme.icon_pack.circular.launcher
+package:/product/priv-app/AssistantGo/AssistantGo.apk=com.google.android.apps.assistant
+package:/system/priv-app/OP12ImsPco/OP12ImsPco.apk=com.mediatek.ims.pco
+package:/system/priv-app/VpnDialogs/VpnDialogs.apk=com.android.vpndialogs
+package:/system/system_ext/app/MtkEmail/MtkEmail.apk=com.android.email
+package:/system/priv-app/MusicBspPlus/MusicBspPlus.apk=com.android.music
+package:/system/priv-app/MtkTeleService/MtkTeleService.apk=com.android.phone
+package:/system/app/SecureElementGo/SecureElementGo.apk=com.android.se.go
+package:/system/priv-app/Shell/Shell.apk=com.android.shell
+package:/product/overlay/IconPackFilledThemePicker/IconPackFilledThemePickerOverlay.apk=com.android.theme.icon_pack.filled.themepicker
+package:/system/app/WallpaperBackup/WallpaperBackup.apk=com.android.wallpaperbackup
+package:/system/priv-app/BlockedNumberProvider/BlockedNumberProvider.apk=com.android.providers.blockednumber
+package:/system/priv-app/UserDictionaryProvider/UserDictionaryProvider.apk=com.android.providers.userdictionary
+package:/apex/com.android.mediaprovider/priv-app/MediaProvider/MediaProvider.apk=com.android.providers.media.module
+package:/system/system_ext/priv-app/MtkEmergencyInfo/MtkEmergencyInfo.apk=com.android.emergency
+package:/apex/com.android.wifi/app/OsuLogin/OsuLogin.apk=com.android.hotspot2.osulogin
+package:/system/app/OP07Entitlement/OP07Entitlement.apk=com.mediatek.entitlement
+package:/product/app/GoogleLocationHistory/GoogleLocationHistory.apk=com.google.android.gms.location.history
+package:/product/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk=com.android.internal.systemui.navbar.gestural
+package:/system/priv-app/FusedLocation/FusedLocation.apk=com.android.location.fused
+package:/product/overlay/AccentColorOrchid/AccentColorOrchidOverlay.apk=com.android.theme.color.orchid
+package:/system/priv-app/MtkDeskClock/MtkDeskClock.apk=com.android.deskclock
+package:/system/system_ext/priv-app/MtkSystemUI/MtkSystemUI.apk=com.android.systemui
+package:/system/app/OP08Telecom/OP08Telecom.apk=com.mediatek.op08.telecom
+package:/product/overlay/AccentColorPurple/AccentColorPurpleOverlay.apk=com.android.theme.color.purple
+package:/system/app/BluetoothMidiService/BluetoothMidiService.apk=com.android.bluetoothmidiservice
+package:/system/app/MtkNlp/MtkNlp.apk=com.mediatek.location.mtknlp
+package:/apex/com.android.permission/priv-app/PermissionController/PermissionController.apk=com.android.permissioncontroller
+package:/system/app/FileManager/FileManager.apk=com.mediatek.filemanager
+package:/system/priv-app/AgingTest/AgingTest.apk=com.android.agingtest
+package:/system/app/TraceurGo/TraceurGo.apk=com.android.traceur
+package:/product/overlay/framework-res__auto_generated_rro_product.apk=android.auto_generated_rro_product__
+package:/system/app/MtkBluetooth/MtkBluetooth.apk=com.android.bluetooth
+package:/system/system_ext/app/MtkWallpaperPicker/MtkWallpaperPicker.apk=com.android.wallpaperpicker
+package:/system/priv-app/MtkContactsProvider/MtkContactsProvider.apk=com.android.providers.contacts
+package:/system/app/PlatformCaptivePortalLogin/PlatformCaptivePortalLogin.apk=com.android.captiveportallogin
+package:/product/overlay/IconShapeRoundedRect/IconShapeRoundedRectOverlay.apk=com.android.theme.icon.roundedrect
+package:/system/priv-app/CarrierExpress/CarrierExpress.apk=com.mediatek.carrierexpress
+package:/system/app/OP12Dialer/OP12Dialer.apk=com.mediatek.op12.dialer
+package:/product/overlay/NavigationBarModeGesturalNarrowBack/NavigationBarModeGesturalOverlayNarrowBack.apk=com.android.internal.systemui.navbar.gestural_narrow_back
+package:/product/overlay/IconPackRoundedSettings/IconPackRoundedSettingsOverlay.apk=com.android.theme.icon_pack.rounded.settings
+package:/product/overlay/GmsConfigOverlayGo.apk=com.google.android.overlay.gmsconfig.go
+package:/system/priv-app/WapiCertManager/WapiCertManager.apk=com.wapi.wapicertmanager
+package:/product/overlay/IconPackCircularAndroid/IconPackCircularAndroidOverlay.apk=com.android.theme.icon_pack.circular.android
+package:/product/priv-app/GoogleRestore/GoogleRestore.apk=com.google.android.apps.restore
+
+--- disabled
+    $ pm list packages -d
+package:com.google.android.onetimeinitializer
+package:com.android.browser
+package:com.mediatek.op08.phone
+package:com.android.nfc
+package:com.google.android.apps.searchlite
+package:com.google.android.apps.wellbeing
+package:com.mediatek.op08.settings
+package:com.google.android.tts
+package:com.google.android.partnersetup
+package:com.google.android.feedback
+package:com.google.android.printservice.recommendation
+package:com.mediatek.op08.systemui
+package:com.google.android.apps.speechservices
+package:com.mediatek.op07.browser
+package:com.mediatek.op08.dialer
+package:com.google.android.apps.assistant
+package:com.android.email
+package:com.google.android.apps.restore
+
+--- overlays
+    $ cmd overlay list | head -40
+com.google.android.networkstack.tethering
+--- com.google.android.networkstack.tethering.overlay
+
+com.android.networkstack.inprocess
+[x] com.android.networkstack.inprocess.overlay
+
+com.android.networkstack
+--- com.android.networkstack.overlay
+
+android
+[ ] com.android.internal.display.cutout.emulation.corner
+[ ] com.android.internal.display.cutout.emulation.double
+[ ] com.android.theme.icon.pebble
+[ ] com.android.internal.systemui.navbar.gestural_wide_back
+[ ] com.android.theme.icon.vessel
+[ ] com.android.theme.color.cinnamon
+[ ] com.android.theme.icon.taperedrect
+[ ] com.android.theme.icon_pack.rounded.android
+[ ] com.android.internal.display.cutout.emulation.hole
+[ ] com.android.internal.display.cutout.emulation.tall
+[ ] com.android.theme.color.black
+[ ] com.android.theme.color.green
+[ ] com.android.theme.color.ocean
+[ ] com.android.theme.color.space
+[ ] com.android.internal.systemui.navbar.threebutton
+[ ] com.android.internal.systemui.navbar.gestural_extra_wide_back
+[ ] com.android.theme.icon.teardrop
+[ ] com.android.theme.font.notoserifsource
+[ ] com.android.theme.icon_pack.filled.android
+[ ] com.android.internal.display.cutout.emulation.waterfall
+[ ] com.android.theme.icon.squircle
+[ ] com.android.internal.systemui.navbar.gestural
+[ ] com.android.theme.color.orchid
+[ ] com.android.theme.color.purple
+[ ] com.android.theme.icon.roundedrect
+[ ] com.android.internal.systemui.navbar.gestural_narrow_back
+[ ] com.android.theme.icon_pack.circular.android
+
+com.android.launcher3
+[ ] com.android.theme.icon_pack.rounded.launcher
+
+==============================================================================
+## resource use
+==============================================================================
+
+--- meminfo
+    $ dumpsys meminfo | head -30
+Applications Memory Usage (in Kilobytes):
+Uptime: 44390653 Realtime: 503108867
+
+
+Total RSS by process:
+    233,428K: com.android.vending (pid 3517)
+    231,432K: com.google.android.gms (pid 4172)
+    207,268K: system (pid 1020)
+    167,772K: com.google.android.gms.unstable (pid 31217)
+    164,894K: com.android.systemui (pid 1182)
+    158,132K: com.android.vending:background (pid 3615)
+    139,404K: com.android.vending:quick_launch (pid 3758)
+    115,896K: com.franco.doze (pid 18972)
+    107,680K: com.topjohnwu.magisk (pid 4329)
+    107,024K: com.topjohnwu.magisk:root:0 (pid 4367)
+    104,878K: com.example.razrlauncher (pid 1846 / activities)
+    101,792K: com.android.phone (pid 1320)
+     99,799K: com.eduardo.vortexflipchime (pid 3661)
+     99,573K: com.mediatek.camera (pid 4570 / activities)
+     94,732K: zygote (pid 461)
+     84,648K: com.mediatek.ims (pid 1682)
+     83,184K: android.process.media (pid 3080)
+     82,354K: com.gwin.ninekeyime (pid 2169)
+     80,840K: android.ext.services (pid 1465)
+     80,496K: com.mediatek.presence (pid 30970)
+     76,892K: com.android.providers.media.module (pid 1810)
+     76,620K: android.process.acore (pid 18925)
+     76,264K: com.along.sublcm (pid 1378)
+     74,984K: com.android.permissioncontroller (pid 30883)
+     73,832K: com.along.update (pid 1759)
+adb.exe : Failed to write while dumping service meminfo: Broken pipe
+At C:\Users\edu09\Documents\VortexOS\tools\probe.ps1:40 char:12
++     $out = & adb shell $wrapped 2>&1
++            ~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Failed to write...fo: Broken pipe:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+--- top
+    $ top -b -n 1 -o %CPU,RES,ARGS | head -30
+Tasks: 457 total,   1 running, 456 sleeping,   0 stopped,   0 zombie
+  Mem:  1965204K total,  1830864K used,   134340K free,   2375680 buffers
+ Swap:  1472600K total,   731620K used,   740980K free,   809784K cached
+400%cpu  56%user   0%nice  68%sys 276%idle   0%iow   0%irq   0%sirq   0%host
+%CPU  RES[ARGS]
+ 0.0  92M zygote
+ 0.0 2.4M wmt_launcher -p /vendor/firmware/ -o 1
+ 0.0 2.5M wlan_assistant
+ 0.0 4.3M wificond
+ 0.0 2.0M wfca
+ 0.0 3.0M vtservice_hidl
+ 0.0  20M vtservice
+ 0.0 4.3M volte_ua
+ 0.0 4.2M volte_stack
+ 0.0 3.6M volte_rcs_ua
+ 0.0 1.9M volte_md_status
+ 0.0 2.5M volte_imsm_93
+ 0.0 3.1M volte_imcb
+ 0.0 4.9M vold --blkid_context=u:r:blkid:s0 --blkid_untrusted_context=u:r:blkid_untrusted:s0 --fsck_context=u:r:fsck:s0 --fsck_untrusted_context=u:r:fsck_untrusted:s0
+ 0.0 2.9M vndservicemanager /dev/vndbinder
+ 0.0 5.4M vendor.mediatek.hardware.mtkpower@1.0-service
+ 0.0 4.3M update_engine --logtostderr --logtofile --foreground
+ 0.0 4.5M ueventd
+ 0.0 2.2M traced_probes
+ 0.0 2.4M traced
+26.4 3.7M top -b -n 1 -o %CPU,RES,ARGS
+ 0.0 2.0M tombstoned
+ 0.0 2.6M thermalloadalgod
+ 0.0 2.5M thermal
+ 100 188M system_server
+
+--- battery
+    $ dumpsys battery
+Current Battery Service state:
+  AC powered: false
+  USB powered: true
+  Wireless powered: false
+  Max charging current: 500000
+  Max charging voltage: 5000000
+  Charge counter: 330480
+  status: 2
+  health: 2
+  present: true
+  level: 34
+  scale: 100
+  voltage: 3982
+  temperature: 274
+  technology: Li-ion
+
+--- power profile
+    $ dumpsys power | grep -iE "mWakefulness|mIsPowered|Display Power|mHoldingDisplay" | head -20
+  mWakefulness=Awake
+  mWakefulnessChanging=false
+  mIsPowered=true
+  mHoldingDisplaySuspendBlocker=true
+Display Power: state=ON
+  mIsPowered=true
+
+--- cpu table
+    $ cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies 2>/dev/null; cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null
+1495000 1378000 1274000 1170000 1105000 1053000 1001000 962000 910000 845000 702000 624000 546000 416000 338000 299000 
+schedutil
+
+--- cpuidle
+    $ cat /sys/devices/system/cpu/cpu0/cpuidle/state*/name 2>/dev/null
+rgidle
+mcdi
+
+==============================================================================
+## current tuning state
+==============================================================================
+
+--- animation scales
+    $ settings get global animator_duration_scale; settings get global transition_animation_scale; settings get global window_animation_scale
+null
+1.0
+1.0
+
+--- selinux
+    $ getenforce
+Enforcing
+
+--- thermal
+    $ dumpsys thermalservice 2>/dev/null | head -20
+IsStatusOverride: false
+ThermalEventListeners:
+	callbacks: 2
+	killed: false
+	broadcasts count: -1
+ThermalStatusListeners:
+	callbacks: 1
+	killed: false
+	broadcasts count: -1
+Thermal Status: 0
+Cached temperatures:
+	Temperature{mValue=51.3, mType=0, mName=CPU, mStatus=0}
+	Temperature{mValue=51.3, mType=1, mName=GPU, mStatus=0}
+	Temperature{mValue=51.3, mType=9, mName=NPU, mStatus=0}
+	Temperature{mValue=40.0, mType=3, mName=SKIN, mStatus=0}
+	Temperature{mValue=30.0, mType=2, mName=BATTERY, mStatus=0}
+	Temperature{mValue=38.0, mType=5, mName=POWER_AMPLIFIER, mStatus=0}
+HAL Ready: true
+HAL connection:
+	ThermalHAL 2.0 connected: yes
+
+==============================================================================
+## next
+==============================================================================
+Paste this into the chat, or point me at docs/device-report.txt.
+Priority reads: the lcm line, the getevent key codes, the keylayout mapping,
+and the sha256 hashes of nvram/nvdata (store those somewhere else too).

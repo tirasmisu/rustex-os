@@ -32,7 +32,12 @@ function Run([string]$title, [string]$cmd) {
     Say ""
     Say "--- $title"
     Say ("    $ " + $cmd)
-    $out = & adb shell $cmd 2>&1
+    # PowerShell 5.1 mangles embedded double quotes when passing to native exes,
+    # which shredded every `grep -iE "a|b"` in the first version of this script.
+    # Base64 the command so the phone's shell receives it byte-exact.
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($cmd))
+    $wrapped = "echo $b64|base64 -d>/data/local/tmp/.vp.sh;sh /data/local/tmp/.vp.sh;rm -f /data/local/tmp/.vp.sh"
+    $out = & adb shell $wrapped 2>&1
     if ($null -eq $out) { $out = @() }
     $text = ($out | Out-String).TrimEnd()
     if ([string]::IsNullOrWhiteSpace($text)) { $text = "(no output)" }
