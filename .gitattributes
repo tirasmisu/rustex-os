@@ -1,4 +1,33 @@
-*.sh text eol=lf
-*.py text eol=lf
-*.ps1 text eol=crlf
-*.md text eol=lf
+# Line endings matter here.
+#
+# This repo is edited on Windows but its shell scripts and most of its Python
+# tools run inside WSL. A CRLF checkout fails inside Linux in ways that look like
+# unrelated bugs:
+#
+#   tools/setup-toolchain.sh: line 11: $'\r': command not found
+#   tools/setup-toolchain.sh: line 12: set: pipefail: invalid option name
+#
+# The shebang line itself gets a trailing \r, so the kernel looks for an
+# interpreter literally named "bash\r".
+#
+# So: everything text is LF in the repository and in the working tree, on every
+# platform. Windows tools that need CRLF (none here) should handle it themselves.
+* text=auto eol=lf
+
+# Explicit, because these are the ones that actually break.
+*.sh    text eol=lf
+*.py    text eol=lf
+*.c     text eol=lf
+*.h     text eol=lf
+*.md    text eol=lf
+*.mk    text eol=lf
+Makefile text eol=lf
+makefile text eol=lf
+
+# Binary artifacts: never touch these.
+*.apk   binary
+*.png   binary
+*.img   binary
+*.bin   binary
+*.jar   binary
+*.keystore binary
