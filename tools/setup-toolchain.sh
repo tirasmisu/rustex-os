@@ -22,6 +22,19 @@ fi
 echo "== apt update =="
 sudo apt-get update -y
 
+# gcc-multilib is deliberately absent.
+#
+# It cannot coexist with gcc-arm-linux-gnueabi: the cross package depends on
+# gcc-N-arm-linux-gnueabi, which declares "Conflicts: gcc-multilib". Asking for
+# both makes apt fail with
+#
+#   E: Unable to satisfy dependencies. Reached two conflicting assignments
+#
+# and because apt refuses the whole transaction, every other package fails too,
+# which reads like a dozen unrelated dependency errors. Nothing here needs
+# multilib: the kernel cross compiler already emits 32-bit ARM from a 64-bit
+# host, and the LK toolchain problem is solved separately below.
+
 echo "== base build deps =="
 sudo apt-get install -y \
     build-essential git curl wget unzip \
@@ -31,13 +44,24 @@ sudo apt-get install -y \
     device-tree-compiler \
     gcc-arm-linux-gnueabi \
     gcc-arm-none-eabi \
-    binutils-arm-none-eabi \
-    gcc-multilib
+    binutils-arm-none-eabi
 
 echo "== versions =="
 arm-linux-gnueabi-gcc --version | head -1
 arm-none-eabi-gcc --version | head -1
 dtc --version
+
+# LK ships its own toolchain in gcc/bin/arm-linux-androideabi-*, built for a
+# 32-bit x86 host. On a 64-bit-only Ubuntu it fails to execute with a bare
+# "No such file or directory", which looks like a missing file rather than a
+# missing runtime. Enable i386 and install the loaders.
+echo
+echo "== 32-bit runtime for the LK toolchain =="
+sudo dpkg --add-architecture i386
+sudo apt-get update -y
+sudo apt-get install -y --no-install-recommends \
+    libc6:i386 libstdc++6:i386 zlib1g:i386 || \
+    echo "  (i386 runtime install failed; the LK build will report it)"
 
 # The stock kernel was built with clang, not GCC:
 #   Android (6443078 based on r383902) clang version 11.0.1, LLD 11.0.1

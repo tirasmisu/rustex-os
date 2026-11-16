@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Clone a large kernel tree on Windows without hitting the reserved-name wall.
 

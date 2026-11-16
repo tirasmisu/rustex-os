@@ -86,21 +86,42 @@ fi
 # ------------------------------------------------------------ 3. bundled tools
 say "bundled toolchain"
 CC_BIN="$LK_DIR/gcc/bin/arm-linux-androideabi-gcc"
-if [ -x "$CC_BIN" ]; then
-    if "$CC_BIN" --version >/dev/null 2>&1; then
-        "$CC_BIN" --version | head -1
-    else
-        echo "the bundled gcc exists but will not run -- almost certainly missing 32-bit libs."
-        echo "fix with:"
-        echo "    sudo dpkg --add-architecture i386"
-        echo "    sudo apt-get update"
-        echo "    sudo apt-get install -y libc6:i386 libstdc++6:i386 zlib1g:i386"
-        die "32-bit runtime missing"
-    fi
-else
+if [ ! -x "$CC_BIN" ]; then
     die "no executable at $CC_BIN
-     If this tree came from a Windows checkout, the execute bit was lost.
+     If this tree came from a Windows checkout the execute bit was lost.
      Clone it again inside WSL instead of copying it from /mnt/c."
+fi
+
+# The toolchain is not what it looks like. `arm-linux-androideabi-gcc` is a
+# small Python script (an AOSP-style wrapper) whose shebang is
+#     #!/usr/bin/python
+# and which execs a real prebuilt compiler named after a UUID. Two things follow:
+#
+#   * Ubuntu ships no /usr/bin/python at all, so the wrapper dies with
+#     "bad interpreter: No such file or directory". That message points at the
+#     script, not at a missing compiler, and reads like a broken tree.
+#   * The prebuilt compilers are ELF 64-bit x86-64, so the usual advice about
+#     installing libc6:i386 / libstdc++:i386 is simply wrong here. (Earlier
+#     documentation in this repo claimed otherwise; verified and corrected.)
+#
+# `python-is-python3` provides the missing interpreter name.
+if ! "$CC_BIN" --version >/dev/null 2>&1; then
+    if head -1 "$CC_BIN" 2>/dev/null | grep -q '/usr/bin/python$' \
+       && [ ! -e /usr/bin/python ]; then
+        echo "the wrapper needs /usr/bin/python, which Ubuntu does not ship."
+        echo "installing python-is-python3 ..."
+        apt-get install -y python-is-python3 >/dev/null 2>&1 \
+            || die "could not install python-is-python3 (try: sudo apt-get install -y python-is-python3)"
+    fi
+fi
+
+if "$CC_BIN" --version >/dev/null 2>&1; then
+    "$CC_BIN" --version | head -1
+else
+    die "the bundled compiler still will not run:
+         $CC_BIN
+     Run it by hand to see the real error; it is usually a wrapper shebang or a
+     missing ELF interpreter."
 fi
 
 # ------------------------------------------------------------------ 4. patch it
@@ -129,6 +150,39 @@ fi
 # ------------------------------------------------------------------- 5. build
 say "build"
 cd "$LK_DIR"
+
+# The generator that turns the .dws board file into GPIO/EINT/PMIC/keypad
+# headers is Python 2 vendor code. Ubuntu ships no Python 2, so it must be
+# adapted before make runs. See tools/patch-lk-py3.py for why this is a shim
+# rather than 142 rewritten call sites.
+if [ -f "$REPO_DIR/tools/patch-lk-py3.py" ]; then
+    python3 "$REPO_DIR/tools/patch-lk-py3.py" "$LK_DIR"
+else
+    die "missing tools/patch-lk-py3.py; DrvGen cannot run on python3 without it"
+fi
+
+# No LCM driver exists in this tree for a 240x320 DBI panel, and disp_lcm.c
+# supports a zero-driver build. Make that state explicit instead of leaving the
+# board config naming a panel that is not compiled in.
+if [ -f "$REPO_DIR/tools/patch-lk-lcm.py" ]; then
+    python3 "$REPO_DIR/tools/patch-lk-lcm.py" "$LK_DIR"
+else
+    die "missing tools/patch-lk-lcm.py; LK will not link without it"
+fi
+
+# A failed DrvGen leaves a zero-length header behind. make then sees the target
+# as newer than its dependencies and never regenerates it, so the build proceeds
+# with empty GPIO/EINT/PMIC tables and fails much later with confusing errors
+# like "'MT65XX_FACTORY_KEY' undeclared". Delete only the empty ones, so a
+# healthy incremental build is still incremental.
+if [ -d "$LK_DIR/build-$PROJECT/inc" ]; then
+    empty=$(find "$LK_DIR/build-$PROJECT/inc" -maxdepth 1 -type f -size 0 | wc -l)
+    if [ "$empty" -gt 0 ]; then
+        echo "removing $empty zero-length generated header(s) from an earlier failed run"
+        find "$LK_DIR/build-$PROJECT/inc" -maxdepth 1 -type f -size 0 -delete
+    fi
+fi
+
 JOBS="$(nproc 2>/dev/null || echo 4)"
 echo "make $PROJECT  (jobs=$JOBS)"
 make "$PROJECT" "build-$PROJECT/lk.img" -j"$JOBS"
