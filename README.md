@@ -36,7 +36,9 @@ decoded, base device tree extracted and decompiled.
 - `tools/fdt.py` — find/extract/decompile device trees, no `dtc` needed
 - `docs/HARDWARE.md` — the decoded machine
 
-Exit: panel + touch + keymap identified from the running phone.
+Exit: panel + keymap identified from the running phone. (There is **no
+touchscreen** — see `docs/HARDWARE.md`; the only input devices are `mtk-kpd` and
+a HALL sensor for the hinge.)
 
 ### Stage 1 — write the shell
 Your own home screen, dialer, SMS, contacts, settings, camera UI, lock screen.
@@ -48,15 +50,20 @@ Constraints that drive the design: 240×320, no touch, numeric keypad + D-pad,
 Exit: you can use the phone for a day without ever seeing the stock launcher.
 
 ### Stage 2 — write the system image
-Compile Android 11 for `arm64` yourself, strip it to telephony + your apps,
-replace the boot animation, drop GMS entirely. Flash into `system_a`, keep
+Compile Android **11 for `arm` (32-bit)** yourself, strip it to telephony + your
+apps, replace the boot animation, drop GMS entirely. Flash into `system_a`, keep
 `vendor_a` untouched, keep the stock kernel.
+
+> The target is arm32 only. `ro.product.cpu.abilist64` is **empty** and the
+> kernel is arm32 with no LPAE — an `arm64` build would not boot.
 
 Exit: `fastboot reboot` lands in an OS you built, calls still work.
 
 ### Stage 3 — write the kernel
-Obtain MT6739 kernel source (a GPL drop from a sibling MT6739 device, since
-Vortex published none), build it against the DTBs we extracted, boot it.
+The shipped kernel is **4.14.186, clang 11 + LLD** (not 4.19 — see
+`docs/KERNEL-SOURCES.md`). No public tree is both 4.14.186 and MT6739-capable, so
+this stage means porting MT6739 SoC support from a 4.4 donor into a 4.14.186
+base. Plan and inventory: `docs/KERNEL-PORT.md`.
 
 Exit: your `zImage` boots, display and keypad work, modem still enumerates.
 
@@ -95,17 +102,41 @@ powershell -File tools/probe.ps1
 ## Status
 
 - [x] backup verified, partition map decoded
-- [x] `super` headroom confirmed (~900 MiB free)
-- [x] base DTB decompiled, PMIC/display/keypad/camera identified
-- [x] architecture settled: **arm32** kernel + `armeabi-v7a` userspace
-- [x] BSP identified: `k39tv1_bsp_1g`, kernel class 4.19 (`k419`)
+- [x] `nvram` / `nvdata` / `nvcfg` backed up and integrity-checked (IMEI + radio
+      calibration safe); `MANIFEST.json` records every sha256
+- [x] `super` headroom confirmed (~905 MiB free), Virtual A/B identified
+- [x] base DTB decompiled, PMIC/display/keymap/camera identified
+- [x] architecture settled: **arm32** kernel + `armeabi-v7a` userspace, no arm64
+- [x] kernel is **4.14.186 clang-built**; live config frozen as the baseline
 - [x] kernel source registry + verification gate (`docs/KERNEL-SOURCES.md`)
-- [ ] panel + touch controller identified on-device
+- [x] LK source tree located; orange-state screen traced to source
+- [x] panel + keymap + hinge identified on-device; no touchscreen exists
+- [ ] panel driver source does not exist publicly — must be written
+- [ ] WSL toolchain activation (needs a reboot)
 - [ ] Stage 1 shell
 
 ## Safety
 
-`super`, `boot_a`, `lk_a`, `tee_a`, `nvram`, `nvdata`, `proinfo`, `seccfg` are
-backed up in `Downloads\vortexv3dump`. Do not flash anything until
-`tools/probe.ps1` has recorded the live partition table and `nvram`/`nvdata`
-hashes — losing `nvram` loses IMEI, and losing `nvdata` loses calibration.
+Backed up in `Downloads\vortexv3dump`, all verified non-empty and hashed into
+`MANIFEST.json`:
+
+```
+super            boot_a / boot_b        lk_a
+nvram            nvdata / nvcfg         proinfo
+protect1         protect2               seccfg
+tee_a            gpt / gpt_backup       md1img / md1dsp
+```
+
+`nvram` holds the IMEI and `nvdata` the radio calibration — losing either is
+unrecoverable without a factory tool. `lk_a` and `boot_a` are byte-identical to
+the live partitions, so they are valid restore images.
+
+Notes:
+
+- `persist` **does not exist** on this device. An earlier pull produced a
+  59-byte file containing `cat: ... No such file or directory`; that was a
+  captured error message, not a backup.
+- `vendor_boot_a`, `boot_b`, `lk_b` and `metadata` are genuinely all zeros.
+  Verified against the live device, not assumed.
+- Before flashing anything, run `python tools/verifybackup.py <dir>`.
+- BROM (`mtkclient`) can rewrite `lk_a` even if LK itself is dead.
