@@ -60,43 +60,63 @@ not contain them.
 ## Hinge handling — NOT resolved
 
 **Earlier documentation claimed this worked. It does not, and that claim was
-never verified.** Correcting it here.
+never verified.** Correcting it here with measured evidence.
 
-The HALL sensor does declare the keys:
+### The hardware does detect the lid
 
-```
-/dev/input/event1  "HALL"
-  KEY (0001): KEY_LEFTALT   KEY_RIGHTALT   KEY_POWER
-```
-
-But measured evidence shows the framework never sees `ALT_LEFT`/`ALT_RIGHT`:
+A live `getevent` capture on `/dev/input/event1` recorded real transitions:
 
 ```
-logcat keyCode counts     57: 0   58: 0   56: 0
-hall state samples        mHallState: 1   (24 samples, never 0)
-system behaviour          LightsService: readHallFromKernel mHallState: 1
+[4084.598] /dev/input/event1: EV_KEY KEY_LEFTALT  DOWN    <- lid closed
+[4084.598] /dev/input/event1: EV_KEY KEY_LEFTALT  UP
+[4166.966] /dev/input/event1: EV_KEY KEY_RIGHTALT DOWN    <- lid opened
+[4166.966] /dev/input/event1: EV_KEY KEY_RIGHTALT UP
 ```
 
-So the lid is handled **below the input stack**: the system polls hall state via
-sysfs (`/sys/devices/platform/hall`) and acts on it in `LightsService`/power,
-never delivering a key event to apps. The `ALT_*` declaration on the device is
-therefore not a usable app-facing signal.
+Scancode mapping is fine too:
 
-The code still handles `ALT_LEFT`/`ALT_RIGHT` in case some path does deliver
-them, but it must not be relied on. `/sys/devices/platform/hall` exposes only
-stub attributes (`lcm_name`, `lcm_status_value_on/off`, …) that all return
-`Unknown` on this build, so there is no readable lid state there either.
+```
+Generic.kl:  key 56  ALT_LEFT      (KEYCODE_ALT_LEFT = 57)
+Generic.kl:  key 100 ALT_RIGHT     (KEYCODE_ALT_RIGHT = 58)
+dumpsys input: Device 3: HALL  Enabled: true  KeyLayoutFile: Generic.kl
+```
 
-Real options, in order of preference:
+### The framework never delivers them to the app
 
-1. **Register an `InputDeviceListener` / read the HALL device directly** — needs
-   a test to confirm whether events exist but are swallowed before WindowManager.
-2. **Read the kernel's own hall state** once the real node is identified (not
-   the stub attributes).
-3. **Patch LK/kernel** in Stage 3 to emit a proper lid switch, which is the
-   correct long-term fix and belongs with the kernel work anyway.
+```
+logcat "keyCode: 57,"  ->  0
+logcat "keyCode: 58,"  ->  0
+app's own Log.d("VortexShell", "lid ...")  ->  never fires
+```
 
-Until then the shell behaves as if the lid is always open.
+So the signal stops between the kernel input device and the window. Most likely
+the input stack treats them as modifier keys rather than dispatching them to the
+focused window. The `LightsService: readHallFromKernel` polling and the stub
+attributes in `/sys/devices/platform/hall` (all returning `Unknown`) mean there
+is no app-readable lid state there either.
+
+**Consequence: the shell cannot see the lid today.** It behaves as if the lid is
+always open.
+
+### What was changed anyway
+
+`handleKey` is now self-healing: if the view believes the lid is closed, the next
+key press reopens it. This exists because the first design could strand the UI on
+the clock screen — measured during testing, `ALT_RIGHT` did not restore the menu
+and there was no way back. A key can only be pressed by someone looking at the
+screen, so any key is proof the lid is open.
+
+### Real options, in order of preference
+
+1. **Read the HALL device directly** — validates whether events exist but are
+   swallowed upstream. Needs root or the device node made readable, so it fits
+   Stage 2 (own system image) better than Stage 1.
+2. **Identify the node the system actually polls** for hall state (not the stub
+   attributes) and read that.
+3. **Patch LK/kernel** to expose a proper `SW_LID` switch instead of key codes.
+   This is the correct fix and belongs with the Stage 3 kernel work.
+
+Until then the shell does not depend on the lid, and cannot get stuck on it.
 
 ## Screens
 

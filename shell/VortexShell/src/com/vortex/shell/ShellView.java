@@ -9,6 +9,7 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
 
@@ -29,6 +30,8 @@ import java.util.Locale;
  * will still look right if a second panel size appears later.
  */
 public class ShellView extends View {
+
+    private static final String TAG = "VortexShell";
 
     private static final int DESIGN_W = 240;
     private static final int DESIGN_H = 320;
@@ -112,6 +115,7 @@ public class ShellView extends View {
     }
 
     public void setLidClosed(boolean closed) {
+        Log.d(TAG, "lid " + (closed ? "CLOSED" : "OPEN"));
         if (lidClosed != closed) {
             lidClosed = closed;
             if (closed) {
@@ -145,7 +149,15 @@ public class ShellView extends View {
      */
     public boolean handleKey(int keyCode) {
         if (lidClosed) {
-            return false;
+            // Self-healing open. Relying on ALT_RIGHT alone is unsafe: measured
+            // on device, ALT_LEFT closes reliably but the open event can be
+            // swallowed, which left the UI stuck on the clock screen with no
+            // way back. Since a key can only be pressed by someone looking at
+            // the screen, any key is proof the lid is open.
+            lidClosed = false;
+            screen = Screen.HOME;
+            invalidate();
+            return true;
         }
 
         switch (keyCode) {
