@@ -131,12 +131,16 @@ Backed up in `Downloads\vortexv3dump`, all verified non-empty and hashed into
 super            boot_a / boot_b        lk_a
 nvram            nvdata / nvcfg         proinfo
 protect1         protect2               seccfg
-tee_a            gpt / gpt_backup       md1img / md1dsp
+tee_a            gpt / gpt_backup       md1dsp_a
+preloader_raw_a  md1img_a               logo
 ```
 
 `nvram` holds the IMEI and `nvdata` the radio calibration — losing either is
 unrecoverable without a factory tool. `lk_a` and `boot_a` are byte-identical to
-the live partitions, so they are valid restore images.
+the live partitions, so they are valid restore images. `preloader_raw_a` and
+`md1img_a` cannot be recreated at all: the first is verified by Boot ROM before
+any of our code runs, the second is signed firmware with no available source or
+keys.
 
 Notes:
 

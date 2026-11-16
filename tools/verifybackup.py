@@ -49,6 +49,11 @@ CRITICAL = {
     "seccfg.bin": 8,
     "super.bin": 1000,
     "gpt.bin": 100,
+    # The two that cannot be recreated without vendor tooling:
+    #   preloader  -- verified by Boot ROM before any of our code runs
+    #   md1img     -- signed modem firmware; no source, no keys
+    "preloader_raw_a.img": 1000,
+    "md1img_a.img": 1000,
 }
 
 
