@@ -1,0 +1,1177 @@
+[32m[  292.100947] [0m(1)[290:charger_thread][MDRT_ADC] OLD = 0x24f3, NOW = 0x2508, CNT = 0
+[32m[  292.101008] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x588f, adc_result=3736
+[32m[  292.102779] [33m(3)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x587e, adc_result=3733
+[32m[  292.103589] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a4, adc_result=522
+[32m[  292.103894] [0m(2)[290:charger_thread][CH3_DBG] bat_cur = -3077
+[32m[  292.104868] [0m(3)[290:charger_thread]Vbat=3733,Ibat=-3096,I=89,VChr=4938,T=32,Soc=49:37,CT:1:1 hv:1 pd:0:0
+[32m[  292.104925] [33m(3)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 302 58296280
+[32m[  292.104957] [0m-(3)[290:charger_thread]alarmtimer_enqueue, 302058296280
+[32m[  292.105222] [0m(3)[290:charger_thread][CH3_DBG] bat_cur = -3306
+[32m[  292.107012] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  292.107067] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=266 0 266
+[32m[  292.109020] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  292.150190] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  292.150259] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  292.325875] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 527, 562, 484, 424, success counter cpu: 44, 46, 50, 32, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 41, 30, 44, 33, o: 2-3, p: , f: , t:  292369970763, 292279970772, 292343304099, 292556637411,
+[32m[  292.576661] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  292.843815] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  293.056724] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  293.163516] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  293.163585] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  293.216799] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  293.216892] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  293.216905] [0m(1)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  293.216956] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  293.217017] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1333,453707,0), tx=(1988,1985,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  293.217312] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  293.217584] [0m-(1)[417:kworker/u9:2][ccci1/fsm]received MD status response 80120043
+[32m[  293.217805] [0m(2)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  293.856968] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  294.070197] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  294.070407] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  294.177012] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  294.177080] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  294.709977] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  294.785230] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 504, 523, 424, 411, cluster : 3, pause = 32, multi core = 39, latency = 0, residency = 7, last core = 78, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  294.870520] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  295.083531] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  295.136614] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 31, timer_out_too_short = 0, oper_cond = 11
+[32m[  295.136693] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 75, r13 = 0x4684132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  295.140141] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  295.190132] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  295.190195] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  295.883839] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  296.100259] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  296.203456] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  296.203472] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  296.203529] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  296.630352] [0m(0)[1045:kworker/u8:12][CH3_DBG] bat_cur = 2011
+[32m[  296.632125] [33m-(0)[128:dlpt_notify_thr]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  296.632167] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5cb4, adc_result=3910
+[32m[  296.634198] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5ca4, adc_result=3908
+[32m[  296.634301] [0m(0)[128:dlpt_notify_thr][PBM] [ma_to_mw] 3908(mV) * 2869(mA) = 11212(mW)
+[32m[  296.634392] [0m(0)[128:dlpt_notify_thr][DLPT_final] 2869,37,37,1,5500
+[32m[  296.635166] [33m(0)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x50e, adc_result=568
+[32m[  296.843329] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  296.896995] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  297.110066] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  297.216920] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  297.216993] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  297.326983] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 595, 524, 446, 357, success counter cpu: 55, 38, 66, 19, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 40, 25, 55, 20, o: 2-3, p: , f: , t:  297329970267, 297283303605, 297329970267, 297309284539,
+[32m[  297.377322] [33m(2)[1050:kworker/u8:17]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x5a7, adc_result=635
+[32m[  297.378118] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5ed, adc_result=666
+[32m[  297.795970] [33m(2)[338:init]init 7[0m: [297747][7920]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]297748 Done
+[32m[  297.910414] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  297.998978] [33m(0)[338:init]init 7[0m: [297952][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-103,3]297751 Done
+[32m[  298.123496] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  298.230254] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  298.230325] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  298.336789] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  298.923497] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  298.976660] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  299.136991] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  299.243569] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  299.243638] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  299.786463] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 585, 548, 537, 434, cluster : 1, pause = 18, multi core = 17, latency = 0, residency = 1, last core = 36, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  299.936951] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  300.043647] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net]RA: min_lft 65535
+[32m[  300.043705] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net][IPv6] min_lft 65535, age 252, is_expires 0
+[32m[  300.043738] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net]RA: min_lft 65541
+[32m[  300.043773] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net]RA: min_lft 1800
+[32m[  300.043803] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net]RA: min_lft 1800
+[32m[  300.043836] [33m(0)[30:kworker/0:1]IPv6[0m: [mtk_net][IPv6] min_lft 1800, age 260, is_expires 0
+[32m[  300.047658] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 347.856000000
+[32m[  300.047718] [0m-(0)[1112:AlarmManager]alarmtimer_enqueue, 347856000000
+[32m[  300.047781] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 303.921000000
+[32m[  300.065999] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 347.856000000
+[32m[  300.066196] [0m-(0)[1112:AlarmManager]alarmtimer_enqueue, 347856000000
+[32m[  300.066250] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 303.921000000
+[32m[  300.090744] [33m(0)[1624:Binder:1023_A]alarm_dev[0m: alarm 2 set 347.856000000
+[32m[  300.090783] [0m-(0)[1624:Binder:1023_A]alarmtimer_enqueue, 347856000000
+[32m[  300.150123] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  300.256713] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  300.256732] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  300.256749] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  300.277272] [0m-(2)[1624:Binder:1023_A]alarmtimer_enqueue, 347856000000
+[32m[  300.312213] [0m-(1)[1038:Binder:1023_1]alarmtimer_enqueue, 347856000000
+[32m[  300.380883] [33m(0)[338:init]init 7[0m: [300333][2380]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]300333 Done
+[32m[  300.470096] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  300.582471] [33m(3)[338:init]init 7[0m: [300535][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-104,8]300335 Done
+[32m[  300.683356] [0m(0)[2422:netscheduler-qu][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  300.683388] [0m(0)[2422:netscheduler-qu][ccci1/net]to:clr(308:113)\x0d
+[32m[  300.683404] [0m(0)[2422:netscheduler-qu][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  300.683412] [0m(0)[2422:netscheduler-qu][ccci1/net]to:clr(308:113)\x0d
+[32m[  300.683426] [0m(0)[2422:netscheduler-qu][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1373,467307,0), tx=(2048,2045,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  300.683513] [0m(0)[2422:netscheduler-qu][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  300.683554] [0m(0)[2422:netscheduler-qu][ccci1/cldma]net Txq0-3(status=0x0):308-308, 151-151, 0-0, 2048-2048
+[32m[  300.950163] [0m(3)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  301.030418] [33m-(1)[1047:kworker/u8:14]mt635x_auxadc_read_raw[0m: 1 callbacks suppressed
+[32m[  301.030436] [33m(1)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x5a0, adc_result=632
+[32m[  301.031000] [33m(1)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5a8, adc_result=636
+[32m[  301.031723] [33m(1)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5e9, adc_result=664
+[32m[  301.110001] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  301.163473] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  301.270038] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  301.270071] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  301.579282] [33m(0)[363:logd.auditd]type=1400 audit(1794862617.607:566)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup1" dev="sysfs" ino=13473 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  301.582414] [33m(2)[363:logd.auditd]type=1400 audit(1794862617.611:567)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup8" dev="sysfs" ino=23608 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  301.583056] [33m(1)[363:logd.auditd]type=1400 audit(1794862617.611:568)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup6" dev="sysfs" ino=14914 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  301.584211] [33m(2)[363:logd.auditd]type=1400 audit(1794862617.614:569)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup4" dev="sysfs" ino=13664 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  301.585205] [33m(2)[363:logd.auditd]type=1400 audit(1794862617.614:570)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup2" dev="sysfs" ino=13588 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  301.585895] [33m(3)[401:Binder:394_2]audit[0m: audit_lost=103 audit_rate_limit=5 audit_backlog_limit=64
+[32m[  301.585917] [33m(3)[401:Binder:394_2]audit[31m: rate limit exceeded
+[32m[  301.594972] [33m(0)[338:init]init 7[0m: [301548][70]ReapLogT PropSet [persist.device_config.storage_native_boot.fuse_enabled]=[1]301347 [persist.sys.isolated_storage]=[true]301349 [persist.device_config.storage_native_boot.take_over_get_content]=[false]301351 [persist.sys.fflag.override.settings_fuse]=[true]301353 [persist.device_config.runtime_native_boot.iorap_readahead_enable]=[false]301458 [persist.device_config.runtime_native_boot.iorap_blacklisted_packages]=[]301465 [persist.device_config.runtime_native_boot.disable_lock_profiling]=[false]301471 [persist.device_config.runtime_native_boot.iorapd_options]=[]301474 [persist.device_config.runtime_native_boot.iorap_perfetto_enable]=[false]301477 Done
+[32m[  301.750301] [0m(3)[1048:kworker/u8:15][CH3_DBG] bat_cur = -5774
+[32m[  301.751293] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4d5, adc_result=543
+[32m[  301.925226] [33m(0)[338:init]init 7[0m: [301878][184]ReapLogT PropSet [persist.device_config.netd_native.parallel_lookup]=[0]301677 [persist.device_config.netd_native.dot_validation_latency_offset_ms]=[-1]301680 [persist.device_config.netd_native.dot_query_timeout_ms]=[-1]301683 [persist.device_config.netd_native.sort_nameservers]=[0]301685 [persist.device_config.netd_native.doh]=[0]301688 [persist.device_config.netd_native.dot_validation_latency_factor]=[-1]301691 [persist.device_config.netd_native.dns_event_subsample_map]=[default:1 0:100 7:10]301693 Done
+[32m[  301.963558] [0m(3)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=45000
+[32m[  302.047462] [33m(0)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5e8, adc_result=664
+[32m[  302.047957] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5a7, adc_result=635
+[32m[  302.048449] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x59e, adc_result=631
+[32m[  302.104950] [33m-(3)[0:swapper/3]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  302.176783] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  302.283396] [0m(3)[123:kworker/3:1]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  302.283423] [0m(3)[123:kworker/3:1]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  302.336739] [0m(1)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  302.339007] [33m(3)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x5649, adc_result=3640
+[32m[  302.341825] [33m(1)[4738:logd.reader.per]logd[0m: logd no log reader, set log level to I!
+[32m[  302.341857] [33m(1)[4738:logd.reader.per]logd[0m: Del, log_reader_count: 0 
+[32m[  302.345175] [0m(0)[290:charger_thread][MDRT_ADC] OLD = 0x2508, NOW = 0x24ea, CNT = 0
+[32m[  302.345213] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5638, adc_result=3637
+[32m[  302.347715] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -6575
+[32m[  302.350423] [0m(0)[290:charger_thread]Vbat=3644,Ibat=-6292,I=53,VChr=4938,T=33,Soc=49:37,CT:1:1 hv:1 pd:0:0
+[32m[  302.350458] [33m(0)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 312 303836921
+[32m[  302.350468] [33m-(0)[290:charger_thread]alarmtimer_enqueue[0m: 9 callbacks suppressed
+[32m[  302.350474] [0m-(0)[290:charger_thread]alarmtimer_enqueue, 312303836921
+[32m[  302.350693] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -6292
+[32m[  302.352245] [0m(0)[290:charger_thread]tmp:33 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  302.352278] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=276 0 276
+[32m[  302.354149] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  302.367980] [33m-(2)[0:swapper/2][name:bc&]tick broadcast enter counter cpu[0m: 294, 369, 471, 421, success counter cpu: 35, 42, 39, 27, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 31, 25, 25, 19, o: , p: , f: , t:  302323303101, 302323303101, 302692281288, 302323303101,
+[32m[  302.409914] [33m(2)[360:logd.reader]logd[0m: logdr: UID=0 GID=0 PID=4924 b tail=0 logMask=99 pid=0 start=0ns timeout=0ns
+[32m[  302.413611] [33m(3)[4925:logd.reader.per]logd[0m: logd first log reader, set log level to M!
+[32m[  302.413634] [33m(3)[4925:logd.reader.per]logd[0m: Add, log_reader_count: 1 
+[32m[  302.542671] [33m(3)[338:init]init 7[0m: [302495][128]ReapLogT PropSet [log.tag]=[I]302295 [persist.device_config.runtime_native.use_app_image_startup_cache]=[true]302362 [log.tag]=[M]302366 Done
+[32m[  302.603408] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  302.976894] [0m(3)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=45000
+[32m[  303.057129] [33m-(0)[1047:kworker/u8:14]mt635x_auxadc_read_raw[0m: 7 callbacks suppressed
+[32m[  303.057149] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x59c, adc_result=631
+[32m[  303.060074] [33m(2)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5a5, adc_result=635
+[32m[  303.061728] [33m(2)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5e6, adc_result=663
+[32m[  303.183102] [33m(2)[338:init]init 7[0m: [303136][196]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]302935 [vendor.ril.nw.signalstrength.lte.1]=[-104,1]302939 Done
+[32m[  303.190070] [0m(3)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  303.243317] [33m(1)[4923:main]DRAM refresh rate[0m: 3
+[32m[  303.243378] [0m(3)[123:kworker/3:1][ccci1/net]to:clr(308:113)\x0d
+[32m[  303.243397] [0m(3)[123:kworker/3:1][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  303.243405] [0m(3)[123:kworker/3:1][ccci1/net]to:clr(308:113)\x0d
+[32m[  303.243419] [0m(3)[123:kworker/3:1][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1392,473535,0), tx=(2077,2074,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  303.243514] [0m(3)[123:kworker/3:1][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  303.296737] [0m(3)[123:kworker/3:1]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  303.296765] [0m(3)[123:kworker/3:1]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  303.796394] [33m(1)[1:init]init 24[0m: [303749][53651]Untracked pid 4921 exited with status 0
+[32m[  303.922473] [33m(3)[4925:logd.reader.per]logd[0m: logd no log reader, set log level to I!
+[32m[  303.922501] [33m(3)[4925:logd.reader.per]logd[0m: Del, log_reader_count: 0 
+[32m[  303.950525] [33m(2)[363:logd.auditd]type=1400 audit(1794862619.974:578)[0m: avc: denied { search } for comm="su" name="mm" dev="sysfs" ino=3842 scontext=u:r:untrusted_app:s0:c165,c256,c512,c768 tcontext=u:object_r:sysfs_mm:s0 tclass=dir permissive=0 app=com.eduardo.vortexflipchime
+[32m[  303.967963] [33m-(2)[1112:AlarmManager]alarm_set[0m: 23 callbacks suppressed
+[32m[  303.967977] [33m(2)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 347.856000000
+[32m[  303.968006] [0m-(2)[1112:AlarmManager]alarmtimer_enqueue, 347856000000
+[32m[  303.968033] [33m(2)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 483.921000000
+[32m[  303.991026] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=46000
+[32m[  303.998333] [33m(1)[360:logd.reader]logd[0m: logdr: UID=0 GID=0 PID=4950 b tail=0 logMask=99 pid=0 start=0ns timeout=0ns
+[32m[  303.999633] [33m(3)[4951:logd.reader.per]logd[0m: logd first log reader, set log level to M!
+[32m[  303.999660] [33m(3)[4951:logd.reader.per]logd[0m: Add, log_reader_count: 1 
+[32m[  304.070466] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x59c, adc_result=631
+[32m[  304.070941] [33m(1)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5e6, adc_result=663
+[32m[  304.071471] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5a5, adc_result=635
+[32m[  304.122709] [33m(1)[338:init]init 7[0m: [304072][2]ReapLogT PropSet [log.tag]=[I]303875 [log.tag]=[M]303952 [persist.device_config.configuration.flag_two]=[false]304070 [persist.device_config.configuration.flag]=[true]304075 Done
+[32m[  304.203443] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  304.310066] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  304.310096] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  304.736646] [0m(1)[3279:highpool[8]][mtk_net][rtnl_lock]There is no process hold rtnl lock
+[32m[  304.736715] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  304.787117] [33m(2)[0:swapper/2][mcdi]mcdi cpu[0m: 46, 118, 200, 256, cluster : 0, pause = 1, multi core = 0, latency = 0, residency = 0, last core = 1, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  305.003534] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=46000
+[32m[  305.083353] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0x2,cbit=0xf,3,1,3510049392,0,0,[305083336726,15000000]
+[32m[  305.083360] [0m(2)[294:wdtk-2][wdk-c] cpu=2,lbit=0x6,cbit=0xf,3,1,3510049392,0,0,[305083349495,14999986]
+[32m[  305.083374] [0m(2)[294:wdtk-2][thread:294][RT:305083367111] 2026-11-16 20:57:01.115706 UTC;android time 2026-11-16 15:57:01.115706
+[32m[  305.083381] [0m(3)[295:wdtk-3][wdk-c] cpu=3,lbit=0xe,cbit=0xf,3,1,3510049392,0,0,[305083374803,14999961]
+[32m[  305.083394] [0m(0)[292:wdtk-0][wdk-k] cpu=0,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[305083385649,14999950]
+[32m[  305.083776] [33m(1)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5a6, adc_result=635
+[32m[  305.084153] [33m(1)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x59d, adc_result=631
+[32m[  305.087134] [33m(1)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5e6, adc_result=663
+[32m[  305.216754] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  305.324029] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  305.324061] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  305.376651] [33m(1)[854:volte_stack]DRAM refresh rate[0m: 3
+[32m[  305.376736] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  305.377339] [33m(2)[1:init]init 24[0m: [305330][1580]Untracked pid 4947 exited with status 0
+[32m[  305.609655] [0m-(2)[0:swapper/2][name:spm&][DP] dpidle_log_discard_cnt = 18, timer_out_too_short = 0, oper_cond = 11
+[32m[  305.609732] [0m-(2)[0:swapper/2][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 1376, r13 = 0x4684132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0xfb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  306.017129] [0m(3)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=46000
+[32m[  306.222247] [33m(1)[338:init]init 7[0m: [306174][2098]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]306175 Done
+[32m[  306.231159] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  306.336955] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  306.337026] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  306.424519] [33m(1)[338:init]init 7[0m: [306377][199]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-104,2]306176 Done
+[32m[  306.870098] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  306.870124] [0m(2)[238:hang_detect][Hang_Detect] hang_detect thread counts down 10:10, status 1.
+[32m[  306.870347] [0m(2)[238:hang_detect][Hang_Detect] system_server found pid:1023.
+[32m[  306.870386] [0m(0)[1047:kworker/u8:14][CH3_DBG] bat_cur = 1420
+[32m[  306.871285] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x508, adc_result=566
+[32m[  307.030302] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=46000
+[32m[  307.243522] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  307.350046] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  307.350091] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  307.369853] [33m-(3)[0:swapper/3][name:bc&]tick broadcast enter counter cpu[0m: 202, 246, 288, 342, success counter cpu: 17, 15, 28, 32, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 17, 15, 22, 25, o: , p: , f: , t:  307323302601, 307323302601, 307323302601, 308276378646,
+[32m[  307.510495] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  308.043954] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=46000
+[32m[  308.256894] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  308.363516] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  308.363585] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  308.576904] [0m(1)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  308.577698] [0m-(1)[417:kworker/u9:2][ccci1/fsm]received MD status response 80130043
+[32m[  308.577949] [0m(0)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  309.003543] [0m(2)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  309.057341] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=46000
+[32m[  309.270323] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  309.376798] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  309.376868] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  309.643323] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  309.798155] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 457, 507, 529, 418, cluster : 3, pause = 23, multi core = 17, latency = 0, residency = 5, last core = 45, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  310.001277] [33m(3)[338:init]init 7[0m: [309953][3575]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]309954 Done
+[32m[  310.073550] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=45000
+[32m[  310.202743] [33m(0)[338:init]init 7[0m: [310155][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-103,1]309955 Done
+[32m[  310.283565] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  310.390159] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  310.390227] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  310.496890] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  310.709999] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  310.710039] [0m(0)[0:swapper/0][ccci1/net]to:clr(308:113)\x0d
+[32m[  310.710075] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  310.710094] [0m(0)[0:swapper/0][ccci1/net]to:clr(308:113)\x0d
+[32m[  310.710128] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1437,489067,0), tx=(2144,2141,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  310.710310] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  310.710403] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):308-308, 151-151, 0-0, 2144-2144
+[32m[  310.812575] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 26, timer_out_too_short = 0, oper_cond = 11
+[32m[  310.812624] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 40, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  311.084473] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=45000
+[32m[  311.137011] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  311.296762] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  311.404336] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  311.404399] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  311.776658] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  311.991383] [0m(2)[1047:kworker/u8:14][CH3_DBG] bat_cur = -2775
+[32m[  311.992149] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e7, adc_result=551
+[32m[  312.096926] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=45000
+[32m[  312.244671] [33m(2)[2009:Binder:1023_B]alarm_dev[0m: alarm 2 set 347.856000000
+[32m[  312.244725] [0m-(2)[2009:Binder:1023_B]alarmtimer_enqueue, 347856000000
+[32m[  312.244781] [33m(2)[2009:Binder:1023_B]alarm_dev[0m: alarm 3 set 483.921000000
+[32m[  312.310157] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  312.350480] [33m-(0)[0:swapper/0]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  312.394870] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 527, 560, 615, 426, success counter cpu: 48, 41, 47, 45, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 44, 32, 39, 34, o: 1-3, p: , f: , t:  312423302091, 312409968759, 312692281288, 312369968763,
+[32m[  312.416792] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  312.416855] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  312.485958] [0m(1)[263:battery_thread][CH3_DBG] bat_cur = -2957
+[32m[  312.486734] [33m(1)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4df, adc_result=547
+[32m[  312.487010] [0m(1)[263:battery_thread][fg_bat_temp_int_sw_check] tmp 33 lt 31 ht 33
+[32m[  312.487261] [0m(1)[263:battery_thread][CH3_DBG] bat_cur = -2957
+[32m[  312.487855] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e5, adc_result=550
+[32m[  312.488416] [0m(0)[263:battery_thread][fg_bat_temp_int_internal][FG_TEMP_INT] T[32] V[33 31] C[39 19] h[5747 5474]
+[32m[  312.490356] [0m(0)[263:battery_thread][MDRT_ADC] OLD = 0x24ea, NOW = 0x249e, CNT = 0
+[32m[  312.490435] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5873, adc_result=3731
+[32m[  312.490691] [0m(0)[263:battery_thread][CH3_DBG] bat_cur = -3297
+[32m[  312.491458] [33m(2)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e0, adc_result=548
+[32m[  312.493170] [0m(2)[263:battery_thread][read_boot_battery_plug_out_status] rtc_invalid 0 plugout 1 bat_plug_out_time 31 sp3:0xa4 pl:1 1
+[32m[  312.496539] [0m(1)[263:battery_thread][CH3_DBG] bat_cur = -3360
+[32m[  312.497512] [0m(1)[263:battery_thread]lbat 0 0 1 34500
+[32m[  312.497579] [0m(1)[263:battery_thread]car[10,41,-55,20,-21, cycle_car:-18,ncar:3475] c:0 3413 vbat:3722 vbus:4938 soc:49 37 gm3:0 0 0 0
+[32m[  312.497642] [0m(1)[263:battery_thread]tmp:33 65535 65535 hcar2:38 lcar2:14 time:312 sw_iavg:1020 1020 0 nafg_m:7 0 0
+[32m[  312.497702] [0m(1)[263:battery_thread][read_nafg_vbat] i:0 nag_vbat_reg 0xdc44 nag_vbat_mv 38924:23620
+[32m[  312.497792] [0m(1)[263:battery_thread][read_nafg_vbat1] 0 1 10 0 0 1 23436 1767 0
+[32m[  312.497904] [0m(1)[263:battery_thread][read_nafg_vbat2] 1 0 1 1 1 0 1 0 0 1 0 0
+[32m[  312.497973] [0m(1)[263:battery_thread]GM3log-nint-nafg 312 312 38622 38924 107696 7 -1184
+[32m[  312.498447] [33m(0)[484:fuelgauged]MTK_FG[0m: get_kernel_cmd:1 0
+[32m[  312.505388] [0m(3)[484:fuelgauged][CH3_DBG] bat_cur = -3595
+[32m[  312.508256] [33m(0)[470:health@2.1-serv]healthd[0m: battery l=37 v=3731 t=33.0 h=2 st=2 c=-336000 fc=972000 cc=31 chg=u
+[32m[  312.508779] [0m(1)[484:fuelgauged][CH3_DBG] bat_cur = -4010
+[32m[  312.509784] [33m(1)[484:fuelgauged]MTK_FG[0m: {FGADC}soc:4926 fg_c_soc:5123 fg_v_soc:4926 ui_soc:3706 vc_diff:197 vc_mode 0 VBAT 37260 T:[32 V 32 C 29] D0_C 5130 D0_V 5073 CAR[c:-7 v:-144]Q:[9763 9763 9795 9795] aging 10000 bat_cycle 31 Trk[0:0:0] UI[0:0] Chr[1:0:0] pseudo1 0 DC_ratio 100 vboot:34663 34639 dod_init[8]
+[32m[  312.576730] [0m(0)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  312.583422] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3580
+[32m[  312.584087] [0m(0)[290:charger_thread]Vbat=3726,Ibat=-3165,I=-53,VChr=4948,T=32,Soc=49:37,CT:1:1 hv:1 pd:0:0
+[32m[  312.584127] [33m(0)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 322 537503868
+[32m[  312.584145] [0m-(0)[290:charger_thread]alarmtimer_enqueue, 322537503868
+[32m[  312.584358] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3545
+[32m[  312.585958] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  312.585995] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=286 0 286
+[32m[  312.587878] [0m(2)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  313.110373] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=45000
+[32m[  313.270120] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  313.270147] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  313.270205] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  313.270229] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  313.270280] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1451,493827,0), tx=(2165,2162,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  313.270576] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  313.323700] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  313.430185] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  313.430247] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  313.910005] [33m(1)[274:sugov:0]DRAM refresh rate[0m: 3
+[32m[  314.123610] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=45000
+[32m[  314.336825] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  314.443852] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  314.443924] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  314.732718] [33m(1)[338:init]init 7[0m: [314684][4528]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]314685 Done
+[32m[  314.799123] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 485, 516, 648, 514, cluster : 1, pause = 29, multi core = 26, latency = 0, residency = 3, last core = 58, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  314.935328] [33m(1)[338:init]init 7[0m: [314888][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,3]314687 Done
+[32m[  315.137203] [0m(2)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=45000
+[32m[  315.350242] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  315.403477] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  315.456792] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  315.456861] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  315.616794] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  315.642670] [0m-(0)[470:health@2.1-serv]alarmtimer_enqueue, 375595838387
+[32m[  315.651368] [33m(0)[470:health@2.1-serv]healthd[0m: battery l=37 v=3731 t=32.8 h=2 st=2 c=216200 fc=972000 cc=31 chg=u
+[32m[  315.868539] [0m-(1)[0:swapper/1][name:spm&][DP] dpidle_log_discard_cnt = 28, timer_out_too_short = 1, oper_cond = 11
+[32m[  315.868618] [0m-(1)[0:swapper/1][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 414, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  316.043363] [33m(1)[3264:Binder:1023_E]DRAM refresh rate[0m: 3
+[32m[  316.150357] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  316.363714] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  316.470191] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  316.470260] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  317.110378] [0m(0)[1045:kworker/u8:12][CH3_DBG] bat_cur = 1185
+[32m[  317.112148] [0m(0)[128:dlpt_notify_thr][MDRT_ADC] OLD = 0x249e, NOW = 0x24ba, CNT = 0
+[32m[  317.112211] [33m-(0)[128:dlpt_notify_thr]mt635x_auxadc_read_raw[0m: 16 callbacks suppressed
+[32m[  317.112245] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c52, adc_result=3894
+[32m[  317.114297] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5b77, adc_result=3858
+[32m[  317.114418] [0m(0)[128:dlpt_notify_thr][PBM] [ma_to_mw] 3858(mV) * 2812(mA) = 10848(mW)
+[32m[  317.114753] [0m(0)[128:dlpt_notify_thr][DLPT_final] 2812,37,37,1,5500
+[32m[  317.115199] [33m(1)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x503, adc_result=563
+[32m[  317.163557] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  317.376815] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  317.396899] [33m-(3)[0:swapper/3][name:bc&]tick broadcast enter counter cpu[0m: 491, 561, 575, 435, success counter cpu: 54, 38, 61, 32, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 44, 28, 50, 23, o: 0,2, p: , f: , t:  317353301598, 317353301598, 317839144066, 317436634923,
+[32m[  317.483398] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  317.483441] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  317.536814] [0m(2)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  317.902652] [33m(1)[338:init]init 7[0m: [317854][2965]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]317855 Done
+[32m[  318.105072] [33m(0)[338:init]init 7[0m: [318058][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-103,3]317857 Done
+[32m[  318.176696] [33m(1)[854:volte_stack]DRAM refresh rate[0m: 3
+[32m[  318.177107] [0m(3)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  318.390144] [0m(3)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  318.496830] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  318.496900] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  319.190236] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  319.403391] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  319.513389] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  319.513430] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  319.670085] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  319.803061] [33m(2)[0:swapper/2][mcdi]mcdi cpu[0m: 478, 585, 531, 428, cluster : 1, pause = 26, multi core = 28, latency = 0, residency = 3, last core = 57, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  320.100010] [0m(3)[295:wdtk-3][wdk-c] cpu=3,lbit=0x8,cbit=0xf,3,1,3510049392,0,0,[320099991916,15000000]
+[32m[  320.100054] [0m(3)[295:wdtk-3][thread:295][RT:320100041839] 2026-11-16 20:57:16.132381 UTC;android time 2026-11-16 15:57:16.132381
+[32m[  320.110009] [0m(0)[292:wdtk-0][wdk-c] cpu=0,lbit=0x9,cbit=0xf,3,1,3510049392,0,0,[320109997223,14989994]
+[32m[  320.120006] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0xb,cbit=0xf,3,1,3510049392,0,0,[320119995839,14979996]
+[32m[  320.183699] [0m(2)[294:wdtk-2][wdk-k] cpu=2,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[320183659608,14916333]
+[32m[  320.203720] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  320.310004] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  320.416823] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  320.523417] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  320.523486] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  320.736754] [0m(0)[2474:Thread-11][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  320.736814] [0m(0)[2474:Thread-11][ccci1/net]to:clr(308:113)\x0d
+[32m[  320.736877] [0m(0)[2474:Thread-11][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  320.736913] [0m(0)[2474:Thread-11][ccci1/net]to:clr(308:113)\x0d
+[32m[  320.736974] [0m(0)[2474:Thread-11][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1489,506747,0), tx=(2222,2219,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  320.737280] [0m(0)[2474:Thread-11][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  320.737442] [0m(0)[2474:Thread-11][ccci1/cldma]net Txq0-3(status=0x0):308-308, 151-151, 0-0, 2222-2222
+[32m[  320.737728] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  321.021553] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 22, timer_out_too_short = 0, oper_cond = 11
+[32m[  321.021632] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 672, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  321.217184] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  321.335410] [0m(1)[1065:watchdog]AEEIOCTL_RT_MON_Kick ( 300)
+[32m[  321.335437] [0m(1)[1065:watchdog][Hang_Detect] hang_detect enabled 10
+[32m[  321.430403] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  321.536786] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  321.536856] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  321.803768] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  322.230226] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  322.230512] [0m(1)[1047:kworker/u8:14][CH3_DBG] bat_cur = -3121
+[32m[  322.231841] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e8, adc_result=551
+[32m[  322.408263] [33m-(2)[0:swapper/2][name:bc&]tick broadcast enter counter cpu[0m: 549, 574, 551, 450, success counter cpu: 32, 41, 48, 25, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 35, 33, 43, 21, o: 3, p: , f: , t:  322363301097, 322363301097, 322396634427, 322503301083,
+[32m[  322.443334] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  322.443570] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  322.550154] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  322.550186] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  322.584138] [33m-(0)[0:swapper/0]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  322.817043] [0m(1)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  322.819264] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x58c6, adc_result=3745
+[32m[  322.821269] [0m(1)[290:charger_thread][MDRT_ADC] OLD = 0x24ba, NOW = 0x24bf, CNT = 0
+[32m[  322.821347] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x58be, adc_result=3743
+[32m[  322.824625] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5882, adc_result=3733
+[32m[  322.825566] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x49f, adc_result=519
+[32m[  322.825819] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3039
+[32m[  322.826532] [0m(0)[290:charger_thread]Vbat=3733,Ibat=-2652,I=35,VChr=4910,T=33,Soc=49:37,CT:1:1 hv:1 pd:0:0
+[32m[  322.826592] [33m(0)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 332 779963508
+[32m[  322.826779] [0m-(0)[290:charger_thread]alarmtimer_enqueue, 332779963508
+[32m[  322.827004] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3039
+[32m[  322.828836] [0m(1)[290:charger_thread]tmp:33 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  322.828896] [0m(1)[290:charger_thread]mtk_linear_charging_run [1], timer=296 0 296
+[32m[  322.830885] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  323.243587] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  323.296805] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  323.296892] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  323.296929] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  323.296991] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1501,510827,0), tx=(2240,2237,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  323.297296] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  323.456845] [0m(3)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  323.563425] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  323.563469] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  323.936802] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  323.937087] [0m(2)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  323.937798] [0m-(1)[417:kworker/u9:2][ccci1/fsm]received MD status response 80140043
+[32m[  323.938131] [0m(2)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  324.256968] [0m(0)[1045:kworker/u8:12][Thermal/TZ/BTS]T_AP=44000
+[32m[  324.291970] [33m(3)[338:init]init 7[0m: [324244][6185]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]324244 Done
+[32m[  324.470377] [0m(1)[1045:kworker/u8:12][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  324.494289] [33m(0)[338:init]init 7[0m: [324447][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,3]324246 Done
+[32m[  324.576722] [33m(1)[197:pbm]DRAM refresh rate[0m: 3
+[32m[  324.576988] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  324.577050] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  324.845168] [33m(2)[0:swapper/2][mcdi]mcdi cpu[0m: 512, 569, 601, 468, cluster : 3, pause = 18, multi core = 17, latency = 0, residency = 4, last core = 39, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  325.084047] [33m-(3)[1045:kworker/u8:12]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  325.084090] [33m(3)[1045:kworker/u8:12]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x5a5, adc_result=635
+[32m[  325.084781] [33m(1)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5ec, adc_result=666
+[32m[  325.085534] [33m(1)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5ae, adc_result=638
+[32m[  325.270196] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  325.483697] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  325.590271] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  325.590304] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  325.856767] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  326.023658] [0m-(1)[0:swapper/1][name:spm&][DP] dpidle_log_discard_cnt = 20, timer_out_too_short = 0, oper_cond = 11
+[32m[  326.023738] [0m-(1)[0:swapper/1][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 1074, r13 = 0x4680132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0xfb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  326.070303] [0m(2)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  326.283564] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  326.497059] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  326.603480] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  326.603550] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  326.710044] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  327.296916] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  327.350397] [0m(1)[1047:kworker/u8:14][CH3_DBG] bat_cur = 1436
+[32m[  327.350900] [33m(1)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x500, adc_result=562
+[32m[  327.423699] [33m-(2)[0:swapper/2][name:bc&]tick broadcast enter counter cpu[0m: 535, 593, 571, 449, success counter cpu: 40, 29, 65, 23, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 33, 23, 45, 14, o: 3, p: , f: , t:  327379588382, 327379967262, 327684797980, 327458464398,
+[32m[  327.510205] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  327.616789] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  327.616859] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  328.206747] [0m(2)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  328.310464] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  328.523604] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  328.630152] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  328.630222] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  328.843295] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  329.140473] [33m(3)[338:init]init 7[0m: [329092][4645]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]329093 Done
+[32m[  329.323479] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  329.344274] [33m(0)[338:init]init 7[0m: [329297][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-101,2]329096 Done
+[32m[  329.536825] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  329.643462] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  329.643530] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  329.846180] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 505, 548, 516, 407, cluster : 0, pause = 22, multi core = 20, latency = 0, residency = 4, last core = 46, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  330.337020] [0m(3)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  330.337045] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  330.550316] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  330.656773] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  330.656843] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  330.763433] [0m(0)[2474:Thread-11][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  330.763488] [0m(0)[2474:Thread-11][ccci1/net]to:clr(308:113)\x0d
+[32m[  330.763551] [0m(0)[2474:Thread-11][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  330.763586] [0m(0)[2474:Thread-11][ccci1/net]to:clr(308:113)\x0d
+[32m[  330.763647] [0m(0)[2474:Thread-11][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1541,524427,0), tx=(2300,2297,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  330.763942] [0m(0)[2474:Thread-11][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  330.764099] [0m(0)[2474:Thread-11][ccci1/cldma]net Txq0-3(status=0x0):308-308, 151-151, 0-0, 2300-2300
+[32m[  330.976678] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  330.976750] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  331.324541] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 23, timer_out_too_short = 1, oper_cond = 11
+[32m[  331.324619] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 1537, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  331.350278] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  331.401378] [33m(0)[361:logd.writer]logd[0m: Skipping 251 entries from slow reader, pid 4950, from LogBuffer::kickMe()
+[32m[  331.563581] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  331.670077] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  331.670111] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  332.364174] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  332.437744] [33m-(2)[0:swapper/2][name:bc&]tick broadcast enter counter cpu[0m: 463, 521, 581, 387, success counter cpu: 30, 37, 61, 33, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 23, 27, 46, 26, o: 0-1,3, p: , f: , t:  332391859585, 332423300091, 332449966755, 332496867279,
+[32m[  332.470424] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  332.470496] [0m(2)[1047:kworker/u8:14][CH3_DBG] bat_cur = -2605
+[32m[  332.470986] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e1, adc_result=548
+[32m[  332.576876] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  332.683478] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  332.683544] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  332.826608] [33m-(0)[0:swapper/0]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  333.056811] [0m(0)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  333.058848] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x5825, adc_result=3718
+[32m[  333.060668] [0m(2)[290:charger_thread][MDRT_ADC] OLD = 0x24bf, NOW = 0x24d2, CNT = 0
+[32m[  333.060709] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x582c, adc_result=3719
+[32m[  333.062539] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x580b, adc_result=3714
+[32m[  333.062920] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a6, adc_result=522
+[32m[  333.063136] [0m(2)[290:charger_thread][CH3_DBG] bat_cur = -4061
+[32m[  333.063953] [0m(2)[290:charger_thread]Vbat=3714,Ibat=-3960,I=-17,VChr=4938,T=33,Soc=49:37,CT:1:1 hv:1 pd:0:0
+[32m[  333.063987] [33m(2)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 343 17368686
+[32m[  333.063999] [0m-(2)[290:charger_thread]alarmtimer_enqueue, 343017368686
+[32m[  333.064199] [0m(2)[290:charger_thread][CH3_DBG] bat_cur = -4168
+[32m[  333.065751] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  333.065781] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=307 0 307
+[32m[  333.067639] [0m(2)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  333.109993] [33m(1)[1034:HeapTaskDaemon]DRAM refresh rate[0m: 3
+[32m[  333.323361] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  333.323400] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  333.323413] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  333.323434] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1554,529079,0), tx=(2319,2316,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  333.323559] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  333.377041] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  333.590366] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  333.696754] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  333.696822] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  334.390237] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  334.603599] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  334.603638] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  334.710100] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  334.710153] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  334.847241] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 475, 529, 643, 428, cluster : 2, pause = 27, multi core = 20, latency = 0, residency = 2, last core = 49, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  335.180184] [0m(3)[295:wdtk-3][wdk-c] cpu=3,lbit=0x8,cbit=0xf,3,1,3510049392,0,0,[335180145567,15000000]
+[32m[  335.180270] [0m(3)[295:wdtk-3][thread:295][RT:335180238644] 2026-11-16 20:57:31.212578 UTC;android time 2026-11-16 15:57:31.212578
+[32m[  335.200101] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0xa,cbit=0xf,3,1,3510049392,0,0,[335200062567,14980083]
+[32m[  335.200120] [0m(0)[292:wdtk-0][wdk-c] cpu=0,lbit=0xb,cbit=0xf,3,1,3510049392,0,0,[335200094182,14980051]
+[32m[  335.200152] [0m(2)[294:wdtk-2][wdk-k] cpu=2,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[335200124182,14980021]
+[32m[  335.243307] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  335.403508] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  335.483108] [33m(0)[338:init]init 7[0m: [335434][6137]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]335435 Done
+[32m[  335.616870] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  335.685387] [33m(0)[338:init]init 7[0m: [335638][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-104,2]335437 Done
+[32m[  335.724129] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  335.724197] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  336.117592] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  336.416885] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  336.493543] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 30, timer_out_too_short = 0, oper_cond = 11
+[32m[  336.493622] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 848, r13 = 0x4680132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1fb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  336.630465] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  336.737056] [0m(2)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  336.743429] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  336.743492] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  337.376660] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  337.430583] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  337.438271] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 517, 552, 571, 462, success counter cpu: 52, 44, 56, 42, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 43, 24, 42, 40, o: 2-3, p: , f: , t:  337455949719, 337474536084, 337543299579, 337692336288,
+[32m[  337.590203] [0m(2)[238:hang_detect][Hang_Detect] hang_detect thread counts down 10:10, status 1.
+[32m[  337.590398] [0m(0)[1047:kworker/u8:14][CH3_DBG] bat_cur = 1964
+[32m[  337.590466] [0m(2)[238:hang_detect][Hang_Detect] system_server found pid:1023.
+[32m[  337.592123] [33m-(0)[128:dlpt_notify_thr]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  337.592166] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c94, adc_result=3905
+[32m[  337.594211] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5ce1, adc_result=3918
+[32m[  337.594318] [0m(0)[128:dlpt_notify_thr][PBM] [ma_to_mw] 3918(mV) * 2852(mA) = 11174(mW)
+[32m[  337.594407] [0m(0)[128:dlpt_notify_thr][DLPT_final] 2852,37,37,1,5500
+[32m[  337.595074] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x507, adc_result=565
+[32m[  337.643583] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  337.750145] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  337.750197] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  338.443589] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  338.656862] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  338.763479] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  338.763549] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  338.870271] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  339.235793] [33m(0)[338:init]init 7[0m: [339188][3549]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]339188 Done
+[32m[  339.296951] [0m(0)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  339.297474] [0m-(0)[417:kworker/u9:2][ccci1/fsm]received MD status response 80150043
+[32m[  339.297630] [0m(1)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  339.437910] [33m(0)[338:init]init 7[0m: [339391][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,4]339190 Done
+[32m[  339.456933] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  339.510020] [33m(1)[2092:Binder:1357_D]DRAM refresh rate[0m: 3
+[32m[  339.670106] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  339.776869] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  339.776942] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  339.849840] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 493, 597, 533, 382, cluster : 3, pause = 22, multi core = 19, latency = 0, residency = 6, last core = 47, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  340.470183] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  340.683627] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  340.790002] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  340.790060] [0m(0)[0:swapper/0][ccci1/net]to:clr(308:113)\x0d
+[32m[  340.790123] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  340.790152] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  340.790184] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  340.790198] [0m(0)[0:swapper/0][ccci1/net]to:clr(308:113)\x0d
+[32m[  340.790249] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1594,542679,0), tx=(2379,2376,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  340.790525] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  340.790682] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):308-308, 151-151, 0-0, 2379-2379
+[32m[  340.972374] [33m(2)[125:irq/220-mt6358-]mt6358-pmic 1000d000.pwrap:mt6357-pmic[0m: Reg[0xc38]=0x1,name=fg_bat0_h,hwirq=80,type=4
+[32m[  340.972671] [0m(2)[125:irq/220-mt6358-][pmic_enable_interrupt] intNo=80, en=0, depth=1
+[32m[  340.973741] [0m(2)[125:irq/220-mt6358-][pmic_enable_interrupt] intNo=80, en=1, depth=0
+[32m[  340.974007] [0m(2)[125:irq/220-mt6358-][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  340.975067] [0m(2)[125:irq/220-mt6358-][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  340.975652] [0m(1)[262:gauge_coulomb_t][fg_bat_int2_h_handler] car:21 ht:38
+[32m[  340.975890] [0m(1)[262:gauge_coulomb_t][fg_sw_bat_cycle_accu]ERROR!drop diff_car
+[32m[  340.976361] [0m(1)[262:gauge_coulomb_t][fg_sw_bat_cycle_accu]car[o:-18 n:21],diff_car:39,ncar[o:3475 n:3475 hw:0] thr 9795
+[32m[  340.976857] [0m(1)[262:gauge_coulomb_t][CH3_DBG] bat_cur = 1656
+[32m[  340.977612] [33m(1)[262:gauge_coulomb_t]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x506, adc_result=565
+[32m[  340.977890] [0m(1)[262:gauge_coulomb_t][fg_bat_temp_int_sw_check] tmp 32 lt 31 ht 33
+[32m[  340.978261] [0m(1)[262:gauge_coulomb_t][pmic_enable_interrupt] intNo=80, en=0, depth=1
+[32m[  340.979330] [0m(1)[262:gauge_coulomb_t][pmic_enable_interrupt] intNo=80, en=1, depth=0
+[32m[  340.979752] [0m(1)[262:gauge_coulomb_t][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  340.980830] [0m(1)[262:gauge_coulomb_t][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  340.982359] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=0, depth=1
+[32m[  340.983453] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=1, depth=0
+[32m[  340.983499] [0m(2)[484:fuelgauged][fr][fg_bat_int2] FG_DAEMON_CMD_SET_FG_BAT_INT2_HT_GAP = 38
+[32m[  340.984602] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  340.985680] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  340.985719] [0m(2)[484:fuelgauged][fr][fg_bat_int2] FG_DAEMON_CMD_SET_FG_BAT_INT2_LT_GAP = 14
+[32m[  340.985972] [33m(2)[484:fuelgauged]MTK_FG[0m: [fg_bat_int1_handler]g_bat_cycle_ncar=3475, zcv_intr_step:0
+[32m[  340.987234] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=0, depth=1
+[32m[  340.988314] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=1, depth=0
+[32m[  340.988777] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  340.989835] [0m(2)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  340.989871] [0m(2)[484:fuelgauged][fr] FG_DAEMON_CMD_SET_FG_BAT_INT1_GAP = 48 car:21
+[32m[  340.990511] [0m(2)[484:fuelgauged][CH3_DBG] bat_cur = 1590
+[32m[  340.991009] [33m(1)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x501, adc_result=562
+[32m[  340.991926] [0m(1)[484:fuelgauged][fr] FG_DAEMON_CMD_GET_FG_CURRENT_IAVG_VALID = 1
+[32m[  340.994055] [0m(2)[484:fuelgauged][MDRT_ADC] OLD = 0x24d2, NOW = 0x24c9, CNT = 0
+[32m[  340.994131] [33m(2)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5ba0, adc_result=3865
+[32m[  340.994510] [0m(2)[484:fuelgauged][CH3_DBG] bat_cur = 946
+[32m[  340.994993] [33m(1)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x505, adc_result=564
+[32m[  340.996179] [33m(1)[484:fuelgauged]MTK_FG[0m: [FGADC_info] tmp:32 32 32 rdnafg:0 vc:0 disable_fg:0:0 fg_v:4927:5073:38732:-144:9763:5074:4926:4926 low_temp:0 0 0
+[32m[  340.996431] [33m(1)[484:fuelgauged]MTK_FG[0m: [FGADC_intr_end][FG_INTR_UISOC_HT]soc:4926 fg_c_soc:5151 fg_v_soc:4926 ui_soc:3756 vc_diff:225 vc_mode 0 VBAT 38650 T:[32 V 32 C 29 avg:29] D0_C 5130 D0_V 5073 CAR[c:21 v:-144] Q:[9763 9763 9795 9795] aging 10000 bat_cycle 31 Trk[0(0):0:0] UI[0:0] Chr[1:0:0] pseudo1 0  DC_ratio 100 dodinit[8][0],ag[0 0 0 0 0 0]I:1020
+[32m[  340.999265] [33m(2)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5b66, adc_result=3855
+[32m[  340.999543] [0m(2)[484:fuelgauged][CH3_DBG] bat_cur = 1078
+[32m[  341.003466] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  341.014449] [33m(3)[470:health@2.1-serv]healthd[0m: battery l=38 v=3855 t=32.2 h=2 st=2 c=72900 fc=972000 cc=31 chg=u
+[32m[  341.028761] [0m(2)[2554:d.process.media]MTP, <protocol_dump(), 134> H<10 40060004 1e>
+[32m[  341.030677] [33m(2)[484:fuelgauged]MTK_FG[0m: [GM3_old_data] soc:4926 fg_c_soc:5151 fg_v_soc:4926 ui_soc:3756 vc_diff:225 vc_mode 0 VBAT 38650 T:[32 V 32 C 29] D0_C 5130 D0_V 5073 CAR[c:21 v:-144] Q:[9763 9763 9795 9795] aging 10000 bat_cycle 31 Trk[0(0):0:0] UI[0:0] Chr[1:0:0] pseudo1 0  DC_ratio 100 dodinit[8][0] Iavg:1020,dis[0 0 0],ncar[3475],dlpt_sd[0]
+[32m[  341.030787] [33m-(2)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_get_spare_register: cmd[0], get rg[0x5aa, 0xff , 8] = 0xa5
+[32m[  341.030803] [33m-(2)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_set_spare_register: cmd[0], set rg[0x5aa, 0xff , 8] = 0xa6
+[32m[  341.031125] [33m-(2)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_get_spare_register: cmd[0], get rg[0x5aa, 0xff , 8] = 0xa6
+[32m[  341.031151] [33m-(2)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_set_spare_register: cmd[0], set rg[0x5aa, 0xff , 8] = 0xa6
+[32m[  341.031273] [0m(2)[484:fuelgauged][fg_res] FG_DAEMON_CMD_SET_CON0_SOC = 4976
+[32m[  341.035513] [0m(3)[484:fuelgauged]get_shutdown_cond ret:0 0 0 0 vbat:3839
+[32m[  341.234085] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  341.487196] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  341.532188] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 18, timer_out_too_short = 0, oper_cond = 11
+[32m[  341.532266] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_APXGPT1_EVENT_B, timer_out = 332, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x10, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  341.643325] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  341.696889] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  341.803398] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  341.803452] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  342.439448] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 461, 570, 572, 420, success counter cpu: 44, 46, 51, 39, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 37, 30, 36, 27, o: 2-3, p: , f: , t:  342461101989, 342393299094, 342692336288, 342396632427,
+[32m[  342.496980] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  342.710640] [0m(1)[1047:kworker/u8:14][CH3_DBG] bat_cur = -2546
+[32m[  342.710740] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  342.712341] [33m-(0)[1047:kworker/u8:14]mt635x_auxadc_read_raw[0m: 3 callbacks suppressed
+[32m[  342.712379] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e5, adc_result=550
+[32m[  342.816793] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  342.816864] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  343.064000] [33m-(2)[1373:HeapTaskDaemon]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  343.136679] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  343.296866] [0m(1)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  343.299049] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x5879, adc_result=3732
+[32m[  343.300876] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5881, adc_result=3733
+[32m[  343.304534] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x57f7, adc_result=3711
+[32m[  343.304960] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a6, adc_result=522
+[32m[  343.305217] [0m(2)[290:charger_thread][CH3_DBG] bat_cur = -3542
+[32m[  343.306045] [0m(0)[290:charger_thread]Vbat=3711,Ibat=-3058,I=-17,VChr=4938,T=32,Soc=49:38,CT:1:1 hv:1 pd:0:0
+[32m[  343.306079] [33m(0)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 353 259459711
+[32m[  343.306097] [0m-(0)[290:charger_thread]alarmtimer_enqueue, 353259459711
+[32m[  343.306299] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3982
+[32m[  343.308013] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  343.308042] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=317 0 317
+[32m[  343.309819] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  343.350368] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  343.350434] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(577,460565,113), tx=(459,308,151), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  343.350460] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(308:113)\x0d
+[32m[  343.350505] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1608,547439,0), tx=(2402,2399,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  343.350726] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  343.510106] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  343.726735] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  343.776637] [33m(1)[5082:cat]DRAM refresh rate[0m: 3
+[32m[  343.830089] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  343.830160] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  344.523401] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  344.736922] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  344.843412] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  344.843445] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  344.850084] [33m(2)[0:swapper/2][mcdi]mcdi cpu[0m: 417, 512, 551, 445, cluster : 3, pause = 21, multi core = 26, latency = 0, residency = 4, last core = 51, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  345.270032] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  345.536882] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  345.750187] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  345.856778] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  345.856824] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  345.909986] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  346.337460] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  346.550361] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  346.703582] [0m-(2)[0:swapper/2][name:spm&][DP] dpidle_log_discard_cnt = 19, timer_out_too_short = 1, oper_cond = 11
+[32m[  346.703624] [0m-(2)[0:swapper/2][name:spm&][SPM] wake up by  R12_APXGPT1_EVENT_B, timer_out = 313, r13 = 0x4684132c, debug_flag = 0x110c0 0x0, r12 = 0x10, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0xfb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  346.763786] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  346.870149] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  346.870217] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  347.403323] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  347.443950] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 475, 529, 591, 486, success counter cpu: 45, 28, 42, 34, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 37, 18, 34, 33, o: 1-3, p: , f: , t:  347466835491, 347480389249, 347516631915, 347469965253,
+[32m[  347.563581] [0m(2)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  347.776803] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  347.830961] [0m(0)[1047:kworker/u8:14][CH3_DBG] bat_cur = 2228
+[32m[  347.831666] [33m-(0)[1047:kworker/u8:14]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  347.831706] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x504, adc_result=564
+[32m[  347.883464] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  347.883525] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  347.903947] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 963.075000000
+[32m[  347.904001] [0m-(0)[1112:AlarmManager]alarmtimer_enqueue, 963075000000
+[32m[  347.904058] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 363.921000000
+[32m[  347.916564] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 963.075000000
+[32m[  347.917925] [0m-(0)[1112:AlarmManager]alarmtimer_enqueue, 963075000000
+[32m[  347.929580] [33m(0)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 363.921000000
+[32m[  347.947460] [33m(2)[363:logd.auditd]type=1400 audit(1794862663.974:579)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup1" dev="sysfs" ino=13473 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  347.950750] [33m(0)[363:logd.auditd]type=1400 audit(1794862663.977:580)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup8" dev="sysfs" ino=23608 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  347.952674] [33m(0)[363:logd.auditd]type=1400 audit(1794862663.980:581)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup6" dev="sysfs" ino=14914 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  347.954419] [33m(0)[363:logd.auditd]type=1400 audit(1794862663.984:582)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup4" dev="sysfs" ino=13664 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  347.955544] [33m(0)[363:logd.auditd]type=1400 audit(1794862663.984:583)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup2" dev="sysfs" ino=13588 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  347.956457] [33m(2)[363:logd.auditd]type=1400 audit(1794862663.984:584)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup0" dev="sysfs" ino=5848 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  347.958953] [33m(2)[363:logd.auditd]type=1400 audit(1794862663.987:585)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup11" dev="sysfs" ino=26668 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  347.959262] [33m(2)[363:logd.auditd]type=1400 audit(1794862663.987:586)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup9" dev="sysfs" ino=23644 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_rtc:s0 tclass=dir permissive=0
+[32m[  347.959675] [33m(0)[363:logd.auditd]type=1400 audit(1794862663.987:587)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup7" dev="sysfs" ino=23520 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_usb_nonplat:s0 tclass=dir permissive=0
+[32m[  347.960267] [33m(1)[401:Binder:394_2]audit[0m: audit_lost=110 audit_rate_limit=5 audit_backlog_limit=64
+[32m[  347.960301] [33m(1)[401:Binder:394_2]audit[31m: rate limit exceeded
+[32m[  348.043294] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  348.306869] [33m(0)[338:init]init 7[0m: [348256][8865]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]348258 Done
+[32m[  348.510363] [33m(3)[338:init]init 7[0m: [348463][201]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,3]348261 Done
+[32m[  348.576783] [0m(1)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  348.790326] [0m(1)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  348.896787] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  348.896859] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  349.137501] [33m(2)[1050:kworker/u8:17]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x5a8, adc_result=636
+[32m[  349.138219] [33m(0)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5af, adc_result=639
+[32m[  349.138739] [33m(1)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5ed, adc_result=666
+[32m[  349.536658] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  349.590194] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  349.803436] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  349.853346] [33m(3)[0:swapper/3][mcdi]mcdi cpu[0m: 539, 527, 572, 513, cluster : 3, pause = 18, multi core = 14, latency = 0, residency = 3, last core = 35, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  349.910729] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  349.910796] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  350.176712] [33m(1)[2070:SipProcessorThr]DRAM refresh rate[0m: 3
+[32m[  350.270280] [0m(0)[292:wdtk-0][wdk-c] cpu=0,lbit=0x1,cbit=0xf,3,1,3510049392,0,0,[350270247065,15000000]
+[32m[  350.270364] [0m(0)[292:wdtk-0][thread:292][RT:350270334141] 2026-11-16 20:57:46.302676 UTC;android time 2026-11-16 15:57:46.302676
+[32m[  350.280139] [0m(2)[294:wdtk-2][wdk-c] cpu=2,lbit=0x5,cbit=0xf,3,1,3510049392,0,0,[350280104603,14990143]
+[32m[  350.280262] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0x7,cbit=0xf,3,1,3510049392,0,0,[350280237372,14990009]
+[32m[  350.280446] [0m(3)[295:wdtk-3][wdk-k] cpu=3,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[350280417295,14989830]
+[32m[  350.603533] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  350.816699] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  350.816756] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  350.816819] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  350.816854] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  350.816914] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1652,562399,0), tx=(2466,2463,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  350.817210] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  350.817367] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):320-320, 163-163, 0-0, 2466-2466
+[32m[  350.817760] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  350.901829] [33m(0)[338:init]init 7[0m: [350853][2389]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]350854 Done
+[32m[  350.924214] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  350.924284] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  351.104146] [33m(1)[338:init]init 7[0m: [351057][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,2]350856 Done
+[32m[  351.339728] [0m(0)[1065:watchdog]AEEIOCTL_RT_MON_Kick ( 300)
+[32m[  351.339782] [0m(0)[1065:watchdog][Hang_Detect] hang_detect enabled 10
+[32m[  351.483521] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  351.617162] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  351.670095] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  351.830222] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=45000
+[32m[  351.936809] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  351.936880] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  352.284635] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 23, timer_out_too_short = 0, oper_cond = 11
+[32m[  352.284713] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 1761, r13 = 0x4680132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  352.310050] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  352.444976] [33m-(1)[0:swapper/1][name:bc&]tick broadcast enter counter cpu[0m: 557, 529, 587, 465, success counter cpu: 44, 48, 36, 30, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 37, 34, 30, 31, o: 2-3, p: , f: , t:  352399964760, 352418559524, 352583298075, 352445984890,
+[32m[  352.630261] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  352.843526] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  352.950166] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  352.950237] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  352.950447] [0m(1)[1048:kworker/u8:15][CH3_DBG] bat_cur = -3146
+[32m[  352.951251] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e2, adc_result=549
+[32m[  353.306101] [33m-(0)[1810:HeapTaskDaemon]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  353.376655] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  353.376693] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  353.376705] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  353.376723] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1664,566479,0), tx=(2486,2483,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  353.377005] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  353.536805] [0m(1)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  353.539036] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x5881, adc_result=3733
+[32m[  353.540922] [0m(0)[290:charger_thread][MDRT_ADC] OLD = 0x24c9, NOW = 0x24e0, CNT = 0
+[32m[  353.540985] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5895, adc_result=3737
+[32m[  353.543004] [33m(2)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x587d, adc_result=3733
+[32m[  353.543423] [33m(1)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a4, adc_result=522
+[32m[  353.543657] [0m(1)[290:charger_thread][CH3_DBG] bat_cur = -3394
+[32m[  353.544544] [0m(1)[290:charger_thread]Vbat=3733,Ibat=-3272,I=-71,VChr=4938,T=33,Soc=49:38,CT:1:1 hv:1 pd:0:0
+[32m[  353.544588] [33m(1)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 363 497967890
+[32m[  353.544607] [0m-(1)[290:charger_thread]alarmtimer_enqueue, 363497967890
+[32m[  353.544810] [0m(1)[290:charger_thread][CH3_DBG] bat_cur = -3394
+[32m[  353.546680] [0m(1)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  353.546722] [0m(1)[290:charger_thread]mtk_linear_charging_run [1], timer=327 0 327
+[32m[  353.548713] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  353.643633] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  353.803433] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  353.860212] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  353.963511] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  353.963581] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  354.443313] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  354.656770] [0m(1)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  354.657387] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  354.657439] [0m-(0)[417:kworker/u9:2][ccci1/fsm]received MD status response 80160043
+[32m[  354.657561] [0m(2)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  354.740703] [33m(1)[338:init]init 7[0m: [354692][3635]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]354693 Done
+[32m[  354.863141] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 488, 567, 597, 441, cluster : 4, pause = 25, multi core = 21, latency = 0, residency = 7, last core = 53, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  354.870473] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  354.942472] [33m(0)[338:init]init 7[0m: [354895][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-103,1]354695 Done
+[32m[  354.976789] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  354.976861] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  355.673563] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  355.883477] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  355.936664] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  355.990131] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  355.990163] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  356.576684] [33m(1)[3435:Binder:1023_11]DRAM refresh rate[0m: 3
+[32m[  356.576773] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  356.683693] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  356.897114] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  357.003481] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  357.003552] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  357.447072] [33m-(3)[0:swapper/3][name:bc&]tick broadcast enter counter cpu[0m: 464, 599, 530, 391, success counter cpu: 36, 45, 57, 27, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 34, 34, 47, 24, o: 2, p: , f: , t:  357403297593, 357403297593, 357403297593, 357909424360,
+[32m[  357.627064] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 23, timer_out_too_short = 0, oper_cond = 11
+[32m[  357.627142] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_APXGPT1_EVENT_B, timer_out = 203, r13 = 0x4684132c, debug_flag = 0x110c0 0x0, r12 = 0x10, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0xfb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  357.697079] [0m(3)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  357.910238] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  358.016747] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  358.016816] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  358.070285] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  358.070483] [0m(1)[1048:kworker/u8:15][CH3_DBG] bat_cur = 2128
+[32m[  358.072148] [0m(0)[128:dlpt_notify_thr][MDRT_ADC] OLD = 0x24e0, NOW = 0x24f6, CNT = 0
+[32m[  358.072195] [33m-(0)[128:dlpt_notify_thr]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  358.072229] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c8f, adc_result=3904
+[32m[  358.074212] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5b6e, adc_result=3857
+[32m[  358.074299] [0m(0)[128:dlpt_notify_thr][PBM] [ma_to_mw] 3857(mV) * 2848(mA) = 10984(mW)
+[32m[  358.074387] [0m(0)[128:dlpt_notify_thr][DLPT_final] 2848,38,38,1,5500
+[32m[  358.074876] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x509, adc_result=566
+[32m[  358.710047] [33m(1)[2474:Thread-11]DRAM refresh rate[0m: 3
+[32m[  358.710474] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  358.923529] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  359.033412] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  359.033466] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  359.723526] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  359.864743] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 466, 601, 506, 362, cluster : 2, pause = 18, multi core = 22, latency = 0, residency = 4, last core = 44, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  359.936811] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  360.033694] [33m(2)[363:logd.auditd]type=1400 audit(1794862676.060:590)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup1" dev="sysfs" ino=13473 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  360.040309] [33m(2)[363:logd.auditd]type=1400 audit(1794862676.067:591)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup8" dev="sysfs" ino=23608 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  360.042448] [33m(2)[363:logd.auditd]type=1400 audit(1794862676.070:592)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup6" dev="sysfs" ino=14914 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs:s0 tclass=dir permissive=0
+[32m[  360.043598] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  360.043666] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  360.045981] [33m(2)[363:logd.auditd]type=1400 audit(1794862676.073:593)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup4" dev="sysfs" ino=13664 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  360.048945] [33m(0)[363:logd.auditd]type=1400 audit(1794862676.077:594)[0m: avc: denied { read } for comm="Binder:394_2" name="wakeup2" dev="sysfs" ino=13588 scontext=u:r:system_suspend:s0 tcontext=u:object_r:sysfs_batteryinfo:s0 tclass=dir permissive=0
+[32m[  360.050301] [33m(1)[401:Binder:394_2]audit[0m: audit_lost=112 audit_rate_limit=5 audit_backlog_limit=64
+[32m[  360.050357] [33m(1)[401:Binder:394_2]audit[31m: rate limit exceeded
+[32m[  360.203416] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  360.736911] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  360.843324] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  360.843363] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  360.843399] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  360.843407] [33m(1)[1373:HeapTaskDaemon]DRAM refresh rate[0m: 3
+[32m[  360.843435] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  360.843469] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1702,579399,0), tx=(2543,2540,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  360.843650] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  360.843741] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):320-320, 163-163, 0-0, 2543-2543
+[32m[  360.950212] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  361.056822] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  361.056891] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  361.726808] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  361.750286] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  361.963500] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  362.070090] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  362.070160] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  362.262812] [33m(1)[338:init]init 7[0m: [362214][7318]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]362215 Done
+[32m[  362.336821] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  362.447806] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 503, 577, 500, 357, success counter cpu: 60, 36, 65, 33, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 45, 17, 51, 26, o: 3, p: , f: , t:  362583297075, 362403297093, 362403297093, 362451295045,
+[32m[  362.464975] [33m(0)[338:init]init 7[0m: [362418][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-101,3]362217 Done
+[32m[  362.763662] [0m(3)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  362.975565] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 18, timer_out_too_short = 1, oper_cond = 11
+[32m[  362.975643] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_APXGPT1_EVENT_B, timer_out = 1033, r13 = 0x4680132c, debug_flag = 0x110c0 0x0, r12 = 0x10, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0xfb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  362.976860] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  362.977011] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  363.083454] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  363.083522] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  363.190050] [0m(0)[0:swapper/0][mtk_net][rtnl_lock]There is no process hold rtnl lock
+[32m[  363.190481] [0m(0)[1047:kworker/u8:14][CH3_DBG] bat_cur = -3768
+[32m[  363.191196] [33m(2)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4de, adc_result=547
+[32m[  363.403478] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  363.403565] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  363.403602] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  363.403663] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1714,583479,0), tx=(2559,2556,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  363.403972] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  363.544608] [33m-(1)[2070:SipProcessorThr]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  363.776789] [0m(0)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  363.776918] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  363.778932] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x58d2, adc_result=3747
+[32m[  363.780852] [0m(0)[290:charger_thread][MDRT_ADC] OLD = 0x24f6, NOW = 0x2500, CNT = 0
+[32m[  363.780925] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x58dc, adc_result=3748
+[32m[  363.784186] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x58d8, adc_result=3748
+[32m[  363.784615] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a4, adc_result=522
+[32m[  363.784862] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -3014
+[32m[  363.785698] [0m(1)[290:charger_thread]Vbat=3748,Ibat=-2806,I=-17,VChr=4938,T=32,Soc=49:38,CT:1:1 hv:1 pd:0:0
+[32m[  363.785758] [33m(1)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 373 739135376
+[32m[  363.785788] [0m-(1)[290:charger_thread]alarmtimer_enqueue, 373739135376
+[32m[  363.786028] [0m(1)[290:charger_thread][CH3_DBG] bat_cur = -3014
+[32m[  363.787709] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  363.787756] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=337 0 337
+[32m[  363.789582] [0m(2)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  363.968078] [33m(1)[1112:AlarmManager]alarm_dev[0m: alarm 2 set 963.075000000
+[32m[  363.968133] [0m-(1)[1112:AlarmManager]alarmtimer_enqueue, 963075000000
+[32m[  363.968186] [33m(1)[1112:AlarmManager]alarm_dev[0m: alarm 3 set 543.921000000
+[32m[  363.990208] [0m(0)[1047:kworker/u8:14][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  364.096774] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  364.096846] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  364.470071] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  364.790116] [0m(1)[1047:kworker/u8:14][Thermal/TZ/BTS]T_AP=44000
+[32m[  364.866663] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 481, 491, 512, 317, cluster : 2, pause = 21, multi core = 18, latency = 0, residency = 6, last core = 45, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  364.869501] [33m(0)[338:init]init 7[0m: [364822][2403]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]364822 Done
+[32m[  364.923972] [33m-(1)[1047:kworker/u8:14]mt635x_auxadc_read_raw[0m: 5 callbacks suppressed
+[32m[  364.924021] [33m(1)[1047:kworker/u8:14]mt635x-auxadc mt635x-auxadc[0m: name:VPROC_TEMP, channel=4, adc_out=0x5a5, adc_result=635
+[32m[  364.924717] [33m(0)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:VCORE_TEMP, channel=4, adc_out=0x5ad, adc_result=638
+[32m[  364.925353] [33m(0)[1050:kworker/u8:17]mt635x-auxadc mt635x-auxadc[0m: name:CHIP_TEMP, channel=4, adc_out=0x5ec, adc_result=666
+[32m[  365.003485] [0m(2)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  365.070834] [33m(1)[338:init]init 7[0m: [365024][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,1]364823 Done
+[32m[  365.109997] [33m(1)[988:StateThread]DRAM refresh rate[0m: 3
+[32m[  365.110089] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  365.110120] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  365.370118] [0m(0)[292:wdtk-0][wdk-c] cpu=0,lbit=0x1,cbit=0xf,3,1,3510049392,0,0,[365370078793,15000000]
+[32m[  365.370202] [0m(0)[292:wdtk-0][thread:292][RT:365370171177] 2026-11-16 20:58:01.402514 UTC;android time 2026-11-16 15:58:01.402514
+[32m[  365.370225] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0x3,cbit=0xf,3,1,3510049392,0,0,[365370199177,14999879]
+[32m[  365.370387] [0m(3)[295:wdtk-3][wdk-c] cpu=3,lbit=0xb,cbit=0xf,3,1,3510049392,0,0,[365370361101,14999717]
+[32m[  365.370474] [0m(2)[294:wdtk-2][wdk-k] cpu=2,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[365370441408,14999637]
+[32m[  365.803590] [0m(2)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  366.016760] [0m(1)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  366.123481] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  366.123551] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  366.606694] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  366.816855] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  366.816934] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  367.030101] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  367.136798] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  367.136868] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  367.243316] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  367.452800] [33m-(3)[0:swapper/3][name:bc&]tick broadcast enter counter cpu[0m: 524, 500, 584, 394, success counter cpu: 39, 28, 50, 17, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 33, 25, 44, 19, o: , p: , f: , t:  367406629926, 367406629926, 367996629867, 368103296523,
+[32m[  367.830246] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  368.043975] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  368.084522] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 23, timer_out_too_short = 1, oper_cond = 11
+[32m[  368.084600] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 338, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  368.150105] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  368.150165] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  368.172379] [33m(0)[338:init]init 7[0m: [368124][3099]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]368125 Done
+[32m[  368.310263] [0m(2)[238:hang_detect][Hang_Detect] hang_detect thread counts down 10:10, status 1.
+[32m[  368.310537] [0m(2)[238:hang_detect][Hang_Detect] system_server found pid:1023.
+[32m[  368.310569] [0m(0)[1048:kworker/u8:15][CH3_DBG] bat_cur = 2137
+[32m[  368.311179] [33m(2)[1048:kworker/u8:15]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x504, adc_result=564
+[32m[  368.375778] [33m(0)[338:init]init 7[0m: [368329][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,4]368128 Done
+[32m[  368.736782] [0m(1)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  368.843645] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  369.057280] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  369.163465] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  369.163536] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  369.376655] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  369.856884] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  369.870049] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 479, 529, 593, 488, cluster : 3, pause = 25, multi core = 19, latency = 0, residency = 5, last core = 49, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  369.896015] [33m(2)[125:irq/220-mt6358-]mt6358-pmic 1000d000.pwrap:mt6357-pmic[0m: Reg[0xf9e]=0x200,name=nag_c_dltv,hwirq=121,type=4
+[32m[  369.896137] [0m(2)[125:irq/220-mt6358-][read_nafg_vbat] i:0 nag_vbat_reg 0xdc25 nag_vbat_mv 38873:23589
+[32m[  369.896234] [0m(2)[125:irq/220-mt6358-][read_nafg_vbat1] 1 1 10 0 0 1 23436 1767 0
+[32m[  369.896352] [0m(2)[125:irq/220-mt6358-][read_nafg_vbat2] 1 0 1 1 1 0 1 0 0 1 0 1
+[32m[  369.896424] [0m(2)[125:irq/220-mt6358-]GM3log-nafg 369 369 38622 38873 107747 13 -3131
+[32m[  369.896458] [0m(2)[125:irq/220-mt6358-][fg_nafg_int_handler][fg_bat_nafg] [13:107747:-3131]
+[32m[  369.896506] [0m(2)[125:irq/220-mt6358-][pmic_enable_interrupt] intNo=121, en=0, depth=1
+[32m[  369.896919] [0m(2)[125:irq/220-mt6358-][CH3_DBG] bat_cur = 2168
+[32m[  369.897604] [33m(2)[125:irq/220-mt6358-]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x503, adc_result=563
+[32m[  369.897848] [0m(2)[125:irq/220-mt6358-][fg_bat_temp_int_sw_check] tmp 32 lt 31 ht 33
+[32m[  369.898880] [0m(0)[484:fuelgauged][CH3_DBG] bat_cur = 1185
+[32m[  369.899628] [33m(0)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x509, adc_result=566
+[32m[  369.900299] [0m(0)[484:fuelgauged][read_nafg_vbat] i:0 nag_vbat_reg 0xdc25 nag_vbat_mv 38873:23589
+[32m[  369.900400] [0m(0)[484:fuelgauged][read_nafg_vbat1] 0 0 10 0 0 0 23436 1767 0
+[32m[  369.900519] [0m(0)[484:fuelgauged][read_nafg_vbat2] 1 0 1 1 1 0 1 0 0 0 0 0
+[32m[  369.900562] [0m(0)[484:fuelgauged][read_nafg_vbat] i:0 nag_vbat_reg 0xdc25 nag_vbat_mv 38873:23589
+[32m[  369.900657] [0m(0)[484:fuelgauged][read_nafg_vbat1] 0 0 10 0 0 0 23436 1767 0
+[32m[  369.900777] [0m(0)[484:fuelgauged][read_nafg_vbat2] 1 0 1 1 1 0 1 0 0 0 0 0
+[32m[  369.901180] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=121, en=1, depth=0
+[32m[  369.901412] [33m(0)[484:fuelgauged]MTK_FG[0m: [fg_bat_int1_handler]g_bat_cycle_ncar=3475, zcv_intr_step:0
+[32m[  369.902521] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=0, depth=1
+[32m[  369.903593] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=80, en=1, depth=0
+[32m[  369.904042] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  369.905100] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  369.905134] [0m(0)[484:fuelgauged][fr] FG_DAEMON_CMD_SET_FG_BAT_INT1_GAP = 48 car:31
+[32m[  369.905532] [33m(0)[484:fuelgauged]MTK_FG[0m: [fg_bat_int2_handler]car:31 pre_car:21 ht:38 lt:14 u_type:0 type:2
+[32m[  369.906576] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=0, depth=1
+[32m[  369.907735] [0m(0)[484:fuelgauged][pmic_enable_interrupt] intNo=81, en=1, depth=0
+[32m[  369.907770] [0m(0)[484:fuelgauged][fr][fg_bat_int2] FG_DAEMON_CMD_SET_FG_BAT_INT2_LT_GAP = 14
+[32m[  369.908372] [0m(0)[484:fuelgauged][fr] FG_DAEMON_CMD_GET_FG_CURRENT_IAVG_VALID = 1
+[32m[  369.911979] [0m(0)[484:fuelgauged][MDRT_ADC] OLD = 0x2500, NOW = 0x24f3, CNT = 0
+[32m[  369.912040] [33m(0)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5ca4, adc_result=3908
+[32m[  369.912365] [0m(0)[484:fuelgauged][CH3_DBG] bat_cur = 1929
+[32m[  369.913378] [0m(0)[484:fuelgauged]BAT_TEMP_PREV:566,BAT_TEMP:559,VBIF28:1799
+[32m[  369.913429] [33m(0)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4f9, adc_result=559
+[32m[  369.914402] [33m(0)[484:fuelgauged]MTK_FG[0m: [FGADC_info] tmp:32 32 32 rdnafg:0 vc:0 disable_fg:0:0 fg_v:4927:5073:38732:-92:9763:5021:4979:4979 low_temp:0 0 0
+[32m[  369.914640] [33m(0)[484:fuelgauged]MTK_FG[0m: [FGADC_intr_end][FG_INTR_NAFG_VOLTAGE]soc:4979 fg_c_soc:5161 fg_v_soc:4979 ui_soc:3756 vc_diff:182 vc_mode 0 VBAT 39080 T:[32 V 32 C 29 avg:29] D0_C 5130 D0_V 5073 CAR[c:31 v:-92] Q:[9763 9763 9795 9795] aging 10000 bat_cycle 31 Trk[0(0):0:0] UI[0:0] Chr[1:0:0] pseudo1 0  DC_ratio 100 dodinit[8][0],ag[0 0 0 0 0 0]I:1020
+[32m[  369.916861] [33m(0)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5bb5, adc_result=3868
+[32m[  369.917091] [0m(0)[484:fuelgauged][CH3_DBG] bat_cur = 2288
+[32m[  369.919404] [33m-(1)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_get_spare_register: cmd[0], get rg[0x5aa, 0xff , 8] = 0xa6
+[32m[  369.919466] [33m-(1)[484:fuelgauged]mtk_rtc_hal_common[0m: hal_rtc_set_spare_register: cmd[0], set rg[0x5aa, 0xff , 8] = 0xa6
+[32m[  369.919697] [0m(1)[484:fuelgauged][fg_res] FG_DAEMON_CMD_SET_CON0_SOC = 5029
+[32m[  369.923675] [0m(0)[484:fuelgauged]get_shutdown_cond ret:0 0 0 0 vbat:3851
+[32m[  369.925405] [33m(3)[470:health@2.1-serv]healthd[0m: battery l=38 v=3868 t=32.1 h=2 st=2 c=145800 fc=972000 cc=31 chg=u
+[32m[  370.016851] [0m(2)[204:ccci_poll1][ccci1/fsm]poll MD status send msg 0
+[32m[  370.017537] [0m-(1)[417:kworker/u9:2][ccci1/fsm]received MD status response 80170043
+[32m[  370.017698] [0m(3)[204:ccci_poll1][ccci1/fsm]poll MD status wait done 4500
+[32m[  370.070139] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  370.176800] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  370.176863] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  370.803417] [33m(0)[338:init]init 7[0m: [370755][2425]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]370756 Done
+[32m[  370.870030] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  370.870089] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  370.870145] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  370.870176] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  370.870230] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1758,598439,0), tx=(2625,2622,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  370.870499] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  370.870640] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):320-320, 163-163, 0-0, 2625-2625
+[32m[  370.870978] [0m(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  370.871179] [0m(3)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  371.005508] [33m(0)[338:init]init 7[0m: [370958][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-101,3]370757 Done
+[32m[  371.083592] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  371.190069] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  371.190108] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  371.509991] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  371.883550] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  371.936835] [0m(0)[267:kworker/0:2]usb_state<CONFIGURED>
+[32m[  372.100363] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  372.203451] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  372.203522] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  372.453331] [33m-(1)[0:swapper/1][name:bc&]tick broadcast enter counter cpu[0m: 429, 471, 647, 509, success counter cpu: 42, 41, 63, 52, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 34, 27, 45, 38, o: 2-3, p: , f: , t:  372409962759, 372406629426, 372476208289, 372609962739,
+[32m[  372.498471] [0m(0)[263:battery_thread][CH3_DBG] bat_cur = 427
+[32m[  372.499467] [33m-(0)[263:battery_thread]mt635x_auxadc_read_raw[0m: 3 callbacks suppressed
+[32m[  372.499506] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x508, adc_result=566
+[32m[  372.499781] [0m(0)[263:battery_thread][fg_bat_temp_int_sw_check] tmp 32 lt 31 ht 33
+[32m[  372.500147] [0m(0)[263:battery_thread][read_boot_battery_plug_out_status] rtc_invalid 0 plugout 1 bat_plug_out_time 31 sp3:0xa4 pl:1 1
+[32m[  372.502492] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c42, adc_result=3892
+[32m[  372.502929] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x488, adc_result=509
+[32m[  372.503152] [0m(0)[263:battery_thread][CH3_DBG] bat_cur = 1753
+[32m[  372.503664] [33m(0)[263:battery_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4f7, adc_result=558
+[32m[  372.503927] [0m(0)[263:battery_thread]lbat 0 0 1 34500
+[32m[  372.503981] [0m(0)[263:battery_thread]car[32,79,-17,59,17, cycle_car:21,ncar:3475] c:1 1307 vbat:3892 vbus:4815 soc:50 38 gm3:0 0 0 0
+[32m[  372.504050] [0m(0)[263:battery_thread]tmp:32 65535 65535 hcar2:38 lcar2:14 time:372 sw_iavg:1320 1320 0 nafg_m:0 0 0
+[32m[  372.504108] [0m(0)[263:battery_thread][read_nafg_vbat] i:0 nag_vbat_reg 0xdc25 nag_vbat_mv 38873:23589
+[32m[  372.504205] [0m(0)[263:battery_thread][read_nafg_vbat1] 0 1 10 0 0 1 23459 1768 0
+[32m[  372.504324] [0m(0)[263:battery_thread][read_nafg_vbat2] 1 0 1 1 1 0 1 0 0 1 0 0
+[32m[  372.504397] [0m(0)[263:battery_thread]GM3log-nint-nafg 372 372 38660 38873 107785 0 0
+[32m[  372.504712] [33m(1)[484:fuelgauged]MTK_FG[0m: get_kernel_cmd:1 0
+[32m[  372.506823] [33m(0)[484:fuelgauged]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c74, adc_result=3900
+[32m[  372.508833] [0m(0)[484:fuelgauged][CH3_DBG] bat_cur = 854
+[32m[  372.511949] [0m(0)[484:fuelgauged][CH3_DBG] bat_cur = 1791
+[32m[  372.513108] [33m(0)[484:fuelgauged]MTK_FG[0m: {FGADC}soc:4979 fg_c_soc:5161 fg_v_soc:4979 ui_soc:3756 vc_diff:182 vc_mode 0 VBAT 38990 T:[32 V 32 C 29] D0_C 5130 D0_V 5073 CAR[c:31 v:-92]Q:[9763 9763 9795 9795] aging 10000 bat_cycle 31 Trk[0:0:0] UI[0:0] Chr[1:0:0] pseudo1 0 DC_ratio 100 vboot:34663 34639 dod_init[8]
+[32m[  372.896984] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  373.003620] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  373.110336] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  373.216795] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  373.216863] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  373.349569] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 23, timer_out_too_short = 0, oper_cond = 11
+[32m[  373.349647] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 614, r13 = 0x4684132c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1fb, req_sta =  0x18ea, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  373.422259] [33m(2)[338:init]init 7[0m: [373374][2415]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]373375 Done
+[32m[  373.430376] [0m(3)[1050:kworker/u8:17][CH3_DBG] bat_cur = -3501
+[32m[  373.433499] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  373.433587] [0m(3)[544:kworker/3:2][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  373.433625] [0m(3)[544:kworker/3:2][ccci1/net]to:clr(329:114)\x0d
+[32m[  373.433686] [0m(3)[544:kworker/3:2][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1772,603199,0), tx=(2646,2643,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  373.433992] [0m(3)[544:kworker/3:2][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  373.624862] [33m(0)[338:init]init 7[0m: [373578][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-102,4]373377 Done
+[32m[  373.643306] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  373.785785] [33m-(1)[2070:SipProcessorThr]mtk_charger_alarm_timer_func[0m: not suspend, wake up charger
+[32m[  373.910294] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  374.016976] [0m(0)[290:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 0
+[32m[  374.019144] [33m-(0)[290:charger_thread]mt635x_auxadc_read_raw[0m: 4 callbacks suppressed
+[32m[  374.019186] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:ISENSE, channel=0, adc_out=0x58d6, adc_result=3747
+[32m[  374.021139] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x58f6, adc_result=3753
+[32m[  374.023085] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x58e9, adc_result=3750
+[32m[  374.023542] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:VCDT, channel=2, adc_out=0x4a4, adc_result=522
+[32m[  374.023778] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -2942
+[32m[  374.024476] [33m(0)[290:charger_thread]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x4e5, adc_result=550
+[32m[  374.024763] [0m(0)[290:charger_thread]Vbat=3750,Ibat=-2747,I=-107,VChr=4938,T=32,Soc=50:38,CT:1:1 hv:1 pd:0:0
+[32m[  374.024810] [33m(0)[290:charger_thread]mtk_charger_start_timer[0m: alarm timer start:0, 383 978187708
+[32m[  374.024843] [0m-(0)[290:charger_thread]alarmtimer_enqueue, 383978187708
+[32m[  374.025061] [0m(0)[290:charger_thread][CH3_DBG] bat_cur = -2832
+[32m[  374.026731] [0m(0)[290:charger_thread]tmp:32 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+[32m[  374.026785] [0m(0)[290:charger_thread]mtk_linear_charging_run [1], timer=348 0 348
+[32m[  374.028722] [0m(0)[290:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+[32m[  374.124078] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  374.230172] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  374.230248] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  374.870469] [33m(0)[0:swapper/0][mcdi]mcdi cpu[0m: 449, 528, 593, 427, cluster : 2, pause = 23, multi core = 24, latency = 0, residency = 3, last core = 50, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  374.923570] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  375.136769] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  375.137366] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  375.246854] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  375.246924] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  375.642724] [0m-(1)[470:health@2.1-serv]alarmtimer_enqueue, 435595838387
+[32m[  375.651196] [33m(0)[470:health@2.1-serv]healthd[0m: battery l=38 v=3868 t=32.8 h=2 st=2 c=207400 fc=972000 cc=31 chg=u
+[32m[  375.776948] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  375.936960] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  376.030634] [33m(1)[338:init]init 7[0m: [375982][2404]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]375983 Done
+[32m[  376.150382] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  376.232232] [33m(3)[338:init]init 7[0m: [376185][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-101,5]375984 Done
+[32m[  376.256773] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  376.256842] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  376.950261] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  377.056847] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  377.163836] [0m(1)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  377.270150] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  377.270293] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  377.270343] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  377.454177] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 567, 555, 493, 316, success counter cpu: 51, 50, 54, 21, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 43, 36, 48, 18, o: 2-3, p: , f: , t:  377439962256, 377409962259, 377597963722, 377692336288,
+[32m[  377.910009] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  377.963504] [0m(2)[1048:kworker/u8:15][Thermal/TZ/BTS]T_AP=44000
+[32m[  378.177071] [0m(0)[1048:kworker/u8:15][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  378.283496] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  378.283563] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  378.550330] [0m(0)[1050:kworker/u8:17][CH3_DBG] bat_cur = 2326
+[32m[  378.552015] [0m(0)[128:dlpt_notify_thr][MDRT_ADC] OLD = 0x24f3, NOW = 0x2519, CNT = 0
+[32m[  378.552061] [33m-(0)[128:dlpt_notify_thr]mt635x_auxadc_read_raw[0m: 4 callbacks suppressed
+[32m[  378.552095] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c46, adc_result=3892
+[32m[  378.553957] [33m(0)[128:dlpt_notify_thr]mt635x-auxadc mt635x-auxadc[0m: name:BATADC, channel=0, adc_out=0x5c60, adc_result=3897
+[32m[  378.554000] [0m(0)[128:dlpt_notify_thr][PBM] [ma_to_mw] 3897(mV) * 2806(mA) = 10934(mW)
+[32m[  378.554038] [0m(0)[128:dlpt_notify_thr][DLPT_final] 2806,38,38,1,5500
+[32m[  378.554692] [33m(0)[1050:kworker/u8:17]mt635x-auxadc mt635x-auxadc[0m: name:BAT_TEMP, channel=3, adc_out=0x509, adc_result=566
+[32m[  378.604510] [0m-(0)[0:swapper/0][name:spm&][DP] dpidle_log_discard_cnt = 27, timer_out_too_short = 0, oper_cond = 11
+[32m[  378.604588] [0m-(0)[0:swapper/0][name:spm&][SPM] wake up by  R12_CLDMA_EVENT_B, timer_out = 1426, r13 = 0x4680032c, debug_flag = 0x110c0 0x0, r12 = 0x4000000, r12_ext = 0x0, raw_sta = 0x0, idle_sta = 0x1ff, req_sta =  0x18e8, event_reg = 0x90100000, isr = 0x0, raw_ext_sta = 0x40069095, wake_misc = 0x0, pcm_flag = 0x180 0x0, req = 0x83
+[32m[  378.681853] [33m(1)[338:init]init 7[0m: [378633][2448]ReapLogF PropSet [vendor.ril.nw.signalstrength.lte.1]=[2147483647,214748364]378634 Done
+[32m[  378.883931] [33m(0)[338:init]init 7[0m: [378837][200]ReapLogT PropSet [vendor.ril.nw.signalstrength.lte.1]=[-101,2]378636 Done
+[32m[  378.977002] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  379.191088] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  379.296789] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  379.296860] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  379.403417] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  379.871738] [33m(1)[0:swapper/1][mcdi]mcdi cpu[0m: 520, 466, 543, 348, cluster : 3, pause = 26, multi core = 21, latency = 0, residency = 3, last core = 50, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+[32m[  379.990255] [0m(1)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  380.043316] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  380.203494] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  380.310198] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  380.310265] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  380.386985] [0m(2)[294:wdtk-2][wdk-c] cpu=2,lbit=0x4,cbit=0xf,3,1,3510049392,0,0,[380386943752,15000000]
+[32m[  380.387069] [0m(2)[294:wdtk-2][thread:294][RT:380387038675] 2026-11-16 20:58:16.419383 UTC;android time 2026-11-16 15:58:16.419383
+[32m[  380.470083] [0m(0)[292:wdtk-0][wdk-c] cpu=0,lbit=0x5,cbit=0xf,3,1,3510049392,0,0,[380470043983,14916899]
+[32m[  380.470102] [0m(1)[293:wdtk-1][wdk-c] cpu=1,lbit=0x7,cbit=0xf,3,1,3510049392,0,0,[380470075752,14916867]
+[32m[  380.470130] [0m(3)[295:wdtk-3][wdk-k] cpu=3,lbit=0xf,cbit=0xf,3,1,3510049392,0,0,[380470098521,14916844]
+[32m[  380.896677] [0m(0)[0:swapper/0][ccci0/cldma][md_cd_traffic_monitor_func] g_cd_uid_mask_count = 0
+[32m[  380.896734] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  380.896798] [0m(0)[0:swapper/0][ccci1/net]ccmni0(1,1), irat_MD1, rx=(603,469343,114), tx=(483,320,163), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  380.896834] [0m(0)[0:swapper/0][ccci1/net]to:clr(329:114)\x0d
+[32m[  380.896894] [0m(0)[0:swapper/0][ccci1/net]ccmni1(1,1), irat_MD1, rx=(1808,615439,0), tx=(2701,2698,3), txq_len=(0,0), tx_drop=(0,0,0), rx_drop=(0,0), tx_busy=(0,0), sta=(0x3,0x81,0x0,0x0)
+[32m[  380.897189] [0m(0)[0:swapper/0][ccci1/CCB]CCB active bitmap:0x0\x0d
+[32m[  380.897345] [0m(0)[0:swapper/0][ccci1/cldma]net Txq0-3(status=0x0):320-320, 163-163, 0-0, 2701-2700
+[32m[  381.004099] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  381.110004] [0m(2)[0:swapper/2][mtk_net][rtnl_lock]There is no process hold rtnl lock
+[32m[  381.217015] [0m(2)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  381.323319] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  381.323356] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  381.344310] [0m(0)[1065:watchdog]AEEIOCTL_RT_MON_Kick ( 300)
+[32m[  381.344345] [0m(0)[1065:watchdog][Hang_Detect] hang_detect enabled 10
+[32m[  381.536774] [0m(3)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+[32m[  382.017202] [0m(2)[1050:kworker/u8:17][Thermal/TZ/BTS]T_AP=44000
+[32m[  382.176679] [0m(0)[30:kworker/0:1]usb_state<CONFIGURED>
+[32m[  382.179936] [33m(1)[0:swapper/1]DRAM refresh rate[0m: 3
+[32m[  382.230670] [0m(0)[1050:kworker/u8:17][Thermal/TZ/BTSMDPA]T_btsmdpa=44000
+[32m[  382.336780] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1817> IN <65 122 0 0 65 65 122 0 0 >
+[32m[  382.336851] [0m(3)[544:kworker/3:2]MTP, <do_monitor_work(), 1824> OUT <64 122 0 0 65 64 122 0 0 >
+[32m[  382.457407] [33m-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu[0m: 466, 478, 507, 357, success counter cpu: 50, 36, 58, 31, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 44, 27, 51, 24, o: 3, p: , f: , t:  382523540125, 382413295092, 382413295092, 382769961723,
+[0m
