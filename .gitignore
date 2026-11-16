@@ -22,3 +22,11 @@ local.properties
 # os
 Thumbs.db
 .DS_Store
+# Device-unique binaries: large, and some contain per-device radio calibration.
+device-dump/*.bin
+firmware/seccfg.bin
+
+# Build outputs
+build/
+*.o
+*.ko

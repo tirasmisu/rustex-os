@@ -90,9 +90,55 @@ the 240×320 geometry, and let LK select at boot exactly as stock does.
 Handled in userspace by `com.along.sublcm` (`/system/app/SubLcm/SubLcm.apk`),
 not by the kernel. That is why there is no second framebuffer node.
 
-## Keypad (`/system/usr/keylayout/mtk-kpd.kl`)
+## Input: two devices only
 
-The full physical map, read off the device:
+From `/proc/bus/input/devices` and `getevent -pl` on the live device:
+
+```
+event0  "mtk-kpd"   the key matrix
+event1  "HALL"      the flip magnet
+```
+
+There is **no touchscreen** — not "disabled", not "unbound". The input subsystem
+knows about exactly two devices. Any future UI must be key-driven.
+
+### `mtk-kpd` capabilities (what the hardware can actually send)
+
+```
+KEY_1..KEY_0   KEY_ENTER   KEY_UP/LEFT/RIGHT/DOWN
+KEY_VOLUMEDOWN KEY_VOLUMEUP KEY_POWER
+KEY_MENU       KEY_MAIL    KEY_BACK
+KEY_SEARCH     KEY_SWITCHVIDEOMODE  KEY_SEND
+BTN_MISC       BTN_1       KEY_OK   KEY_NUMERIC_POUND
+```
+
+Note what is **absent**: no `KEY_CAMERA`, no `KEY_FOCUS`, no `KEY_STAR`. The
+`mtk-kpd.kl` file maps codes 212/211/256 to `CAMERA`/`FOCUS`, but the hardware
+never emits them, so those mappings are dead. Do not build a camera shutter key
+around them without first confirming with `getevent`.
+
+### The hinge is the HALL sensor, not the keypad
+
+This is the one that matters for flip behaviour:
+
+```
+add device 1: /dev/input/event1   name: "HALL"
+  events: KEY (0001): KEY_LEFTALT  KEY_RIGHTALT  KEY_POWER
+```
+
+The Hall sensor reports the two ALT codes. So the mapping is right —
+
+| Hinge | Linux code | Android |
+|---|---|---|
+| open | 100 | `ALT_RIGHT` |
+| close | 56 | `ALT_LEFT` |
+
+— but the events originate on **event1**, not the key matrix on event0. The
+existing `vortex_flip_chime` service listening for the ALT codes is correct; a
+native input handler should just read `event1` directly and skip the keylayout
+layer entirely.
+
+### Keypad map (`/system/usr/keylayout/mtk-kpd.kl`)
 
 | Key | Linux code | Android |
 |---|---|---|
@@ -105,14 +151,10 @@ The full physical map, read off the device:
 | D-pad | 103 / 108 / 105 / 106 | `DPAD_UP/DOWN/LEFT/RIGHT` |
 | Select | 232, 28 | `DPAD_CENTER` |
 | Home | 102 | `HOME` |
-| **Hinge open** | **100** | **`ALT_RIGHT`** |
-| **Hinge close** | **56** | **`ALT_LEFT`** |
+| Hinge open / close | 100 / 56 | `ALT_RIGHT` / `ALT_LEFT` |
 | Volume | 115 / 114 | `VOLUME_UP/DOWN` |
 | Power | 116 | `POWER` |
-| Camera | 212, 256 | `CAMERA` |
-
-Hinge detection is the two ALT codes — which is exactly what the existing
-`vortex_flip_chime` accessibility service listens for.
+| Camera (**never emitted**) | 212, 256 | `CAMERA` |
 
 ## Partition map (from `gpt.bin`)
 
@@ -145,21 +187,40 @@ Hinge detection is the two ALT codes — which is exactly what the existing
 
 ## Dynamic partitions inside `super`
 
-LP metadata: 64 KiB metadata, 3 slots, 4096-byte logical blocks.
-Groups: `default`, `main_a`, `main_b`.
+Confirmed against the live device with `/system/bin/lpdump` (not inferred from
+the dump image), metadata version 10.2, 3 metadata slots, 64 KiB max metadata:
 
-| Logical partition | Size | Offset in super | State |
+```
+Header flags: virtual_ab_device      <- Virtual A/B, not classic A/B
+super size:   2,684,354,560 bytes (2.5 GiB)
+```
+
+| Logical partition | Sectors | Size | Extent in `super` |
 |---|---|---|---|
-| `system_a` | 801.2 MiB | 1.0 MiB | active, the OS lives here |
-| `vendor_a` | 205.8 MiB | 480.0 MiB | active, closed HALs + modem blobs |
-| `product_a` | 478.8 MiB | 686.0 MiB | active, preinstalled apps |
-| `system_b` | 166.5 MiB | 1.5 GiB | stale, older OTA copy |
+| `product_a` | 980,536 | 478.8 MiB | 2048 .. 982583 |
+| `vendor_a` | 421,512 | 205.8 MiB | 983040 .. 1404551 |
+| `system_a` | 1,640,776 | 801.2 MiB | 1404928 .. 3045703 |
+| `system_b` | 340,904 | 166.5 MiB | 3047424 .. 3388327 |
 | `product_b` | 0 | — | empty |
 | `vendor_b` | 0 | — | empty |
-| **total used** | **1.6 GiB** | | |
 
-**~900 MiB of `super` is unallocated.** That is your headroom for a custom
-system image — you do not have to touch `vendor_a` to replace the OS.
+Groups `main_a` and `main_b` each allow 2,682,257,408 bytes.
+
+**~905 MiB of `super` is unallocated** (5,242,880 total sectors − 3,388,328
+used). That is the headroom for a custom system image; `vendor_a` does not have
+to be touched to replace the OS.
+
+### The `virtual_ab_device` flag matters
+
+`lpdump` reports the header flag `virtual_ab_device`. This is Android **Virtual
+A/B**: updates are applied to snapshots and merged from `/data` COW, rather than
+by writing a second physical slot. Two consequences:
+
+- `system_b` holding 166.5 MiB is a leftover snapshot/COW target, not a full
+  second OS. Do not assume it is a bootable fallback.
+- A custom image flashed into `system_a` is fine, but any OTA logic we write
+  later must not assume classic A/B slot switching. `fastboot getvar
+  current-slot` does not even exist on this LK (stub fastboot).
 
 ## Decoded from the device tree
 
