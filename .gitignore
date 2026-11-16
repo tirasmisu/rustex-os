@@ -30,3 +30,7 @@ firmware/seccfg.bin
 build/
 *.o
 *.ko
+# APK build outputs and debug signing material
+shell/**/build/
+shell/**/debug.keystore
+shots/
