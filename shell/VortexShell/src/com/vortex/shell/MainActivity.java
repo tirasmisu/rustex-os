@@ -46,7 +46,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        // Deliberately NOT setting FLAG_KEEP_SCREEN_ON: this is a 1000 mAh phone
+        // in a flip body. Holding the screen on forever would drain it in a
+        // pocket once the lid is shut. The normal screen timeout applies, and
+        // the power key still sleeps the device, so behaviour matches the stock
+        // launcher instead of fighting it.
 
         view = new ShellView(this);
         setContentView(view);

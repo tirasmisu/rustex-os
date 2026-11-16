@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.View;
 
@@ -65,6 +67,33 @@ public class ShellView extends View {
     private final SimpleDateFormat clockFormat =
             new SimpleDateFormat("HH:mm", Locale.US);
 
+    /**
+     * The header shows a clock, but nothing redraws the view on its own, so the
+     * time would freeze at whatever it showed when the screen was first drawn
+     * (BufferQueue reported ~0.06 fps, i.e. it was genuinely static).
+     *
+     * This posts a single invalidate aligned to the next minute boundary rather
+     * than ticking every second: one redraw per minute is enough for a clock and
+     * costs almost nothing on a 1000 mAh battery.
+     */
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable minuteTick = new Runnable() {
+        @Override
+        public void run() {
+            invalidate();
+            scheduleMinuteTick();
+        }
+    };
+
+    private void scheduleMinuteTick() {
+        handler.removeCallbacks(minuteTick);
+        long now = System.currentTimeMillis();
+        // ms until the next wall-clock minute, plus a small margin so the
+        // displayed minute has definitely changed, not landed on the boundary.
+        long delay = 60000L - (now % 60000L) + 250L;
+        handler.postDelayed(minuteTick, delay);
+    }
+
     public ShellView(Context context) {
         super(context);
         setFocusable(true);
@@ -95,7 +124,18 @@ public class ShellView extends View {
 
     public void onShown() {
         requestFocus();
+        scheduleMinuteTick();
         invalidate();
+    }
+
+    /**
+     * Stop ticking when detached. Without this the handler keeps a reference to
+     * the view and redraws offscreen.
+     */
+    @Override
+    protected void onDetachedFromWindow() {
+        handler.removeCallbacks(minuteTick);
+        super.onDetachedFromWindow();
     }
 
     // ---- input -------------------------------------------------------------

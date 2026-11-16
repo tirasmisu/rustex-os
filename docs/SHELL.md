@@ -49,20 +49,54 @@ Mapping actually implemented:
 | MENU / soft-right | home |
 | CALL | in dialer, hand the number to the platform dialer |
 | ENDCALL | home |
-| **ALT_LEFT** | lid closed (HALL sensor) |
-| **ALT_RIGHT** | lid open |
+| **ALT_LEFT** | intended: lid closed — see below, does not fire |
+| **ALT_RIGHT** | intended: lid open — see below, does not fire |
 | Volume | passed through to the system |
 
 `KEY_CAMERA` and `KEY_STAR` are **not** implemented because the hardware never
 emits them (see `HARDWARE.md`) — `mtk-kpd.kl` maps them, but the key matrix does
 not contain them.
 
-## Hinge handling
+## Hinge handling — NOT resolved
 
-The HALL sensor emits `ALT_LEFT` on close and `ALT_RIGHT` on open. These arrive
-as ordinary key events to the focused window, so **no permission and no
-`/dev/input` access is needed**. Closing the lid returns to home and shows a
-minimal clock screen.
+**Earlier documentation claimed this worked. It does not, and that claim was
+never verified.** Correcting it here.
+
+The HALL sensor does declare the keys:
+
+```
+/dev/input/event1  "HALL"
+  KEY (0001): KEY_LEFTALT   KEY_RIGHTALT   KEY_POWER
+```
+
+But measured evidence shows the framework never sees `ALT_LEFT`/`ALT_RIGHT`:
+
+```
+logcat keyCode counts     57: 0   58: 0   56: 0
+hall state samples        mHallState: 1   (24 samples, never 0)
+system behaviour          LightsService: readHallFromKernel mHallState: 1
+```
+
+So the lid is handled **below the input stack**: the system polls hall state via
+sysfs (`/sys/devices/platform/hall`) and acts on it in `LightsService`/power,
+never delivering a key event to apps. The `ALT_*` declaration on the device is
+therefore not a usable app-facing signal.
+
+The code still handles `ALT_LEFT`/`ALT_RIGHT` in case some path does deliver
+them, but it must not be relied on. `/sys/devices/platform/hall` exposes only
+stub attributes (`lcm_name`, `lcm_status_value_on/off`, …) that all return
+`Unknown` on this build, so there is no readable lid state there either.
+
+Real options, in order of preference:
+
+1. **Register an `InputDeviceListener` / read the HALL device directly** — needs
+   a test to confirm whether events exist but are swallowed before WindowManager.
+2. **Read the kernel's own hall state** once the real node is identified (not
+   the stub attributes).
+3. **Patch LK/kernel** in Stage 3 to emit a proper lid switch, which is the
+   correct long-term fix and belongs with the kernel work anyway.
+
+Until then the shell behaves as if the lid is always open.
 
 ## Screens
 
@@ -72,6 +106,17 @@ minimal clock screen.
 | About | working: model, Android version, SDK, panel size |
 | Dialer | working for entry + hand-off to platform dialer |
 | Messages / Contacts / Camera / Settings | placeholder |
+
+## Two defects found by measurement, then fixed
+
+- **The clock was frozen.** Nothing redrew the view on its own, so the header
+  time was whatever it was at first draw. `BufferQueue` reported ~0.06 fps.
+  Now one invalidate is posted per minute, aligned to the minute boundary
+  (+250 ms so the displayed minute has definitely rolled over). Verified by
+  pixel diff across `17:01 -> 17:02`: 754 pixels in the clock region changed.
+- **`FLAG_KEEP_SCREEN_ON` was set.** On a 1000 mAh flip phone that means a flat
+  battery in a pocket. Removed, so the normal screen timeout applies and the
+  power key still sleeps the device. A launcher should not hold the screen on.
 
 ## Verification
 
