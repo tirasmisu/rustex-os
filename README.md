@@ -97,6 +97,9 @@ powershell -File tools/probe.ps1
 - [x] backup verified, partition map decoded
 - [x] `super` headroom confirmed (~900 MiB free)
 - [x] base DTB decompiled, PMIC/display/keypad/camera identified
+- [x] architecture settled: **arm32** kernel + `armeabi-v7a` userspace
+- [x] BSP identified: `k39tv1_bsp_1g`, kernel class 4.19 (`k419`)
+- [x] kernel source registry + verification gate (`docs/KERNEL-SOURCES.md`)
 - [ ] panel + touch controller identified on-device
 - [ ] Stage 1 shell
 

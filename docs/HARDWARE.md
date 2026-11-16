@@ -14,11 +14,68 @@ and `tools/fdt.py`, not from a spec sheet. Sources: `gpt.bin`, `super.bin`,
 | OS | Android 11 Go, kernel 4.19 (MTK BSP) |
 | RAM | 2 GB LPDDR3 |
 | Storage | 16 GB eMMC, GPT, A/B slots |
-| Main display | 2.4" IPS 240×320, DSI0 |
+| **Architecture** | **arm32 only** — `armeabi-v7a`, no arm64 userspace |
+| Kernel | 32-bit ARM zImage (`0x16f2818`), 8.0 MB, header v2, **userdebug** build |
+| Main display | 2.4" IPS 240×320, **DBI 4-wire** (`dbi0@14013000`) |
+| Panel controller | `st7789p3_dbi_4wire` and `gc9305_dbi_c_4wire` — both compiled in |
 | Outer display | 1.2" 96×128 (secondary LCM, `sub_lcm_*` GPIOs) |
 | Battery | 1000 mAh, no fast charge |
 | Modem | MT6739 integrated LTE, bands 2/4/5/12/13/25/26/41/66/71 |
 | Bootloader | unlockable BROM + fastboot, developer-unlocked |
+
+## What "arm32 only" changes
+
+Read straight out of `super.bin` and `boot_a.bin`:
+
+```
+ro.product.cpu.abi=armeabi-v7a
+ro.product.cpu.abilist=armeabi-v7a,armeabi
+ro.product.board=k39tv1_bsp_1g
+ro.board.platform=mt6739
+ro.build.version.sdk=30
+boot cmdline: bootopt=64S3,32S1,32S1 buildvariant=userdebug
+kernel: ARM32 zImage (magic 0x16f2818), 8,024,744 bytes, boot header v2
+```
+
+Consequences, all of which are load-bearing:
+
+- **GSI variant must be `arm`** (32-bit binder, 32-bit userspace). `arm64` and
+  `a64` images simply will not boot on a 32-bit kernel.
+- **AOSP build target is `aosp_arm`**, not `aosp_arm64`. Anyone following an
+  arm64 GSI guide will waste a weekend.
+- **Only 32-bit apps run.** Play Store and modern arm64-only apps are off the
+  table regardless of whether GMS stays. For a dumb phone this costs nothing.
+- **`buildvariant=userdebug`** is worth remembering: the stock build may allow
+  `adb root` without Magisk, and `ro.debuggable` may already be 1.
+
+## Display: DBI, not DSI
+
+The panel controllers came out of the stock kernel and LK binaries, not the spec
+sheet. Strings present in both:
+
+```
+st7789p3_dbi_4wire
+gc9305_dbi_c_4wire
+st7789_suspend / st7789_resume
+```
+
+And the DTB has `dbi0@14013000 { compatible = "mediatek,dbi0"; }` with
+`disp_dbi0_sof` / `disp_dbi0_frame_done` interrupts, while `dsi0@14012000` is
+present but unused by the panel path.
+
+Both controllers are native 240×320, so the main panel is one of them and the
+96×128 outer display is the other (or a windowed region of it). Which is which
+is the one thing dmesg will settle:
+
+```bash
+adb shell dmesg | grep -i "\[LCM\] name"
+```
+
+Why this matters for Stage 3: a DBI panel needs `st7789`-family init, not a DSI
+video-mode setup, and the framebuffer path is `dbi0` not `dsi0`. A kernel built
+from the generic reference DTS (`firmware/kernel-ref/`) points at
+`nt35521_hd_dsi_vdo_truly_nt50358` at **1280×720** — that's a different board's
+panel and it will give a black screen here.
 
 ## Partition map (from `gpt.bin`)
 
