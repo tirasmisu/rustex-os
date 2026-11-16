@@ -4,7 +4,7 @@
 
 | Repo | What it gives us | Status |
 |---|---|---|
-| [svoboda18/lk](https://github.com/svoboda18/lk) | Full LK tree, `project/k39tv1_bsp_1g.mk`, `platform/mt6739/` | **cloned** to `D:\vortexos-build\lk` |
+| [svoboda18/lk](https://github.com/svoboda18/lk) | Full LK tree, `project/k39tv1_bsp_1g.mk`, `platform/mt6739/` | **cloned** to `D:\vortexos-build\lk` (reference only; not clean — see below) |
 | [saidanimelek26/little-kernel-NovaLK](https://github.com/saidanimelek26/little-kernel-NovaLK) | Same board project file; alternative tree | not cloned |
 | [svoboda18/preloader](https://github.com/svoboda18/preloader) | `custom/k39tv1_bsp_1g/` preloader | not cloned |
 | [abodev144/preloader](https://github.com/abodev144/preloader) | Second preloader copy | not cloned |
@@ -66,6 +66,14 @@ returns. `show_warning()` calls it when `g_boot_state == BOOT_STATE_ORANGE`.
 leave `g_boot_state` untouched** (so `androidboot.verifiedbootstate=orange`
 still reaches Android, which is what an unlocked device should report).
 
+Implemented as `tools/patch-lk.py`, tested against a copy of the real file and
+idempotent. It is a tool rather than a `.patch` because the reference tree is
+CRLF on NTFS and a build tree is LF on ext4, so a context diff would fuzz on one
+and rewrite the file on the other. Verified afterwards: no `Orange State` string
+remains, and `androidboot.verifiedbootstate=orange` is still appended at line 221.
+
+See `LK-BUILD.md` for the patch, the build and the flash rules.
+
 ## Gap: panel drivers
 
 `dev/lcm/` ships ~250 controllers, including
@@ -82,18 +90,48 @@ drivers must be ported from the kernel tree into `dev/lcm/`, or LK will boot
 with no logo / no charging animation (`islcmfound=0`). Not fatal — the kernel
 reinitialises the panel — but visible.
 
-## Build prerequisites (not yet met)
+**Deliberately deferred** past the first flash: it changes the bootloader's
+display code, and the first build should prove the toolchain and flash path on
+the smallest possible diff.
+
+## The reference tree is not clean
+
+`D:\vortexos-build\lk` has one uncommitted modification:
 
 ```
-arm-none-eabi-gcc : not installed
-wsl               : not installed ("Windows Subsystem for Linux is not installed")
-make              : not installed
+ M dev/lcm/H070D_18DM/h070d_18dm.c    (+45 lines, MT8193 LVDS panel)
 ```
 
-Building LK needs a Linux-ish environment plus an ARM 32-bit bare-metal
-toolchain (LK is picky and generally wants an older GCC, 4.9-6 era). This is a
-one-time environment setup, and it also unblocks building the kernel, so it is
-worth doing properly rather than hacking around on Windows.
+That panel belongs to an entirely different device (7" LVDS) and the edit was not
+made by this work. Left untouched rather than reverted. It cannot leak into a
+build because the build clone is fresh inside WSL. Do not "tidy" it by hand.
+
+## Build prerequisites
+
+```
+arm-none-eabi-gcc : not needed -- the tree ships gcc/bin/arm-linux-androideabi-*
+wsl               : not installed ("virtualization is not enabled"; needs a reboot)
+make              : not installed on Windows
+```
+
+Correction to the earlier assumption: LK does **not** need the system
+`arm-none-eabi` toolchain. `svoboda18/lk` carries its own prebuilt
+`arm-linux-androideabi` gcc in `gcc/bin/`, which is what `makefile` uses
+(`TOOLCHAIN_PREFIX = gcc/bin/arm-linux-androideabi-`). That sidesteps the usual
+"LK wants an old GCC" problem — but those binaries need the executable bit and
+32-bit runtime libs, so they only work on ext4 inside WSL, never from `/mnt/c`.
+
+Build is one command, scripted in `tools/build-lk.sh`:
+
+```bash
+wsl -d Ubuntu -e bash /mnt/c/Users/edu09/Documents/VortexOS/tools/build-lk.sh
+```
+
+It clones to `~/vortexos/lk` on ext4, applies the patch, asserts the invariants,
+and produces `build-k39tv1_bsp_1g/lk.img`. Full detail in `LK-BUILD.md`.
+
+`make all` additionally builds `lk-sign.img`; the script targets `lk.img` only,
+since an unlocked device does not verify LK.
 
 ## Why not just binary-patch `lk_a.bin`?
 

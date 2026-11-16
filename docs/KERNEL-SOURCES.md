@@ -100,7 +100,14 @@ B is the only route to *our own kernel* that still keeps the three promised
 features. A is the only route that ships soon. They are not exclusive: do A,
 then B.
 
-Clones land in `D:\vortexos-build\kernel\`.
+Clones land in `D:\vortexos-build\kernel\` for reading, but a **build** clone must
+live on ext4: `tools/fetch-kernel.sh` stages `planet-com/astro-kernel` into
+`~/vortexos/kernel/astro` inside WSL, checks the version is exactly 4.14.186,
+and then prints the graft checklist for whatever is missing. Re-verified by HEAD
+request at prep time: `Makefile` reports 4.14.186,
+`arch/arm/configs/k39tv1_bsp_1g_defconfig` and
+`arch/arm/boot/dts/k39tv1_bsp_1g.dts` return 200, `arch/arm/boot/dts/mt6739.dtsi`
+returns 404.
 
 ### Cloning on Windows fails without care
 
