@@ -11,7 +11,7 @@ and `tools/fdt.py`, not from a spec sheet. Sources: `gpt.bin`, `super.bin`,
 |---|---|
 | Model | Vortex V3 (flip, "RAZR style") |
 | SoC | MediaTek MT6739, 4× Cortex-A53 @ 1.5 GHz, PowerVR GE8100 |
-| OS | Android 11 Go, kernel 4.19 (MTK BSP) |
+| OS | Android 11 (SDK 30), kernel **4.14.186** clang-built |
 | RAM | 2 GB LPDDR3 |
 | Storage | 16 GB eMMC, GPT, A/B slots |
 | **Architecture** | **arm32 only** — `armeabi-v7a`, no arm64 userspace |

@@ -18,7 +18,9 @@ python tools/mkdefconfig.py --diff-ref # compare against the vendor defconfig
 ## Why NOT to start from the vendor defconfig
 
 `firmware/kernel-ref/k39tv1_bsp_1g_k419_defconfig` is the *reference board*, and
-it is a different machine: a 720×1280 touchscreen smartphone. Building from it
+it is a different machine: a 720×1280 touchscreen smartphone. It is also a
+**4.19-era** defconfig (`_k419` = kernel 4.19), while the running kernel is
+**4.14.186** — so it is doubly unsuitable as a build base. Building from it
 produces a black screen and a dead camera. The exact deltas:
 
 | option | vendor defconfig | this device |

@@ -10,10 +10,37 @@ Settled from the dump, not from guesses:
 | Kernel size | 8,024,744 bytes | boot v2 header |
 | Board / BSP | `k39tv1_bsp_1g` | `ro.product.board`, LK strings |
 | Platform | `mt6739` | `ro.board.platform` |
-| Kernel class | 4.19 (`k419`) | MTK BSP naming for Android 11 MT6739 |
+| Kernel class | **4.14.186**, built with clang 11.0.1 + LLD 11.0.1 | `/proc/version` on the live phone |
 | Userspace | `armeabi-v7a` only | `ro.product.cpu.abilist` |
-| Build variant | **userdebug** | boot cmdline: `buildvariant=userdebug` |
+| Android | 11 (SDK 30), `userdebug` | `ro.build.version.sdk`, cmdline `buildvariant=userdebug` |
+| Build | Wed Nov 26 15:46:12 CST 2025, `along-Super-Server` | `/proc/version`, `ro.build.host` |
 | Boot header | v2 | Android 11 |
+
+### Correction: this is NOT a 4.19 kernel
+
+Verbatim from the running device:
+
+```
+Linux version 4.14.186 (nobody@android-build)
+  (Android (6443078 based on r383902) clang version 11.0.1
+   (https://android.googlesource.com/toolchain/llvm-project ...), LLD 11.0.1)
+  #1 SMP PREEMPT Wed Nov 26 15:46:12 CST 2025
+```
+
+Two consequences that invalidate earlier assumptions:
+
+1. **`k419` in `k39tv1_bsp_1g_k419_defconfig` means kernel 4.19.** Our reference
+   material came from `rabbit-mt6765`, a 4.19 tree that carries k39tv1 board
+   files. That defconfig describes a 4.19 build and is *not* the config our
+   4.14.186 kernel was compiled from. Use it for structure only.
+2. **The vendor used clang, not GCC.** `Android (6443078 based on r383902)
+   clang version 11.0.1` with `LLD 11.0.1`. To reproduce the shipped binary's
+   code layout we should build with clang, not `arm-linux-gnueabi-gcc`.
+
+Also worth knowing: the fingerprint is spoofed —
+`google/pixel/pixel:10/QP1A.190711.020/5839501:user/release-keys` on a real
+SDK 30 build. So the device reports Android 11 while claiming to be a Pixel
+running Android 10. Do not trust the fingerprint for anything.
 
 The strings to grep for in any candidate tree:
 
@@ -41,27 +68,64 @@ publicly. Vortex has published nothing. So the practical order is:
 
 ## Candidates
 
-| Repo | What it has | Verdict |
-|---|---|---|
-| `PQEnablers-Devices/android_kernel_mediatek_4.19` | MTK 4.19 common, `lineage-23.2`, arm + arm64 trees, k39 dts files | **primary** |
-| `rabbit-hmi-oss/android_kernel_rabbit_mt6765` | commit adds `k39tv1_bsp_1g.dts`, `k39tv1_bsp_1g_defconfig`, `k39tv1_bsp_1g_k419_defconfig`, mt6739 battery/camera/msdc dtsi | **primary** (defconfig source) |
-| `HelloVolla/android_kernel_volla_mt6877` | the `[ALPS06330950] add config for k419` commit, mt6739 dts, touch dts | backup |
-| `logkos/gm8go-omr1-kernel` | GM 8 Go, MT6739, 4.4.95, 32-bit Go phone — closest *device class* | 4.4 fallback / driver reference |
-| `Hadenix/android_kernel_alps-4.4` | ALPS 4.4 for mt6739/63/71 | 4.4 fallback |
-| `oauramos/s26mini-lineageos` | active MT6739 LineageOS port (updated Nov 2026) on a 32-bit MT6739 phone: device tree, installer, vendor strategy | **reference** for Stage 2 |
-| `fukehan/kernel-4.4` | generic `mt6739.dts` only | reference |
-| `bignaux/ons` | Mobiwire MT6739 notes, bootloader shows the same `k39tv1_bsp_1g-...` string | reference (hardware notes) |
-| MediaTek `kernel.googlesource.com` mirror | modern MTK trees, mt6739 not mainlined | no |
+Filtered by the 4.14.186 finding above. **No public tree is a real MT6739 4.14
+port** — that was checked rather than assumed:
 
-Clones land in `D:\vortexos-build\kernel\` (blobless, depth 1).
+| Repo | Kernel | Has `k39tv1` board files? | Has `mt6739.dtsi` / MT6739 drivers? | Verdict |
+|---|---|---|---|---|
+| `planet-com/astro-kernel` | **4.14.186** | yes (dts + defconfig) | **no** (MT6771/6763 tree) | closest 4.14.186 base |
+| `Hadenix/kernel_umidigi_f2_mt6771_4.14` | **4.14.186** | yes (dts + defconfig) | **no** | same situation |
+| `PQEnablers-Devices/android_kernel_mediatek_4.19` | 4.19 | k39 dts files | varies | wrong version |
+| `rabbit-hmi-oss/android_kernel_rabbit_mt6765` | 4.19 | yes, incl. `_k419` defconfig | mt6739 dtsi fragments | wrong version; defconfig source only |
+| `logkos/gm8go-omr1-kernel` | 4.4.95 | yes | **yes** | only real MT6739 SoC support |
+| `LumiPlayground/linux-mt6739` | **6.9 mainline** | n/a | real mainline MT6739 port | loses modem/camera |
+| `cateajansmedya/…mt6739`, `LumiPlayground/kernel_mediatek_mt6739`, `qqhcq/mt6739-kernel`, `deadman96385/…alcatel_mt6739`, `5059d/…tcl` | 4.4.22–4.4.95 | some | yes | wrong version |
+| `oauramos/s26mini-lineageos` | — | device tree only, not a kernel | — | Stage 2 reference |
 
-## What the primary tree gave us
+Verified with `curl` HEAD against each tree, not by cloning:
+`arch/arm/boot/dts/mt6739.dtsi` and
+`drivers/misc/mediatek/base/power/mt6739` return **404** in both 4.14.186 trees,
+while `arch/arm/boot/dts/k39tv1_bsp_1g.dts` returns 200. They inherit the board
+file as a DTS include-path artifact of a sibling SoC.
 
-Extracted from `rabbit-mt6765` without a checkout, into `firmware/kernel-ref/`:
+### The three real options
+
+| Option | Keeps calls + camera | Effort | Notes |
+|---|---|---|---|
+| **A. Keep the stock kernel, replace userspace** | yes | low | unblocks the whole project now |
+| **B. Port MT6739 SoC support into a 4.14.186 base** | yes (if done right) | high | 4.4 `mt6739.dtsi` + drivers grafted onto `astro-kernel`; mediatek 4.14 infra is close but display/DBI and CCCI differ |
+| **C. Mainline 6.9** | **no** | very high | IMS/VoLTE and the MIPI sensors have no mainline drivers |
+
+B is the only route to *our own kernel* that still keeps the three promised
+features. A is the only route that ships soon. They are not exclusive: do A,
+then B.
+
+Clones land in `D:\vortexos-build\kernel\`.
+
+### Cloning on Windows fails without care
+
+Plain `git clone` of any kernel tree dies with:
+
+```
+error: invalid path 'drivers/gpu/drm/nouveau/nvkm/subdev/i2c/aux.c'
+fatal: unable to checkout working tree
+```
+
+`AUX` is a reserved DOS device name, so the file cannot exist on NTFS.
+`core.protectNTFS=false` does not help. Use `tools/clonekernel.ps1`, which
+clones with no checkout, marks the offending directories skip-worktree via
+`/info/sparse-checkout`, then checks out the rest. Losing `nouveau` costs
+nothing — this phone has a Mali GPU.
+
+## What the reference tree gave us
+
+Extracted from `rabbit-mt6765` (a **4.19** tree) without a checkout, into
+`firmware/kernel-ref/`. Useful for *structure* — board wiring, PMIC, keypad,
+modem nodes — but not a buildable match for a 4.14.186 kernel:
 
 | File | Size | Why it matters |
 |---|---|---|
-| `k39tv1_bsp_1g_k419_defconfig` | 8.7 KB | the exact defconfig class our stock kernel was built from: `CONFIG_MTK_PMIC_CHIP_MT6357`, `CONFIG_MTK_LCM`, `CONFIG_MTK_MD1_SUPPORT=9` |
+| `k39tv1_bsp_1g_k419_defconfig` | 8.7 KB | 4.19-era defconfig for this board class: `CONFIG_MTK_PMIC_CHIP_MT6357`, `CONFIG_MTK_LCM`, `CONFIG_MTK_MD1_SUPPORT=9`. **Not** what our 4.14.186 kernel used — the authoritative config is `vortexos-arm32-full.config` from `/proc/config.gz` |
 | `k39tv1_bsp_1g_k419.dts` | 12.5 KB | board DT: `mtkfb` LCM reset pins, `&touch` node, `atag,videolfb-lcmname` |
 | `k39tv1_bsp_1g_k419.dws` | 96.2 KB | MTK DWS pin/GPIO configuration for this board |
 
