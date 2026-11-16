@@ -14,14 +14,19 @@ through the stock `vendor` telephony stack makes zero calls — including 911.
 So the architecture is fixed:
 
 ```
-your UI, your apps, your framework, your init, your kernel
+your UI, your apps, your framework, your init, your kernel, your bootloader
 ──────────────────────────── your code above this line ────
-vendor HALs + RIL + IMS + modem firmware   (closed, kept)
-MT6739 preloader / LK / ATF                (closed, kept)
+vendor HALs + RIL + IMS + ISP blobs   (closed, drive them)
+modem firmware + preloader + ATF      (signed silicon, immutable)
 ```
 
 That boundary is not a compromise on "writing everything". It is the difference
 between an OS and a brick.
+
+**But the boundary is much higher than it first appears.** The kernel and the
+bootloader are both fully yours — see `docs/POSSESSION.md` for what is
+replaceable, what is merely hard, and why the orange state you see on every boot
+is the thing that *lets* you flash your own kernel.
 
 ## Stages
 
