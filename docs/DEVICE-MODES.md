@@ -1,0 +1,122 @@
+# Device control modes
+
+Verified against the live V3 on 2026-11-16. Every statement here was observed,
+not assumed.
+
+## The Windows "adb is blind" problem (solved)
+
+### Symptom
+
+The phone enumerated cleanly, the WinUSB driver was healthy, and the ADB
+interface GUID was registered — but `adb devices` stayed empty and the adb
+server traced nothing but `usb_cleanup_handle` in a loop.
+
+### Root cause
+
+The phone is a **composite device with two interfaces**:
+
+```
+interface 0:  class 0x06 / sub 0x01 / proto 0x01   <- PTP (file transfer)
+interface 1:  class 0xFF / sub 0x42 / proto 0x01   <- ADB
+```
+
+`C:\Windows\INF\oem131.inf` (MediaTek) contains an explicit binding for the bare
+PID:
+
+```
+%SingleAdbInterface% = USB_Install, USB\VID_0E8D&PID_201C
+```
+
+That forces WinUSB onto the **whole composite** as one node. The adb server
+opens it, inspects **interface 0**, finds PTP, and silently discards the device.
+There is no `MI_01` node for it to find, because the composite driver never ran.
+
+### Why it sometimes works
+
+The phone's own PID moves between boots:
+
+```
+0E8D:201C   bound by oem131.inf -> single WinUSB node -> adb blind
+0E8D:201D   no INF match        -> usbccgp splits it -> adb works
+```
+
+`201D` produces `USB\VID_0E8D&PID_201D&MI_01` = "Android Composite ADB
+Interface", which is what adb wants.
+
+### The fix that works
+
+Send one raw CNXN packet to interface 1 with libusb. adbd re-enumerates as
+`201D`, Windows rebinds the composite, and adb attaches:
+
+```
+$ python tools/adbdirect.py wake
+$ adb devices
+VTXV300002554   device
+```
+
+The first read usually fails with `[Errno 5] Input/Output Error` — **that is the
+wake-up succeeding**, not an error. `adbdirect.py` now retries through it, and
+`to-bootloader.ps1` calls the nudge automatically when it sees the phone on USB
+but not in `adb devices`.
+
+### Durable fix (not applied yet)
+
+Remove the bare `PID_201C` line from `oem131.inf` and instead bind
+`USB\VID_0E8D&PID_201C&MI_01`, then reinstall the driver. Requires admin and
+touches a system INF, so it is left as a deliberate decision, not a side effect.
+
+## Modes
+
+| Target | How | Verification |
+|---|---|---|
+| Android | `adb reboot` | `adb devices` returns `device`, `sys.boot_completed=1` |
+| Recovery | `adb reboot recovery` | **has adbd**: shows as `VTXV300002554  recovery` |
+| Bootloader | `adb reboot bootloader` | `fastboot devices` returns `VTXV300002554  fastboot` |
+| Back from fastboot | `fastboot reboot` | boots Android ~30-45 s later |
+
+All three verified working on this unit.
+
+### Recovery specifics
+
+`ro.bootmode=recovery`, shell uid 2000, **no root**, no `/sbin`. It accepts
+`adb reboot`, so you never have to press keys to get out of recovery.
+
+### Fastboot specifics
+
+This LK implements a **stub fastboot**. `fastboot getvar all` returns 77 vars,
+and the only non-partition ones are:
+
+```
+max-download-size  variant  hw-revision  battery-soc-ok  battery-voltage
+logical-block-size  erase-block-size  partition-type  partition-size
+```
+
+Notably absent: `unlocked`, `current-slot`, `version-bootloader`, `product`,
+`is-userspace`. So:
+
+- `fastboot --set-active=a` will not work — no slot variable.
+- `fastboot flashing unlock` will not work — no unlock interface.
+- There is no fastbootd (`adb reboot fastboot` is pointless here).
+- Flashing still works via the core `download:` / `flash:` protocol.
+
+Useful sizes read from the bootloader:
+
+```
+max-download-size : 0x8000000   (128 MiB)
+super             : 0xa0000000  (2.5 GiB)
+userdata          : 0x2e2bf8000
+boot_a/boot_b     : 0x1800000   (24 MiB)
+dtbo_a            : 0x800000
+vbmeta_a          : 0x800000
+nvram             : 0x500000
+```
+
+## If it ever hangs
+
+- **Stuck on "entering fastboot mode"**: hold Power ~10 s. This unit's fastboot
+  works, so that screen should not persist; if it does, pull the battery.
+- **No USB enumeration after a reboot**: wait 45 s (MT6739 boot is slow), then
+  run `python tools/adbdirect.py wake`.
+- **Nothing at all**: battery pull, then BROM:
+  hold all keys while plugging in USB, then `python mtk printgpt` from
+  `~\Downloads\mtkclient`.

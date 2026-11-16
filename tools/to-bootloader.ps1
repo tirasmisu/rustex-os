@@ -90,6 +90,33 @@ function Get-AdbDevices {
              ForEach-Object { ($_ -split '\s+')[0] })
 }
 
+function Invoke-AdbWake {
+    <#
+    The phone comes back from every boot as USB 0E8D:201C, which a stray
+    MediaTek INF binds to WinUSB as one node. adb then inspects interface 0,
+    finds PTP, and drops it. One raw CNXN makes adbd re-enumerate as 201D,
+    Windows splits the composite, and adb attaches normally.
+    #>
+    if ((Get-AdbDevices).Count -gt 0) { return $true }
+    $usb = Get-UsbState
+    if (-not $usb.names.Count) { return $false }
+    if (-not (Test-Path $direct)) { return $false }
+
+    $python = (Get-Command python -ErrorAction SilentlyContinue).Source
+    if (-not $python) { return $false }
+
+    Write-Host "  adb is blind (201C single-node binding); nudging adbd ..." -ForegroundColor Yellow
+    & $python $direct wake 2>$null | Out-Null
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 750
+        if ((Get-AdbDevices).Count -gt 0) {
+            Write-Host "  adb attached" -ForegroundColor Green
+            return $true
+        }
+    }
+    return $false
+}
+
 function Get-FastbootDevices {
     if (-not $fastboot) { return @() }
     try { $out = & $fastboot devices 2>$null } catch { return @() }
@@ -169,6 +196,10 @@ Write-Host ""
 
 $state = Show-State
 
+if (-not $state.Adb.Count -and $state.Usb.names.Count) {
+    if (Invoke-AdbWake) { $state = Show-State }
+}
+
 if ($Status) { return }
 
 $map = @{
@@ -218,13 +249,15 @@ if (-not $sent) {
 
 if ($To -in @("bootloader", "fastboot")) {
     if (Wait-ForMode "fastboot" 25) {
-        Write-Host "  fastboot is up." -ForegroundColor Green
+        Write-Host "fastboot is up (this LK is a stub: no 'unlocked', no" -ForegroundColor Green
+        Write-Host "'current-slot', no fastbootd -- only flash/reboot/vars above)." -ForegroundColor Green
         & $fastboot devices
         Write-Host ""
         Write-Host "useful next commands:" -ForegroundColor Cyan
-        Write-Host "  fastboot getvar all"
-        Write-Host "  fastboot getvar current-slot"
-        Write-Host "  fastboot --set-active=a     # always recoverable"
+        Write-Host "  fastboot getvar partition-size:boot_a"
+        Write-Host "  fastboot flash boot_a <boot.img>"
+        Write-Host "  fastboot reboot bootloader      # back to here"
+        Write-Host "  fastboot reboot                 # back to Android"
     } else {
         Show-FallbackHelp $To
         exit 2

@@ -38,7 +38,8 @@ except ImportError:
 # ---------------------------------------------------------------- constants
 
 VID = 0x0E8D  # MediaTek
-PID = 0x201C  # ADB composite
+PID = 0x201C  # ADB, bound by the vendor INF as a single WinUSB node
+PID_COMPOSITE = 0x201D  # same device after Windows splits it via usbccgp
 
 ADB_CLASS = 0xFF
 ADB_SUBCLASS = 0x42
@@ -66,6 +67,15 @@ CMD_NAMES = {
 }
 
 
+def _find_device(backend):
+    """The phone appears as 201C or 201D depending on how Windows bound it."""
+    for pid in (PID, PID_COMPOSITE):
+        dev = usb.core.find(idVendor=VID, idProduct=pid, backend=backend)
+        if dev is not None:
+            return dev
+    return None
+
+
 def find_libusb() -> str | None:
     """Locate libusb-1.0.dll without hardcoding one machine's paths."""
     candidates = [
@@ -83,7 +93,13 @@ def find_libusb() -> str | None:
 
 
 class AdbError(RuntimeError):
-    pass
+    def __init__(self, msg: str, reset: bool = False):
+        super().__init__(msg)
+        # reset=True means the phone re-enumerated mid-transfer. That is the
+        # *expected* outcome of the first CNXN on this device: adbd drops the
+        # connection, Windows rebinds the composite, and the device comes back
+        # with a working ADB node. It is a signal, not a failure.
+        self.reset = reset
 
 
 class Transport:
@@ -119,7 +135,9 @@ class Transport:
             except usb.core.USBTimeoutError as e:
                 raise TimeoutError("no response from device") from e
             except usb.core.USBError as e:
-                raise AdbError(f"read failed on ep {self.ep_in:#x}: {e}") from e
+                raise AdbError(
+                    f"read failed on ep {self.ep_in:#x}: {e}", reset=True
+                ) from e
             if not chunk:
                 raise AdbError("device closed the connection")
             self.buf += bytes(chunk)
@@ -179,19 +197,54 @@ class Session:
         if self.verbose:
             print(f"  . {msg}", file=sys.stderr)
 
-    def connect(self) -> None:
+    def connect(self, retries: int = 2) -> None:
+        """
+        Connect and handshake.
+
+        On this device the first CNXN usually makes adbd re-enumerate, which
+        shows up as an EIO on the bulk endpoint. That is the wake-up working,
+        not a failure, so retry once the device settles.
+        """
+        for attempt in range(retries):
+            try:
+                self._connect_once()
+                return
+            except AdbError as e:
+                if not e.reset or attempt == retries - 1:
+                    raise
+                print("  phone re-enumerated (expected on first contact), "
+                      "reconnecting ...", file=sys.stderr)
+                self.close()
+                if not self._wait_for_usb(timeout=15):
+                    raise
+
+    def _wait_for_usb(self, timeout: float = 15.0) -> bool:
+        backend = self._backend()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.7)
+            if _find_device(backend) is not None:
+                time.sleep(1.5)  # let Windows finish binding the composite
+                return True
+        return False
+
+    @staticmethod
+    def _backend():
         dll = find_libusb()
         backend = usb.backend.libusb1.get_backend(
             find_library=(lambda _: dll) if dll else None
         )
         if backend is None:
             raise AdbError("no libusb backend; install libusb-1.0.dll")
+        return backend
 
-        dev = usb.core.find(idVendor=VID, idProduct=PID, backend=backend)
+    def _connect_once(self) -> None:
+        backend = self._backend()
+        dev = _find_device(backend)
         if dev is None:
             raise AdbError(
-                f"device {VID:04x}:{PID:04x} not found. Is the phone plugged in\n"
-                f"and is USB debugging enabled?"
+                f"no MediaTek ADB device ({VID:04x}:{PID:04x}/{PID_COMPOSITE:04x}) "
+                "found. Is the phone plugged in with USB debugging enabled?"
             )
         self.dev = dev
 
@@ -453,6 +506,7 @@ def main(argv: list[str]) -> int:
 
     sub.add_parser("status")
     sub.add_parser("services")
+    sub.add_parser("wake")
 
     s = sub.add_parser("shell")
     s.add_argument("command")
@@ -468,6 +522,9 @@ def main(argv: list[str]) -> int:
         session.connect()
         print(f"connected: {session.banner}")
         print()
+        if args.verb == "wake":
+            print("adb should now be usable; check with:  adb devices")
+            return 0
         if args.verb == "status":
             return cmd_status(session)
         if args.verb == "services":
