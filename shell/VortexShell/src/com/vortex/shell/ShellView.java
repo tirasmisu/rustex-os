@@ -50,11 +50,11 @@ public class ShellView extends View {
     private static final int COL_WARN = 0xFFE0703C;
 
     private enum Screen {
-        HOME, DIALER, CONTACTS, MESSAGES, THREAD, COMPOSE, ABOUT
+        HOME, DIALER, RECENTS, CONTACTS, MESSAGES, THREAD, COMPOSE, ABOUT
     }
 
     private static final String[] MENU = {
-            "Dialer", "Messages", "Contacts", "Camera", "Settings", "About"
+            "Dialer", "Messages", "Contacts", "Camera", "Recents", "About"
     };
 
     private static final int ROW_H = 24;
@@ -74,6 +74,7 @@ public class ShellView extends View {
     private List<Contacts.Entry> matches = new ArrayList<>();
     private List<Sms.Thread> threads = new ArrayList<>();
     private List<Sms.Msg> messages = new ArrayList<>();
+    private List<Recent.Entry> recents = new ArrayList<>();
 
     private String dialed = "";
     private long openThreadId = -1;
@@ -83,6 +84,7 @@ public class ShellView extends View {
     private String notice = "";
     private boolean loadedContacts = false;
     private boolean loadedThreads = false;
+    private boolean loadedRecents = false;
 
     private float scale = 1f;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -146,6 +148,7 @@ public class ShellView extends View {
     public void onPermissionsChanged() {
         loadedContacts = false;
         loadedThreads = false;
+        loadedRecents = false;
         refreshData();
     }
 
@@ -173,8 +176,9 @@ public class ShellView extends View {
         final Context ctx = getContext().getApplicationContext();
         final boolean wantContacts = !loadedContacts && has(Manifest.permission.READ_CONTACTS);
         final boolean wantThreads = !loadedThreads && has(Manifest.permission.READ_SMS);
+        final boolean wantRecents = !loadedRecents && has(Manifest.permission.READ_CALL_LOG);
 
-        if (!wantContacts && !wantThreads) {
+        if (!wantContacts && !wantThreads && !wantRecents) {
             notice = permissionNotice();
             invalidate();
             return;
@@ -185,6 +189,7 @@ public class ShellView extends View {
             public void run() {
                 final List<Contacts.Entry> c = wantContacts ? Contacts.load(ctx) : null;
                 final List<Sms.Thread> t = wantThreads ? Sms.threads(ctx) : null;
+                final List<Recent.Entry> r = wantRecents ? Recent.load(ctx) : null;
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -197,8 +202,13 @@ public class ShellView extends View {
                             threads = t;
                             loadedThreads = true;
                         }
+                        if (r != null) {
+                            recents = r;
+                            loadedRecents = true;
+                        }
                         Log.d(TAG, "loaded contacts=" + contacts.size()
-                                + " threads=" + threads.size());
+                                + " threads=" + threads.size()
+                                + " recents=" + recents.size());
                         notice = permissionNotice();
                         invalidate();
                     }
@@ -403,6 +413,8 @@ public class ShellView extends View {
                 return MENU.length;
             case CONTACTS:
                 return contacts.size();
+            case RECENTS:
+                return recents.size();
             case MESSAGES:
                 return threads.size();
             case THREAD:
@@ -437,6 +449,11 @@ public class ShellView extends View {
             case CONTACTS:
                 if (selected < contacts.size()) {
                     callNumber(contacts.get(selected).number);
+                }
+                break;
+            case RECENTS:
+                if (selected < recents.size()) {
+                    callNumber(recents.get(selected).number);
                 }
                 break;
             case MESSAGES:
@@ -478,10 +495,10 @@ public class ShellView extends View {
                 launchCamera();
                 return;
             case 4:
-                // Settings has nothing to configure yet; About carries the facts.
-                screen = Screen.ABOUT;
+                screen = Screen.RECENTS;
                 selected = 0;
                 scroll = 0;
+                refreshData();
                 break;
             default:
                 screen = Screen.ABOUT;
@@ -580,6 +597,10 @@ public class ShellView extends View {
             callNumber(contacts.get(selected).number);
             return true;
         }
+        if (screen == Screen.RECENTS && selected < recents.size()) {
+            callNumber(recents.get(selected).number);
+            return true;
+        }
         return true;
     }
 
@@ -626,6 +647,9 @@ public class ShellView extends View {
             case CONTACTS:
                 drawContacts(canvas, w, top, bottom);
                 break;
+            case RECENTS:
+                drawRecents(canvas, w, top, bottom);
+                break;
             case MESSAGES:
                 drawThreads(canvas, w, top, bottom);
                 break;
@@ -648,6 +672,7 @@ public class ShellView extends View {
             case HOME: return "SHELL";
             case DIALER: return "DIALER";
             case CONTACTS: return "CONTACTS";
+            case RECENTS: return "RECENTS";
             case MESSAGES: return "MESSAGES";
             case THREAD: return "MESSAGE";
             case COMPOSE: return "REPLY";
@@ -794,8 +819,27 @@ public class ShellView extends View {
         drawRows(canvas, w, top, bottom, rows, selected, scroll, ROW_H * scale);
     }
 
-    private void drawThreads(Canvas canvas, float w, float top, float bottom) {
-        if (!has(Manifest.permission.READ_SMS)) {
+    private void drawRecents(Canvas canvas, float w, float top, float bottom) {
+        if (!has(Manifest.permission.READ_CALL_LOG)) {
+            drawNotice(canvas, w, top, bottom, "call log permission needed");
+            return;
+        }
+        if (recents.isEmpty()) {
+            drawNotice(canvas, w, top, bottom,
+                    loadedRecents ? "no calls" : "loading...");
+            return;
+        }
+        List<String[]> rows = new ArrayList<>();
+        for (Recent.Entry e : recents) {
+            String marker = e.marker();
+            String when = Recent.when(e.date);
+            String sub = marker.isEmpty() ? when : marker + "  " + when;
+            rows.add(new String[]{e.label(), sub});
+        }
+        drawRows(canvas, w, top, bottom, rows, selected, scroll, ROW_H * scale);
+    }
+
+    private void drawThreads(Canvas canvas, float w, float top, float bottom) {        if (!has(Manifest.permission.READ_SMS)) {
             drawNotice(canvas, w, top, bottom, "sms permission needed");
             return;
         }
@@ -861,10 +905,10 @@ public class ShellView extends View {
                 android.os.Build.MODEL,
                 "android " + android.os.Build.VERSION.RELEASE,
                 "sdk " + android.os.Build.VERSION.SDK_INT,
-                "240x320  no touch",
                 "",
                 "contacts " + contacts.size(),
                 "threads " + threads.size(),
+                "calls " + recents.size(),
         };
         text.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL));
         text.setTextSize(10 * scale);
@@ -927,6 +971,10 @@ public class ShellView extends View {
                     break;
                 case CONTACTS:
                     line1 = "OK or CALL to call";
+                    line2 = "BACK return";
+                    break;
+                case RECENTS:
+                    line1 = "OK or CALL to call back";
                     line2 = "BACK return";
                     break;
                 case MESSAGES:

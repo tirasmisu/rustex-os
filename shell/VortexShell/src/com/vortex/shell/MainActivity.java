@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
             Manifest.permission.READ_CONTACTS,
             Manifest.permission.READ_SMS,
             Manifest.permission.SEND_SMS,
+            Manifest.permission.READ_CALL_LOG,
     };
 
     private ShellView view;

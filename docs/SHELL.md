@@ -40,9 +40,9 @@ ever becomes annoying, put `android.jar` on `-classpath` and compile with
 
 ## Permissions
 
-`READ_CONTACTS`, `READ_SMS` and `SEND_SMS` are runtime permissions, requested
-once from `MainActivity`. The dialog is a normal focusable window, so the D-pad
-operates it without a touchscreen.
+`READ_CONTACTS`, `READ_SMS`, `SEND_SMS` and `READ_CALL_LOG` are runtime
+permissions, requested once from `MainActivity`. The dialog is a normal focusable
+window, so the D-pad operates it without a touchscreen.
 
 SMS permissions are reported by the platform as `restricted=true` because only
 the default SMS app may hold them through the UI. They can still be granted
@@ -51,6 +51,7 @@ directly:
 ```powershell
 adb shell pm grant com.vortex.shell android.permission.READ_SMS
 adb shell pm grant com.vortex.shell android.permission.SEND_SMS
+adb shell pm grant com.vortex.shell android.permission.READ_CALL_LOG
 ```
 
 Verified granted afterwards:
@@ -84,6 +85,8 @@ call   hangup    volume                power
 | Dialer | BACK | clear the number, then go home |
 | Contacts | up/down | move, list scrolls |
 | Contacts | center / CALL | call the entry |
+| Recents | up/down | move, list scrolls |
+| Recents | center / CALL | call the entry back |
 | Messages | center | open the thread |
 | Message | center | start a reply |
 | Message | up/down | scroll the conversation |
@@ -203,17 +206,33 @@ Real options, in order of preference:
 |---|---|
 | Home | working: 6-item menu with numeric shortcuts, clock, battery |
 | Dialer | working: digit entry, live T9 contact matches, call hand-off |
+| Recents | working: 120 most recent calls, direction marker and time |
 | Contacts | working: full list, scrolls, call from the list |
 | Messages | working: real threads with snippet, newest first |
 | Message | working: conversation, inbound vs outbound distinguished |
 | Reply | working: multi-tap entry, send, delete, cancel |
-| About | working: build info plus live contact and thread counts |
+| About | working: build info plus live contact, thread and call counts |
 | Camera | opens the platform camera app (`com.mediatek.camera`) |
-| Settings | still a placeholder; About carries the facts |
+
+Home menu order, and the shortcut digit for each:
+
+```
+1 Dialer   2 Messages   3 Contacts   4 Camera   5 Recents   6 About
+```
 
 Layering note: Camera deliberately hands off to the stock app for now. The ISP
 pipeline behind it is vendor code, so the thing worth owning later is the UI, not
 the sensor.
+
+## Recents
+
+A phone that cannot return a missed call is not a phone, so call history is part
+of the calling feature rather than an extra. `Recent` reads `CallLog.Calls`
+newest-first, capped at 120 rows because 213 rows exist on this handset and no
+one scrolls that far with a D-pad. Each row shows the name (or number) and a
+direction marker plus time: `in`, `out`, `MISSED`, `hh:mm`, `yday hh:mm`.
+
+Measured on device: `loaded contacts=32 threads=20 recents=120`.
 
 ## Two defects found by measurement, then fixed
 
@@ -251,14 +270,26 @@ that screen. Data loading is verified by logging the loaded counts and comparing
 against the databases:
 
 ```
-app:          loaded contacts=32 threads=20
+app:          loaded contacts=32 threads=20 recents=120
 sqlite3:      sms threads 20, sms messages 78, call log 213
 ```
 
+Both suites must pass before committing:
+
+```
+PASS  uitest.py   home/messages/contacts/dialer/recents all render and log
+PASS  smstest.py  thread 20 opens; 'bgf' typed; '*' leaves 'bg'
+```
+
+One more harness trap worth recording: from the Dialer with digits typed, one
+BACK clears the number and a second BACK leaves the screen. A test that presses
+BACK once then a shortcut digit ends up appending `5` to the number instead of
+opening Recents. That is correct shell behaviour and was a bug in the test.
+
 ## Next for this stage
 
-1. A call log screen backed by `calllog.db` (213 rows already present).
-2. Recents and speed dial on the Dialer.
+1. Recents: collapse consecutive calls to the same number into one row.
+2. Speed dial and long-press delete on the Dialer.
 3. T9 predictive suggestions while typing, not just contact prefix search.
 4. Restyle: this is the point where the design should start looking intentional
    rather than default.

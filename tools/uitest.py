@@ -134,7 +134,15 @@ def main() -> int:
     results.append(("dialer", row_count(shot("ui-4-dialer.png")), 2))
     print(f"  transition to DIALER:   {dia_ok}")
 
-    key("KEYCODE_BACK"); key("KEYCODE_BACK")
+    key("KEYCODE_BACK")           # clear the typed number
+    key("KEYCODE_BACK")           # then leave the dialer
+    key("KEYCODE_5")              # Recents
+    time.sleep(1.0)
+    rec_ok = reached("RECENTS")
+    results.append(("recents", row_count(shot("ui-5-recents.png")), 3))
+    print(f"  transition to RECENTS:  {rec_ok}")
+
+    key("KEYCODE_BACK")
 
     print(f"{'screen':<10} {'rows':>5} {'min':>5}  verdict")
     print("-" * 40)
@@ -145,7 +153,8 @@ def main() -> int:
         if not good:
             ok = False
 
-    for name, good in (("MESSAGES", msg_ok), ("CONTACTS", con_ok), ("DIALER", dia_ok)):
+    for name, good in (("MESSAGES", msg_ok), ("CONTACTS", con_ok),
+                       ("DIALER", dia_ok), ("RECENTS", rec_ok)):
         if not good:
             print(f"transition to {name} never logged")
             ok = False
