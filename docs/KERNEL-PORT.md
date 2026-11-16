@@ -104,3 +104,13 @@ not the donor.
 
 WSL + toolchains (`tools/setup-toolchain.ps1`) — still waiting on the reboot that
 activates the WSL platform. Nothing here can be compiled until that is done.
+
+Beyond compilers, the sources themselves must live on **WSL ext4** (`~/vortexos`),
+not on `D:` or `/mnt/c`. The `astro-4.14.186` checkout on `D:` is readable but
+not faithfully buildable: 12 filename pairs that differ only by case
+(`xt_MARK.h`/`xt_mark.h`, `xt_DSCP.c`/`xt_dscp.c`, …) collapse into one file each
+on case-insensitive NTFS. `tools/clonekernel.ps1` detects this and exits 3.
+
+So the sequence is: reboot → install Ubuntu → install toolchains → clone the
+tree *inside* WSL → build. The `D:\vortexos-build\kernel\*` copies stay as
+read-only references for searching and diffing.

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Clone a large kernel tree on Windows without hitting the reserved-name wall.
 
@@ -13,9 +13,13 @@
     `core.protectNTFS=false` does NOT help; the file simply cannot exist.
 
     This clones with no working tree, marks the offending directories
-    skip-worktree via sparse-checkout, then checks out the rest. The result is a
-    complete kernel minus a handful of irrelevant drivers (nouveau is an NVIDIA
-    GPU driver; this phone has a Mali GPU and never loads it).
+    skip-worktree via sparse-checkout, then checks out the rest.
+
+    It then audits for CASE COLLISIONS. Linux trees contain files differing only
+    by case (xt_MARK.h vs xt_mark.h). NTFS is case-insensitive, so one silently
+    overwrites the other and the tree is not faithful — even though nothing
+    looks broken. A checkout like that must not be built from; it needs
+    case-sensitive storage (WSL ext4).
 
     powershell -ExecutionPolicy Bypass -File tools\clonekernel.ps1 `
         -Url https://github.com/planet-com/astro-kernel.git -Dest D:\vortexos-build\kernel\astro
@@ -42,9 +46,48 @@ $reserved = @(
 )
 $patterns = @('/*') + ($reserved + $Exclude | ForEach-Object { "!$_" })
 
+# Defined before first use: PowerShell resolves function names at run time.
+function Invoke-CaseAudit([string]$Path) {
+    Push-Location $Path
+    try {
+        $tracked = & git ls-tree -r --name-only HEAD 2>$null
+        if (-not $tracked) {
+            Write-Host "case audit: not a git checkout" -ForegroundColor DarkYellow
+            return 0
+        }
+        $seen = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+        $collisions = New-Object 'System.Collections.Generic.List[string]'
+        foreach ($f in $tracked) {
+            $lower = $f.ToLowerInvariant()
+            if ($seen.ContainsKey($lower)) {
+                $collisions.Add("$($seen[$lower]) <-> $f")
+            } else {
+                $seen[$lower] = $f
+            }
+        }
+        if ($collisions.Count -eq 0) {
+            Write-Host "case collisions: none" -ForegroundColor Green
+            return 0
+        }
+        Write-Host ""
+        Write-Host "CASE COLLISIONS: $($collisions.Count) filename pairs cannot coexist on NTFS" -ForegroundColor Yellow
+        $collisions | Select-Object -First 6 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkYellow }
+        if ($collisions.Count -gt 6) { Write-Host "  ... and $($collisions.Count - 6) more" -ForegroundColor DarkYellow }
+        Write-Host ""
+        Write-Host "This checkout is NOT faithful: one file of each pair was overwritten." -ForegroundColor Yellow
+        Write-Host "For a real build, keep the tree on case-sensitive storage:" -ForegroundColor Yellow
+        Write-Host "    wsl -d Ubuntu   # then build under ~/vortexos, on ext4" -ForegroundColor Green
+        Write-Host "Do not build from /mnt/c or a Windows drive." -ForegroundColor Yellow
+        return 3
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 if (Test-Path $Dest) {
-    Write-Host "exists, skipping: $Dest" -ForegroundColor DarkYellow
-    exit 0
+    Write-Host "exists, skipping clone: $Dest" -ForegroundColor DarkYellow
+    exit (Invoke-CaseAudit $Dest)
 }
 
 $depth = if ($KeepHistory) { @() } else { @('--depth', '1') }
@@ -63,6 +106,9 @@ try {
 
     & git config core.longpaths true
     & git config core.protectNTFS false
+    # Force LF on checkout: a CRLF kernel tree is subtly broken too.
+    & git config core.autocrlf false
+    & git config core.eol lf
     & git sparse-checkout init --no-cone
     # Write the pattern file directly: arguments with '!' get mangled by the
     # Windows shell, and a failed pattern silently excludes nothing.
@@ -88,3 +134,5 @@ foreach ($probe in @('arch/arm/boot/dts/mt6739.dtsi', 'arch/arm/configs/k39tv1_b
     $mark = if (Test-Path $p) { "yes" } else { "no " }
     Write-Host ("  {0} {1}" -f $mark, $probe)
 }
+
+exit (Invoke-CaseAudit $Dest)

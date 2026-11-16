@@ -117,6 +117,29 @@ clones with no checkout, marks the offending directories skip-worktree via
 `/info/sparse-checkout`, then checks out the rest. Losing `nouveau` costs
 nothing — this phone has a Mali GPU.
 
+### Even a successful Windows checkout is NOT buildable
+
+A Windows checkout of a kernel tree is **for reading only**. The tree contains
+files that differ solely by case, which NTFS cannot hold:
+
+```
+include/uapi/linux/netfilter/xt_MARK.h  <->  xt_mark.h
+net/netfilter/xt_DSCP.c                 <->  xt_dscp.c
+... 12 pairs, 24 files in astro-4.14.186
+```
+
+One file of each pair silently overwrites the other, and `git status`
+immediately reports the loser as modified — which is how this was caught. The
+content is then wrong (e.g. `xt_MARK.h` ends up holding `xt_mark.h`'s
+contents).
+
+`tools/clonekernel.ps1` now audits for this and exits **3** with the list.
+
+**Conclusion: real builds must happen on case-sensitive storage** — inside WSL
+on ext4 (`~/vortexos`), never under `/mnt/c` and never on `D:`. `/mnt/c` is
+also dog-slow and breaks on permissions, so this was already the plan; the
+collisions make it mandatory rather than advisable.
+
 ## What the reference tree gave us
 
 Extracted from `rabbit-mt6765` (a **4.19** tree) without a checkout, into
