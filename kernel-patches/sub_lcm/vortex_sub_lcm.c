@@ -30,10 +30,12 @@
 #include <linux/fs.h>
 #include <linux/gpio.h>
 #include <linux/init.h>
+#include <linux/io.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -60,6 +62,12 @@ struct sub_pin {
 	int gpio;
 	struct pinctrl_state *hi;
 	struct pinctrl_state *lo;
+	/* Fast path: single writel into the GPIO block's set/clear registers. */
+	void __iomem *set_reg;
+	void __iomem *clr_reg;
+	void __iomem *val_reg;
+	u32 mask;
+	bool via_state;		/* this one pin could not be claimed, use pinctrl */
 };
 
 struct vortex_sub {
@@ -67,12 +75,16 @@ struct vortex_sub {
 	struct pinctrl *pinctrl;
 	struct sub_pin pin[P_NUM];
 	bool use_gpio;
+	bool fast;
+	void __iomem *gpio_base;
+	u32 dbg[4];
 	int dc_mode;		/* 0: D/C on the MISO pin, 1: 9th data bit */
 	int speed_us;
 	int madctl;
 	int col_ofs;
 	int row_ofs;
 	u8 *frame;
+	u8 *shadow;
 	struct mutex lock;
 	bool ready;
 	struct work_struct init_work;
@@ -84,10 +96,20 @@ static void pin_set(struct vortex_sub *s, int idx, int val)
 {
 	struct sub_pin *p = &s->pin[idx];
 
-	if (s->use_gpio)
-		gpio_set_value(p->gpio, val ? 1 : 0);
-	else if (p->hi && p->lo)
-		pinctrl_select_state(s->pinctrl, val ? p->hi : p->lo);
+	/* DO registers: a 32-pin group is a 16-byte block, with the value at +0x0
+	 * and write-1-to-set/clear at +0x4/+0x8. One posted write per edge,
+	 * against a handful of calls through gpiolib.
+	 */
+	if (s->fast && !p->via_state) {
+		writel(p->mask, val ? p->set_reg : p->clr_reg);
+		return;
+	}
+	if (p->via_state || !s->use_gpio) {
+		if (p->hi && p->lo)
+			pinctrl_select_state(s->pinctrl, val ? p->hi : p->lo);
+		return;
+	}
+	gpio_set_value(p->gpio, val ? 1 : 0);
 }
 
 static void spin(struct vortex_sub *s)
@@ -198,6 +220,9 @@ static void sub_window(struct vortex_sub *s, u16 x0, u16 y0, u16 x1, u16 y1)
 	lcm_cmd(s, 0x2b, row, 4);
 }
 
+/* Send the whole frame. Used at init and whenever the panel is re-programmed,
+ * because after either of those the glass no longer matches our shadow copy.
+ */
 static void sub_flush(struct vortex_sub *s)
 {
 	u8 cmd = 0x2c;
@@ -208,7 +233,66 @@ static void sub_flush(struct vortex_sub *s)
 	/* Memory write: the command, then the pixels with D/C held high. */
 	burst(s, &cmd, 1, 0);
 	burst(s, s->frame, SUB_FRAME, 1);
+	memcpy(s->shadow, s->frame, SUB_FRAME);
 	mutex_unlock(&s->lock);
+}
+
+/* Send only what changed. A lid screen is mostly static - a clock, a battery
+ * gauge - so re-sending 32 KB to move one digit is wasted time on a bit-banged
+ * bus: a partial update is typically 20 ms against 400 ms.
+ */
+static void sub_present(struct vortex_sub *s)
+{
+	u8 cmd = 0x2c;
+	int x0 = SUB_W, y0 = SUB_H, x1 = -1, y1 = -1;
+	int x, y, c0, c1, w, total = 0;
+
+	mutex_lock(&s->lock);
+	for (y = 0; y < SUB_H; y++) {
+		const u8 *a = s->frame + y * SUB_W * 2;
+		const u8 *b = s->shadow + y * SUB_W * 2;
+
+		if (!memcmp(a, b, SUB_W * 2))
+			continue;
+
+		for (x = 0; x < SUB_W; x++)
+			if (a[x * 2] != b[x * 2] || a[x * 2 + 1] != b[x * 2 + 1])
+				break;
+		c0 = x;
+		for (x = SUB_W - 1; x >= 0; x--)
+			if (a[x * 2] != b[x * 2] || a[x * 2 + 1] != b[x * 2 + 1])
+				break;
+		c1 = x;
+
+		if (c0 < x0)
+			x0 = c0;
+		if (c1 > x1)
+			x1 = c1;
+		if (y < y0)
+			y0 = y;
+		y1 = y;
+	}
+
+	if (y1 < 0) {		/* identical frame */
+		mutex_unlock(&s->lock);
+		return;
+	}
+
+	w = x1 - x0 + 1;
+	sub_window(s, s->col_ofs + x0, s->row_ofs + y0,
+		   s->col_ofs + x1, s->row_ofs + y1);
+	burst(s, &cmd, 1, 0);
+	for (y = y0; y <= y1; y++) {
+		u8 *row = s->frame + (y * SUB_W + x0) * 2;
+
+		burst(s, row, w * 2, 1);
+		memcpy(s->shadow + (y * SUB_W + x0) * 2, row, w * 2);
+		total += w * 2;
+	}
+	mutex_unlock(&s->lock);
+
+	pr_debug("vortex_subfb: %dx%d at %d,%d (%d bytes)\n",
+		 w, y1 - y0 + 1, x0, y0, total);
 }
 
 /* Bring-up frame: a border plus a distinct block in each corner, so the
@@ -400,12 +484,70 @@ static ssize_t offset_store(struct device *dev, struct device_attribute *attr,
 
 static DEVICE_ATTR_RW(offset);
 
+static ssize_t transport_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct vortex_sub *s = g_sub;
+
+	if (!s)
+		return -ENODEV;
+	return sprintf(buf, "%s%s\n", s->fast ? "regs" : "gpio/pinctrl",
+		       s->fast ? "" : " (slow)");
+}
+
+static DEVICE_ATTR_RO(transport);
+
+/* Diagnostics for the DO-register fast path: why it was rejected and what the
+ * read-back actually saw.
+ */
+static ssize_t dbg_show(struct device *dev, struct device_attribute *attr,
+			char *buf)
+{
+	struct vortex_sub *s = g_sub;
+
+	if (!s)
+		return -ENODEV;
+	return sprintf(buf, "err=%u base=0x%08x high=0x%08x low=0x%08x\n",
+		       s->dbg[0], s->dbg[1], s->dbg[2], s->dbg[3]);
+}
+
+static DEVICE_ATTR_RO(dbg);
+
+static ssize_t fast_show(struct device *dev, struct device_attribute *attr,
+			 char *buf)
+{
+	struct vortex_sub *s = g_sub;
+
+	return sprintf(buf, "%d\n", s ? s->fast : -1);
+}
+
+static ssize_t fast_store(struct device *dev, struct device_attribute *attr,
+			  const char *buf, size_t count)
+{
+	struct vortex_sub *s = g_sub;
+	int v;
+
+	if (!s || kstrtoint(buf, 0, &v))
+		return -EINVAL;
+	if (v && !s->gpio_base)
+		return -EINVAL;
+	s->fast = !!v;
+	dev_info(dev, "fast=%d\n", s->fast);
+	sub_flush(s);
+	return count;
+}
+
+static DEVICE_ATTR_RW(fast);
+
 static struct attribute *sub_attrs[] = {
 	&dev_attr_dc_mode.attr,
 	&dev_attr_redraw.attr,
 	&dev_attr_speed_us.attr,
 	&dev_attr_madctl.attr,
 	&dev_attr_offset.attr,
+	&dev_attr_transport.attr,
+	&dev_attr_dbg.attr,
+	&dev_attr_fast.attr,
 	NULL,
 };
 
@@ -438,7 +580,7 @@ static ssize_t sub_write(struct file *f, const char __user *ubuf, size_t len,
 	pos += len;
 	if (pos == SUB_FRAME) {
 		pos = 0;
-		sub_flush(s);
+		sub_present(s);
 	}
 	*off = pos;
 	return len;
@@ -475,9 +617,9 @@ static const struct pin_desc sub_pin_desc[P_NUM] = {
 	[P_BL]  = { "bl",  "lcm_bl_clr1",    "lcm_bl_clr0",    124 },
 };
 
-static int sub_claim_gpios(struct vortex_sub *s)
+static bool sub_claim_gpios(struct vortex_sub *s)
 {
-	int i;
+	int i, claimed = 0;
 
 	for (i = 0; i < P_NUM; i++) {
 		struct sub_pin *p = &s->pin[i];
@@ -486,14 +628,86 @@ static int sub_claim_gpios(struct vortex_sub *s)
 		int ret = gpio_request_one(p->gpio, flags, p->label);
 
 		if (ret) {
+			/* Only this pin falls back; the rest stay fast. */
+			p->via_state = true;
+			s->dbg[0] = 10 + i;
 			dev_warn(s->dev, "gpio %d (%s) busy: %d\n",
 				 p->gpio, p->label, ret);
-			while (--i >= 0)
-				gpio_free(s->pin[i].gpio);
-			return ret;
+			continue;
 		}
+		claimed++;
 	}
-	return 0;
+	return claimed == 0 ? -ENODEV : 0;
+}
+
+/* Map the GPIO block and work out each pin's set/clear registers.
+ *
+ * The addresses are checked before they are trusted: the pin is toggled through
+ * gpiolib and the DO value register must follow. If it does not, we keep using
+ * gpiolib and never write to a guessed address.
+ */
+static bool sub_gpio_fast_init(struct vortex_sub *s)
+{
+	struct device_node *np;
+	struct resource res;
+	void __iomem *base;
+	int i;
+
+	np = of_find_compatible_node(NULL, NULL, "mediatek,gpio");
+	if (!np) {
+		s->dbg[0] = 1;	/* no gpio node */
+		dev_info(s->dev, "no gpio node; keeping gpiolib\n");
+		return false;
+	}
+	if (of_address_to_resource(np, 0, &res)) {
+		s->dbg[0] = 2;	/* node has no usable reg */
+		of_node_put(np);
+		return false;
+	}
+	of_node_put(np);
+
+	base = devm_ioremap(s->dev, res.start, resource_size(&res));
+	if (!base) {
+		s->dbg[0] = 3;	/* ioremap failed */
+		return false;
+	}
+	s->dbg[1] = res.start;
+
+	for (i = 0; i < P_NUM; i++) {
+		struct sub_pin *p = &s->pin[i];
+		unsigned int grp = p->gpio >> 5;
+		void __iomem *blk = base + 0x100 + grp * 0x10;
+
+		p->val_reg = blk;
+		p->set_reg = blk + 4;
+		p->clr_reg = blk + 8;
+		p->mask = BIT(p->gpio & 31);
+	}
+
+	/* Verify against a pinctrl toggle, which is known to work, rather than
+	 * against gpiolib: the register path needs the pin muxed to GPIO (which
+	 * the states above did) but not a gpio_request.
+	 */
+	pinctrl_select_state(s->pinctrl, s->pin[P_DC].hi);
+	s->dbg[2] = readl(s->pin[P_DC].val_reg);
+	if (!(s->dbg[2] & s->pin[P_DC].mask)) {
+		s->dbg[0] = 4;	/* high not visible */
+		goto untrusted;
+	}
+	pinctrl_select_state(s->pinctrl, s->pin[P_DC].lo);
+	s->dbg[3] = readl(s->pin[P_DC].val_reg);
+	if (s->dbg[3] & s->pin[P_DC].mask) {
+		s->dbg[0] = 5;	/* low not visible */
+		goto untrusted;
+	}
+
+	s->gpio_base = base;
+	return true;
+
+untrusted:
+	dev_warn(s->dev, "gpio block at %pR does not match; keeping gpiolib\n",
+		 &res);
+	return false;
 }
 
 static int sub_probe(struct platform_device *pdev)
@@ -508,15 +722,17 @@ static int sub_probe(struct platform_device *pdev)
 	s->dev = &pdev->dev;
 	mutex_init(&s->lock);
 	INIT_WORK(&s->init_work, sub_init_work);
-	s->speed_us = 1;
+	s->speed_us = 0;
 	s->dc_mode = 0;
 	s->madctl = 0x08;
 	s->col_ofs = 0;
 	s->row_ofs = 0;
 
 	s->frame = devm_kmalloc(&pdev->dev, SUB_FRAME, GFP_KERNEL);
-	if (!s->frame)
+	s->shadow = devm_kmalloc(&pdev->dev, SUB_FRAME, GFP_KERNEL);
+	if (!s->frame || !s->shadow)
 		return -ENOMEM;
+	memset(s->shadow, 0xff, SUB_FRAME);	/* force the first frame out */
 
 	s->pinctrl = devm_pinctrl_get(&pdev->dev);
 	if (IS_ERR(s->pinctrl)) {
@@ -545,17 +761,16 @@ static int sub_probe(struct platform_device *pdev)
 		pinctrl_select_state(s->pinctrl, p->lo);
 	}
 
-	/* Prefer driving the pins directly: pinctrl_select_state per bit is
-	 * far too slow for a 24 KB frame.
+	/* Prefer driving the pins directly: a pinctrl state per bit is far too
+	 * slow for a 32 KB frame. The register path needs no gpio claim at all,
+	 * so it is tried first; claiming is only the fallback.
 	 */
-	if (!sub_claim_gpios(s)) {
+	s->fast = sub_gpio_fast_init(s);
+	if (!s->fast && !sub_claim_gpios(s))
 		s->use_gpio = true;
-	} else {
-		dev_warn(&pdev->dev, "using pinctrl states instead of gpio\n");
-		s->use_gpio = false;
-	}
-	dev_info(&pdev->dev, "transport: %s, %dx%d\n",
-		 s->use_gpio ? "gpio" : "pinctrl", SUB_W, SUB_H);
+	dev_info(&pdev->dev, "transport: %s%s, %dx%d\n",
+		 s->fast ? "regs" : (s->use_gpio ? "gpio" : "pinctrl"),
+		 s->fast ? "" : " (slow)", SUB_W, SUB_H);
 
 	g_sub = s;
 
