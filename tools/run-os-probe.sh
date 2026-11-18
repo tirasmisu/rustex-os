@@ -6,6 +6,14 @@
 BIN=/data/local/tmp/vortex-fb
 LOG=/data/local/tmp/vx.log
 chmod 755 $BIN
+
+# The hinge switch is still a module while it is being developed. Without it the
+# lid state is unknown and the phone just behaves as if it were always open.
+if [ ! -e /sys/bus/platform/devices/hall/lid ]; then
+	insmod /data/local/tmp/vortex_lid.ko 2>/dev/null &&
+		echo "hall module loaded"
+fi
+
 echo 200 > /sys/class/leds/lcd-backlight/brightness
 setprop ctl.stop surfaceflinger
 sleep 2

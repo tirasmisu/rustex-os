@@ -208,6 +208,56 @@ on the phone: full frame 0.45 s, a 20x14 change 9 ms, an unchanged frame 0.6 ms.
 Because it is a separate device with its own driver, the lid keeps working with
 the compositor running, and it keeps its last frame when `vortex-fb` exits.
 
+## The hinge
+
+The board describes the lid sensor as `mediatek,mhall` on gpio5, with an EINT
+and two pinctrl states - and nothing in our kernel bound to it, so the phone had
+no idea whether it was open. It was not a missing config: the vendor hall driver
+in the donor tree matches `"mediatek, hall-eint"` (with a space) and reads a
+`deb-gpios` property this device tree does not have, so it could never probe.
+Stock was not in the same position: `build/stock.elf` has `hall_switch_probe`,
+`get_hall_states` and even `close_sublcm_for_hall`, i.e. the vendor kernel knew
+when the lid shut and blanked its outer screen.
+
+Three things had to be established before any of it could be written.
+
+**Which pin.** The node's `pinctrl-1` state carries `pinmux = <0x500>`, which is
+the same `(pin << 8) | mode` encoding the display states use - `0x2400` is gpio36
+for `sub_lcm_rst`, `0x7c00` is gpio124 for its backlight - so `0x500` is gpio 5,
+mode 0, with a pull-up. The driver parses that instead of hardcoding 5.
+
+**Why `gpio_get_value` cannot be used.** This pinctrl driver registers a
+gpiochip but no gpio-to-pin ranges, so `pinctrl_gpio_request()` fails for every
+pin with `-EPROBE_DEFER`. That is not specific to the hall: the display driver
+hit the same wall and drives its pins through the GPIO block's registers. The
+hall driver reads the input register instead - DI at `0x200` for pins 0-31,
+`0x10` per bank of 32, bit `pin & 31`. The mapping was confirmed against a pin
+whose state we already knew: with the display active, DI bit 31 reads 1, which
+is the CS line the display driver holds high.
+
+**Which level means shut.** Measured by sampling through a physical close and
+open: **0 shut, 1 open**, stable for as long as the lid is held in either
+position.
+
+What the shell does with it:
+
+| Lid | Main panel | Lid panel |
+|---|---|---|
+| Open | drawn as usual | off |
+| Shut | backlight 0, no frames drawn | status for 8 s, then black |
+| Shut, key pressed | stays off | status for another 8 s |
+| Opened | backlight restored, repainted | off |
+
+The red key still exits while shut - it is the only way out, since the main
+screen is dark.
+
+`kernel-patches/lid/vortex_lid.c` is a module for now
+(`tools/build-lid-module.sh`), so polarity and pin could be corrected with
+`rmmod`/`insmod` instead of a flash cycle; `run-os-probe.sh` loads it if the
+attribute is missing. Reading the panel's backlight is the remaining piece: with
+no driver attribute for gpio124 yet, "off" for the lid is a black frame, which
+still glows faintly.
+
 ## Android is still there
 
 Worth stating plainly, because "we took over the display" is easy to

@@ -362,6 +362,25 @@ fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
     }
 }
 
+/// Seconds the lid stays lit after it is closed or a key is pressed on it.
+const LID_LIT_SECS: i64 = 8;
+
+/// A lid render key that no real state can equal, forcing a repaint.
+const NO_LID_KEY: (i64, i64, i64, bool, i64, bool) =
+    (i64::MIN, i64::MIN, i64::MIN, false, i64::MIN, false);
+
+/// The hinge hall switch, as the kernel module exposes it: "0" shut, "1" open.
+///
+/// The value is read with a fresh open each time rather than a held fd, so the
+/// program does not care whether the module was loaded before it started.
+fn lid_shut() -> Option<bool> {
+    let mut buf = [0u8; 8];
+    if read_file(b"/sys/bus/platform/devices/hall/lid\0", &mut buf) == 0 {
+        return None;
+    }
+    Some(buf[0] == b'0')
+}
+
 /// First integer in a sysfs file, or `dflt`.
 fn read_int(path: &[u8], dflt: i64) -> i64 {
     let mut buf = [0u8; 64];
@@ -887,7 +906,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     let mut front: u32 = 0;
     let mut shown_sec: i64 = -1;
-    let mut lid_key = (i64::MIN, i64::MIN, i64::MIN, false, i64::MIN, false);
+    let mut lid_key = NO_LID_KEY;
     let mut last_meta: i64 = -1;
     let mut cached = read_status();
     let mut ev = InputEvent::default();
@@ -900,10 +919,42 @@ pub unsafe extern "C" fn _start() -> ! {
     let mut screen = ScreenId::Home;
     let mut sel: usize = 0;
 
+    // Which way the hinge switch has the phone, and until when the lid stays
+    // lit. `shut` starts false so the first real reading is a transition.
+    let mut shut = false;
+    let mut lit_until: i64 = 0;
+    let mut lid_lit = false;
+    let mut hall_seen = false;
+
     loop {
         // Re-read the expensive things (modem) at most every 15s; clock and
         // battery are cheap enough to read every second.
         let now = now_secs();
+
+        // ---------------------------------------------------------- the hinge
+        if let Some(s) = lid_shut() {
+            if !hall_seen {
+                hall_seen = true;
+                put(out, "vortex: hall ");
+                put(out, if s { "shut at start\n" } else { "open at start\n" });
+            }
+            if s != shut {
+                shut = s;
+                if shut {
+                    // The main panel is behind the cover now, and its backlight
+                    // is the largest thing we control that is doing nothing.
+                    write_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
+                    // Light the lid for a few seconds: that is what closing a
+                    // flip phone has always done.
+                    lit_until = now + LID_LIT_SECS;
+                    lid_key = NO_LID_KEY;
+                } else {
+                    write_int(b"/sys/class/leds/lcd-backlight/brightness\0", bright);
+                    shown_sec = -1; // repaint the main screen immediately
+                }
+            }
+        }
+
         if last_meta < 0 || now - last_meta >= 15 {
             cached = read_status();
             last_meta = now;
@@ -918,7 +969,9 @@ pub unsafe extern "C" fn _start() -> ! {
                 read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
         }
 
-        if now != shown_sec {
+        // Nothing on the main panel is visible while the phone is shut, so do
+        // not spend frames and power redrawing it.
+        if !shut && now != shown_sec {
             shown_sec = now;
             draw_app(&sc, &cached, screen, sel, bright);
 
@@ -934,10 +987,14 @@ pub unsafe extern "C" fn _start() -> ! {
                 front = back;
             }
             frames += 1;
+        }
 
-            // The lid: minute resolution is all it needs, plus a repaint when
-            // battery, charging or registration changes. The driver sends only
-            // the pixels that actually differ, so this is ~9 ms, not 450.
+        // --------------------------------------------------------- the lid
+        // Minute resolution is all it needs, plus a repaint when battery,
+        // charging or registration changes. The driver sends only the pixels
+        // that differ, so this is ~9 ms, not 450.
+        let awake = shut && now < lit_until;
+        if awake && lid.available() {
             let epoch = now + tz_offset_minutes() * 60;
             let days = if epoch >= 0 {
                 epoch / 86400
@@ -946,13 +1003,21 @@ pub unsafe extern "C" fn _start() -> ! {
             };
             let key = (cached.hour as i64, cached.min as i64, cached.batt,
                        cached.charging, cached.csq as i64, cached.registered);
-            if lid.available() && key != lid_key {
+            if key != lid_key {
                 lid_key = key;
                 sub::render(cached.hour, cached.min, cached.month, cached.day,
                             (days + 4).rem_euclid(7), cached.batt,
                             cached.charging, cached.csq, cached.registered);
                 lid.present();
+                lid_lit = true;
             }
+        }
+        if lid_lit && !awake {
+            // Falling asleep, or the phone was opened: switch the lid off. The
+            // next wake repaints from scratch because the key is invalidated.
+            lid.blank();
+            lid_lit = false;
+            lid_key = NO_LID_KEY;
         }
 
         // Keys. Drain the whole queue each wakeup: reading one event per poll
@@ -969,7 +1034,15 @@ pub unsafe extern "C" fn _start() -> ! {
                 }
                 if ev.type_ == EV_KEY {
                     log_event(ev.type_, ev.code, ev.value);
-                    if ev.value == 1 {
+                    if ev.value == 1 && shut {
+                        // With the phone shut the main panel is dark, so a key
+                        // has nothing to do but wake the lid. The red key still
+                        // means "I am done" - it is the only way out.
+                        lit_until = now + LID_LIT_SECS;
+                        if ev.code == 158 || ev.code == 122 {
+                            quit = true;
+                        }
+                    } else if ev.value == 1 {
                         match ev.code {
                             // Volume is global: it works on every screen.
                             115 => {
@@ -1077,8 +1150,9 @@ pub unsafe extern "C" fn _start() -> ! {
     }
 
     // Put the backlight back where we found it, so an interactive test does not
-    // leave the phone dimmer than it started.
-    if bright != bright0 {
+    // leave the phone dimmer than it started - and so the panel is not stuck
+    // dark if we exit while the phone happens to be shut.
+    if bright != bright0 || shut {
         write_int(b"/sys/class/leds/lcd-backlight/brightness\0", bright0);
     }
 

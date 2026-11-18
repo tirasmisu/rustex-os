@@ -59,6 +59,17 @@ impl Lid {
             crate::write_fd(self.fd, buf);
         }
     }
+
+    /// Paint the panel black.
+    ///
+    /// The driver has no backlight control yet, so this is what switching the
+    /// lid off means today: the panel still glows faintly behind a black frame.
+    /// It costs one full frame (~450 ms), which is why it is only done on a
+    /// transition, never in the idle loop.
+    pub fn blank(&self) {
+        fill(BG);
+        self.present();
+    }
 }
 
 // ------------------------------------------------------------------ drawing
