@@ -1,6 +1,7 @@
 # The outer screen, recovered
 
-Status: **driver recovered from the stock kernel binary; not yet ported.**
+Status: **ported and running.** Our driver owns the panel on boot; see
+[The driver we built](#the-driver-we-built) at the end.
 
 The 1.2" outer panel is the one piece of this phone whose driver was never
 shipped as source. It is not lost: it is compiled into the stock kernel, and the
@@ -12,13 +13,23 @@ kallsyms. This document is what came out of it.
 | | |
 |---|---|
 | Node | `serial_lcm@0`, `compatible = "mediatek,serial_lcm"` |
-| Panel | 1.2", 96×128, ST7735-family, 16-bit colour |
+| Panel | 1.2", **128×128**, ST7735-family, 16-bit colour |
 | Bus | SPI1 through pinctrl states, not a `spi@` master node |
-| Pins | CS gpio31, CLK gpio32, MI gpio33, MO gpio34 |
+| Pins | CS gpio31, CLK gpio32, D/C gpio33 (the unused MISO pin), MO gpio34 |
 | Reset | gpio36 (`sub_lcm_rst_*`) |
 | Backlight | gpio124 (`sub_lcm_bl_*`) |
 | Lid | hall hooks `open_sublcm_for_hall` / `close_sublcm_for_hall` |
 | Userspace | `app_open_sub_lcm`, `app_close_sub_lcm`, `lcm_name`, `lcm_firm_v` |
+
+The size is 128×128, not 96×128 as first assumed here. The evidence is in the
+binary: `sub_lcm_write` loads `#128` into both argument registers before
+`bl serial_lcm_updata_screen`, twice (once for a normal frame, once after a
+resume). Driving a 96-wide window into a 128-wide glass is exactly what produced
+the 32-column noise strip we saw on the panel.
+
+D/C is not a ninth bit: `send_data_in_gpio_mode` clocks exactly eight bits per
+byte, and the only spare line that has `clr0`/`clr1` pin states is MI. The panel
+is write-only, so MISO was free to become the command/data select.
 
 There is **no SPI master node anywhere in the DTB** and `spi-mt65xx.c` exports
 no API, so the panel is not driven through the SPI framework. Stock has two
@@ -114,24 +125,65 @@ Each command goes out as a command then its parameter bytes, which is what
 `lcm_send_cmd` / `lcm_send_data` do; `serial_lcm_translate_data` converts the
 parameter buffer. Pixel order is big-endian RGB565.
 
-## Why the panel is dark today
+Here `x` and `y` are arguments, and stock's only caller passes 128 and 128.
+
+## Why the panel was dark before
 
 `CONFIG_SUPPORT_SERIAL_LCM` is set in stock and the symbol does not exist
-anywhere in our tree — missing source, not missing config. On our kernel nothing
-drives gpio36 high or gpio124 high, so the panel has no reset release and no
+anywhere in our tree — missing source, not missing config. Nothing in our kernel
+drove gpio36 high or gpio124 high, so the panel had no reset release and no
 backlight.
 
-## Port plan
+## The driver we built
 
-1. New driver bound to `"mediatek,serial_lcm"`, using the pinctrl state names
-   already present in our DTB — **no DTS changes needed for bring-up**.
-2. Transport: GPIO bit-bang first (it uses the same states stock uses, and the
-   panel only needs one frame a minute), then the SPI1 controller if the toggle
-   rate is too slow. Bit-bang cost is the open risk: 96×128×2 bytes is 196k bit
-   transitions per full frame.
-3. Init sequence above, then `0x2a/0x2b/0x2c` writes.
-4. Expose `/dev/vortex-subfb` (96×128, RGB565) so `vortex-fb` can draw the outer
-   screen with the same font and code as the main one.
+`kernel-patches/sub_lcm/vortex_sub_lcm.c`, installed into the tree by
+`tools/install-sub-lcm.sh`, built in via `drivers/misc/Makefile`. It replaces
+the missing vendor driver; no DTS change is needed because the node and all
+seventeen pinctrl states are already described.
+
+Bring-up path, in the order it happens:
+
+1. `probe` looks up the hi/lo pair for each pin and selects the low state, which
+   muxes that pin to GPIO mode. Claiming the pins with `gpio_request_one` then
+   lets the driver drive them with `gpio_set_value`. The pinctrl states remain
+   the fallback if a pin is already claimed elsewhere.
+2. Reset gpio36 low 20 ms, high, 120 ms.
+3. The 55-entry init sequence from `spi_lcm_init`, then the two sleeps it needs
+   (150 ms after `0x11`, 10 ms after `0x29`).
+4. Frame out: `0x2a`/`0x2b` window `(0,0)-(127,127)`, `0x2c`, 32768 bytes.
+
+Steps 2-4 run from a workqueue, not from `probe`, because the vendor-safe
+bit-bang timing makes a full frame take about two seconds; boot must not wait on
+it.
+
+Interface:
+
+| Path | Meaning |
+|---|---|
+| `/dev/vortex_subfb` | write a frame; 32768 bytes of RGB565 big-endian. Chunked writes are accumulated, so `cat`, `dd` and a single `write()` all work. |
+| `.../serial_lcm@0/madctl` | MADCTL byte (default `0x08`). Writing re-inits and repaints. |
+| `.../serial_lcm@0/offset` | `"<col> <row>"` window origin, for tuning against the glass. |
+| `.../serial_lcm@0/speed_us` | per-edge delay. `1` is the conservative default; `0` is ~1.2 s/frame instead of ~2 s. |
+| `.../serial_lcm@0/redraw` | re-init and repaint the current buffer. |
+| `.../serial_lcm@0/dc_mode` | `0` = D/C on MI (correct), `1` = ninth-bit framing (the wrong hypothesis, kept as a control). |
+
+Verified on the phone, in this order: the panel lit up with our init sequence,
+then a calibration frame showed the image rotated 180° — which turned out to be
+the reviewer holding the closed phone the other way up, since a white-square
+frame correctly landed top-left. Final state: 128×128, MADCTL `0x08`, RGB order
+correct (white top-left, red top-right, green bottom-left, blue bottom-right),
+full glass, no noise.
+
+`tools/sub-fill.py` draws those calibration frames (`corners`, `stripes`,
+`ruler`, `solid`, `bars`) straight to the device.
+
+### Known limitation
+
+A full frame costs ~1.2-2 s because every edge is a separate `gpio_set_value`.
+That is fine for a lid screen showing the time, and it is the obvious thing to
+replace later — either by batching register writes in the driver or by giving
+SPI1 a real master node and moving to `send_data_in_spi_mode`, which stock also
+had.
 
 ## Reproducing this
 
