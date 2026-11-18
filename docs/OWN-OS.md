@@ -87,6 +87,36 @@ The three options we could have taken, for the record:
 That removes Android's compositor from the picture entirely, which is exactly
 the seam this OS is built around.
 
+## Frame rate measured, and the flicker
+
+A continuous animation (dark field, three bars sweeping down, progress band) ran
+from our binary with the compositor stopped:
+
+```
+configure layer to page 1 -> 0
+frame 100 fps=50 errors=0
+frame 300 fps=51 errors=0
+frame 700 fps=49 errors=0
+```
+
+Steady ~50 fps, no write or ioctl errors. The picture moves, but it **flickers**:
+the layer scans the same page we are writing into, so a frame can be caught
+half-updated. That is single buffering, not a timing bug.
+
+### To fix it, a flip that does not clear
+
+`MTKFB_SET_OVERLAY_LAYER` (`_IOW('O', 0, struct fb_overlay_layer)`) takes a
+layer description from user space — `src_phy_addr`, pitch, size, format — and
+configures plus triggers without clearing anything. Feeding it alternating
+pages would give real double buffering. Open question: the numeric values of
+`enum MTK_FB_FORMAT` (the struct's `src_fmt`) for 32-bit RGBX, and which
+`layer_id` the fb layer uses. `MTKFB_GET_OVERLAY_LAYER_INFO` can report the
+current layers, which is the quickest way to read both off the running system
+instead of guessing.
+
+`MTKFB_GET_FRAMEBUFFER_MVA` (`_IOR('O', 26, unsigned int)`) returns `fb_pa`,
+which is what `src_phy_addr` needs.
+
 ## Known bugs in the probe
 
 - `mmap2` returns garbage instead of an address; the write() fallback is what

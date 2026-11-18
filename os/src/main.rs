@@ -47,7 +47,9 @@ const SYS_IOCTL: usize = 54;
 const SYS_MMAP2: usize = 192;
 const SYS_OPENAT: usize = 322;
 const SYS_NANOSLEEP: usize = 162;
+const SYS_CLOCK_GETTIME: usize = 263;
 const SYS_EXIT: usize = 1;
+const CLOCK_MONOTONIC: usize = 1;
 
 const O_RDWR: usize = 2;
 const O_RDONLY: usize = 0;
@@ -295,12 +297,54 @@ fn paint(fb: *mut u8, stride: usize, bpp: u32, w: usize, h: usize) {
     }
 }
 
-fn sleep_ms(ms: i64) {
-    #[repr(C)]
-    struct Ts {
-        sec: i32,
-        nsec: i32,
+/// One animation frame: a dark field, three bars sweeping downward at different
+/// speeds, and a progress band along the bottom. Driven by the frame index, so
+/// a dropped frame is visible as a jump and not confused with smooth motion.
+fn draw_anim(fb: *mut u8, stride: usize, w: usize, h: usize, i: u32) {
+    unsafe {
+        for y in 0..h {
+            let row = fb.add(y * stride) as *mut u32;
+            // faint vertical shading so banding or tearing is obvious
+            let shade = 24 + (y * 40 / h) as u32;
+            for x in 0..w {
+                *row.add(x) = (shade << 16) | (shade << 8) | (shade + 16);
+            }
+        }
+        // sweeping bars
+        let bars: [(u32, usize); 3] = [
+            (0x00FF4040, 3),
+            (0x0040FF40, 5),
+            (0x004040FF, 7),
+        ];
+        for (color, speed) in bars {
+            let band = 24usize;
+            let y0 = ((i as usize * speed) % (h + band)) as usize;
+            for y in y0..(y0 + band).min(h) {
+                let row = fb.add(y * stride) as *mut u32;
+                for x in 0..w {
+                    *row.add(x) = color;
+                }
+            }
+        }
+        // progress band: grows left-to-right over the 400-frame cycle
+        let done = (i as usize % 400) * w / 400;
+        for y in (h - 10)..h {
+            let row = fb.add(y * stride) as *mut u32;
+            for x in 0..done {
+                *row.add(x) = 0x00FFFFFF;
+            }
+        }
     }
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct Ts {
+    sec: i32,
+    nsec: i32,
+}
+
+fn sleep_ms(ms: i64) {
     let t = Ts {
         sec: (ms / 1000) as i32,
         nsec: ((ms % 1000) * 1_000_000) as i32,
@@ -308,6 +352,15 @@ fn sleep_ms(ms: i64) {
     unsafe {
         let _ = sys3(SYS_NANOSLEEP, &t as *const Ts as usize, 0, 0);
     }
+}
+
+fn now_ms() -> i64 {
+    let mut t = Ts::default();
+    unsafe {
+        let _ = sys3(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC,
+                     &mut t as *mut Ts as usize, 0);
+    }
+    t.sec as i64 * 1000 + t.nsec as i64 / 1_000_000
 }
 
 // Key codes we care about, from linux/input-event-codes.h
@@ -417,55 +470,73 @@ pub unsafe extern "C" fn _start() -> ! {
         paint(buf, stride, 32, w, h);
         let page = (h * stride) as isize;
         let total = stride * h;
-        let _ = sys3(SYS_LSEEK, fb_fd as usize, page as usize, 0);
-        let mut done = 0usize;
-        while done < total {
-            let n = sys3(SYS_WRITE, fb_fd as usize,
-                         buf as usize + done, total - done);
-            if n <= 0 {
-                break;
-            }
-            done += n as usize;
-        }
-        put(out, "vortex-fb: filled page 1, bytes=");
-        put_num(out, done as i64);
-        put(out, "\n");
 
+        // Point the display layer at page 1 once; it stays configured, so each
+        // later frame only needs a draw plus a trigger. This isolates the frame
+        // rate as a property of the write+trigger path, not of reconfiguration.
         var.yoffset = h as u32;
         var.xoffset = 0;
-        let pan = sys3(SYS_IOCTL, fb_fd as usize, FBIOPAN_DISPLAY,
-                       &mut var as *mut _ as usize);
-        put(out, "vortex-fb: pan yoffset=320 -> ");
-        put_num(out, pan as i64);
+        let meta = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_META_RESTORE_SCREEN,
+                        &mut var as *mut _ as usize);
+        put(out, "vortex-fb: configure layer to page 1 -> ");
+        put_num(out, meta as i64);
         put(out, "\n");
 
-        if pan != 0 {
-            // The restore path re-configures the layer and clears the page it
-            // targets, so paint again afterwards and trigger a transfer.
-            let meta = sys3(SYS_IOCTL, fb_fd as usize,
-                            MTKFB_META_RESTORE_SCREEN,
-                            &mut var as *mut _ as usize);
-            put(out, "vortex-fb: restore_screen -> ");
-            put_num(out, meta as i64);
-            put(out, "\n");
+        // Sustained animation until a key is pressed, so when the screen is
+        // looked at is not a race against the program exiting.
+        let ev_fd_early = open(b"/dev/input/event0\0", O_RDONLY | O_CLOEXEC | 0o4000);
+        let t0 = now_ms();
+        let mut i: u32 = 0;
+        let mut errs = 0i64;
+        let mut ev = InputEvent::default();
+        let mut frame_bytes = 0usize;
+        loop {
+            draw_anim(buf, stride, w, h, i);
             let _ = sys3(SYS_LSEEK, fb_fd as usize, page as usize, 0);
-            let mut done2 = 0usize;
-            while done2 < total {
+            let mut done = 0usize;
+            while done < total {
                 let n = sys3(SYS_WRITE, fb_fd as usize,
-                             buf as usize + done2, total - done2);
+                             buf as usize + done, total - done);
                 if n <= 0 {
+                    errs += 1;
                     break;
                 }
-                done2 += n as usize;
+                done += n as usize;
             }
-            let trig = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT,
-                            0);
-            put(out, "vortex-fb: trig_overlay_out -> ");
-            put_num(out, trig as i64);
-            put(out, " bytes=");
-            put_num(out, done2 as i64);
-            put(out, "\n");
+            let tr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
+            if tr != 0 {
+                errs += 1;
+            }
+            if i % 100 == 99 {
+                let dt = now_ms() - t0;
+                put(out, "vortex-fb: frame ");
+                put_num(out, (i + 1) as i64);
+                put(out, " fps=");
+                put_num(out, (i as i64 + 1) * 1000 / dt.max(1));
+                put(out, " errors=");
+                put_num(out, errs);
+                put(out, "\n");
+            }
+            i = i.wrapping_add(1);
+            if ev_fd_early >= 0 {
+                let got = sys3(SYS_READ, ev_fd_early as usize,
+                               &mut ev as *mut _ as usize,
+                               core::mem::size_of::<InputEvent>() as usize);
+                if got > 0 && ev.type_ == EV_KEY && ev.value == 1 {
+                    put(out, "vortex-fb: stopped at frame ");
+                    put_num(out, i as i64);
+                    put(out, " key=");
+                    put(out, key_name(ev.code));
+                    put(out, "\n");
+                    frame_bytes = 1;
+                    break;
+                }
+            }
+            if i > 20000 {
+                break;
+            }
         }
+        let _ = frame_bytes;
         let off = ((h / 2) * stride) as isize;
         sys3(SYS_LSEEK, fb_fd as usize, off as usize, 0);
         let mut rb = [0u8; 4];
