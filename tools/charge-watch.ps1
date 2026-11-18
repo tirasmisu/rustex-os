@@ -16,7 +16,14 @@ param(
 
 $deadline = (Get-Date).AddMinutes($Minutes)
 New-Item -ItemType Directory -Force -Path (Split-Path $Log -Parent) | Out-Null
-"# charge watch started {0:yyyy-MM-dd HH:mm:ss}" -f (Get-Date) | Out-File $Log -Encoding utf8
+
+# One encoding for the whole file. Tee-Object defaults to Unicode on PS 5.1 while
+# Out-File -Encoding utf8 writes UTF-8, and mixing the two in a single log makes it
+# unreadable: the header is UTF-16 and the samples are not, so every reader fails.
+# Captured output here got exactly that way and the samples were unrecoverable.
+$PSDefaultParameterValues['Tee-Object:Encoding'] = 'ascii'
+"# charge watch started {0:yyyy-MM-dd HH:mm:ss}" -f (Get-Date) |
+    Tee-Object -FilePath $Log -Append | Out-Null
 
 while ((Get-Date) -lt $deadline) {
     $raw = & adb shell "cat /sys/class/power_supply/battery/current_now /sys/class/power_supply/battery/voltage_now /sys/class/power_supply/battery/capacity 2>/dev/null" 2>$null
@@ -27,7 +34,7 @@ while ((Get-Date) -lt $deadline) {
         $line | Tee-Object -FilePath $Log -Append
     }
     else {
-        "{0:HH:mm:ss}  (no adb)" -f (Get-Date) | Out-File $Log -Append -Encoding utf8
+        "{0:HH:mm:ss}  (no adb)" -f (Get-Date) | Tee-Object -FilePath $Log -Append
     }
     Start-Sleep -Seconds 15
 }
