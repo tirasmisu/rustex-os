@@ -3,6 +3,17 @@ name = "vortex-fb"
 version = "0.1.0"
 edition = "2021"
 
+# Two independent artifacts. vortex-fb is the UI surface that runs on top of a
+# booted Android kernel; vortex-init is PID 1 for the charging stub, which has to
+# be its own crate root because a panic handler may only appear once per binary.
+[[bin]]
+name = "vortex-fb"
+path = "src/main.rs"
+
+[[bin]]
+name = "vortex-init"
+path = "src/init.rs"
+
 [dependencies]
 
 [profile.release]
