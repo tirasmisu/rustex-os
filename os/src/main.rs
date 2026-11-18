@@ -13,6 +13,7 @@
 
 mod font;
 mod modem;
+mod sub;
 
 use core::arch::asm;
 
@@ -878,8 +879,15 @@ pub unsafe extern "C" fn _start() -> ! {
 
     put(out, "vortex: status screen up\n");
 
+    // The lid panel is a separate device and a separate size; it has its own
+    // driver, so it works whether or not the compositor is running.
+    let lid = sub::Lid::open();
+    put(out, "vortex: lid ");
+    put(out, if lid.available() { "up\n" } else { "unavailable\n" });
+
     let mut front: u32 = 0;
     let mut shown_sec: i64 = -1;
+    let mut lid_key = (i64::MIN, i64::MIN, i64::MIN, false, i64::MIN, false);
     let mut last_meta: i64 = -1;
     let mut cached = read_status();
     let mut ev = InputEvent::default();
@@ -926,6 +934,25 @@ pub unsafe extern "C" fn _start() -> ! {
                 front = back;
             }
             frames += 1;
+
+            // The lid: minute resolution is all it needs, plus a repaint when
+            // battery, charging or registration changes. The driver sends only
+            // the pixels that actually differ, so this is ~9 ms, not 450.
+            let epoch = now + tz_offset_minutes() * 60;
+            let days = if epoch >= 0 {
+                epoch / 86400
+            } else {
+                (epoch - 86399) / 86400
+            };
+            let key = (cached.hour as i64, cached.min as i64, cached.batt,
+                       cached.charging, cached.csq as i64, cached.registered);
+            if lid.available() && key != lid_key {
+                lid_key = key;
+                sub::render(cached.hour, cached.min, cached.month, cached.day,
+                            (days + 4).rem_euclid(7), cached.batt,
+                            cached.charging, cached.csq, cached.registered);
+                lid.present();
+            }
         }
 
         // Keys. Drain the whole queue each wakeup: reading one event per poll

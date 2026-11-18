@@ -1,0 +1,219 @@
+//! The lid (outer) display: 128x128, RGB565.
+//!
+//! Our kernel driver owns the panel and exposes it as `/dev/vortex_subfb`. The
+//! driver also diffs each frame against the previous one and sends only the
+//! changed rectangle, so re-rendering the whole screen is cheap: a clock digit
+//! changing costs about 9 ms on the wire instead of 450 ms.
+//!
+//! Layout is deliberately spare - this is a 1.2" screen you glance at:
+//!
+//! ```text
+//!   [signal bars]                [battery]
+//!              10:26                 <- scale 4
+//!            NOV 17 TUE              <- scale 1
+//!              CHARGING
+//! ```
+
+use crate::font;
+
+pub const W: usize = 128;
+pub const H: usize = 128;
+
+const BG: u16 = 0x0000;
+const FG: u16 = 0xFFFF;
+const DIM: u16 = 0x8410;
+const GOOD: u16 = 0x07E0;
+const WARN: u16 = 0xFFE0;
+const BAD: u16 = 0xF800;
+
+static mut PIX: [u8; W * H * 2] = [0; W * H * 2];
+
+const MONTHS: [&[u8]; 12] = [
+    b"JAN", b"FEB", b"MAR", b"APR", b"MAY", b"JUN", b"JUL", b"AUG", b"SEP",
+    b"OCT", b"NOV", b"DEC",
+];
+const DAYS: [&[u8]; 7] = [b"SUN", b"MON", b"TUE", b"WED", b"THU", b"FRI", b"SAT"];
+
+pub struct Lid {
+    fd: isize,
+}
+
+impl Lid {
+    pub fn open() -> Lid {
+        let fd = unsafe {
+            crate::open(b"/dev/vortex_subfb\0", crate::O_RDWR | crate::O_CLOEXEC)
+        };
+        Lid { fd }
+    }
+
+    pub fn available(&self) -> bool {
+        self.fd >= 0
+    }
+
+    pub fn present(&self) {
+        if self.fd < 0 {
+            return;
+        }
+        let buf = unsafe { &*core::ptr::addr_of!(PIX) };
+        unsafe {
+            crate::write_fd(self.fd, buf);
+        }
+    }
+}
+
+// ------------------------------------------------------------------ drawing
+
+fn pixel(x: usize, y: usize, c: u16) {
+    if x >= W || y >= H {
+        return;
+    }
+    unsafe {
+        let i = (y * W + x) * 2;
+        PIX[i] = (c >> 8) as u8;
+        PIX[i + 1] = (c & 0xff) as u8;
+    }
+}
+
+fn fill(c: u16) {
+    for y in 0..H {
+        for x in 0..W {
+            pixel(x, y, c);
+        }
+    }
+}
+
+fn rect(x: usize, y: usize, w: usize, h: usize, c: u16) {
+    for yy in y..(y + h).min(H) {
+        for xx in x..(x + w).min(W) {
+            pixel(xx, yy, c);
+        }
+    }
+}
+
+fn text(x: usize, y: usize, s: &[u8], scale: usize, c: u16) -> usize {
+    let mut cx = x;
+    for &ch in s {
+        if let Some(g) = font::glyph(ch) {
+            for (col, bits) in g.iter().enumerate() {
+                for row in 0..font::GLYPH_H {
+                    if bits & (1 << row) != 0 {
+                        rect(cx + col * scale, y + row * scale, scale, scale, c);
+                    }
+                }
+            }
+        }
+        cx += font::advance(scale);
+    }
+    cx - x
+}
+
+fn text_centered(y: usize, s: &[u8], scale: usize, c: u16) {
+    let w = font::text_width(s, scale);
+    let x = if w < W { (W - w) / 2 } else { 0 };
+    text(x, y, s, scale, c);
+}
+
+fn digits2(v: u64) -> [u8; 2] {
+    [(b'0' + (v / 10 % 10) as u8), (b'0' + (v % 10) as u8)]
+}
+
+/// Battery: outline plus fill, with a bolt when charging. Width matches the
+/// panel's chunky pixels, not the main screen's.
+fn battery(x: usize, y: usize, pct: i64, charging: bool) {
+    let w = 22usize;
+    let h = 10usize;
+
+    rect(x, y, w, h, FG);
+    rect(x + 1, y + 1, w - 2, h - 2, BG);
+    rect(x + w, y + 3, 2, h - 6, FG);
+    if pct > 0 {
+        let inner = ((w - 4) as i64 * pct.min(100) / 100) as usize;
+        let c = if pct <= 15 {
+            BAD
+        } else if pct <= 35 {
+            WARN
+        } else {
+            GOOD
+        };
+        rect(x + 2, y + 2, inner, h - 4, c);
+    }
+    if charging {
+        let cx = x + w / 2;
+        rect(cx, y + 2, 2, 3, BG);
+        rect(cx - 2, y + 4, 4, 2, BG);
+        rect(cx - 2, y + 6, 2, 2, BG);
+    }
+}
+
+/// Five bars, same mapping the main screen uses: CSQ 0..31.
+fn signal(x: usize, baseline: usize, csq: i32) {
+    let bars = if csq < 0 || csq == 99 {
+        0
+    } else {
+        ((csq.max(0) * 5) / 32).min(5) as usize
+    };
+    for i in 0..5usize {
+        let h = 3 + i * 2;
+        let c = if i < bars {
+            if bars <= 2 {
+                WARN
+            } else {
+                GOOD
+            }
+        } else {
+            DIM
+        };
+        rect(x + i * 6, baseline - h, 4, h, c);
+    }
+}
+
+/// Everything the lid shows. Called when one of these values changes.
+#[allow(clippy::too_many_arguments)]
+pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
+              batt: i64, charging: bool, csq: i32, registered: bool) {
+    fill(BG);
+
+    // Top strip: signal on the left, battery on the right.
+    signal(6, 22, csq);
+    battery(W - 32, 10, batt, charging);
+
+    // Battery percentage, right-aligned under the icon.
+    let mut pct = [b' ', b' ', b' ', b'%'];
+    let d = digits2(batt.clamp(0, 99).max(0) as u64);
+    pct[0] = d[0];
+    pct[1] = d[1];
+    let pw = font::text_width(&pct, 1);
+    text(W - pw - 2, 23, &pct, 1, if batt <= 15 { BAD } else { DIM });
+
+    // The clock, as large as the panel allows.
+    let hm = [b'0' + (hour / 10 % 10) as u8, b'0' + (hour % 10) as u8, b':',
+              b'0' + (min / 10 % 10) as u8, b'0' + (min % 10) as u8];
+    text_centered(46, &hm, 4, FG);
+
+    // Date under it: "NOV 17 TUE".
+    let dn = digits2(day.clamp(0, 99) as u64);
+    let date = [
+        MONTHS[(month.clamp(1, 12) - 1) as usize][0],
+        MONTHS[(month.clamp(1, 12) - 1) as usize][1],
+        MONTHS[(month.clamp(1, 12) - 1) as usize][2],
+        b' ',
+        dn[0],
+        dn[1],
+        b' ',
+        DAYS[weekday.clamp(0, 6) as usize][0],
+        DAYS[weekday.clamp(0, 6) as usize][1],
+        DAYS[weekday.clamp(0, 6) as usize][2],
+    ];
+    text_centered(90, &date, 1, DIM);
+
+    // One line of state at the bottom, most urgent first.
+    if charging {
+        text_centered(110, b"CHARGING", 1, GOOD);
+    } else if batt >= 0 && batt <= 15 {
+        text_centered(110, b"LOW BATTERY", 1, BAD);
+    } else if !registered {
+        text_centered(110, b"NO SERVICE", 1, WARN);
+    } else {
+        text_centered(110, b"VORTEX", 1, DIM);
+    }
+}
