@@ -1,0 +1,14 @@
+[build]
+target = "armv7-unknown-linux-gnueabihf"
+
+[target.armv7-unknown-linux-gnueabihf]
+# No libc and no crt: raw syscalls only, so the binary runs on Android's
+# kernel without bionic or the NDK.
+rustflags = [
+    "-C", "linker=arm-linux-gnueabi-gcc",
+    "-C", "link-arg=-nostdlib",
+    "-C", "link-arg=-nostartfiles",
+    "-C", "link-arg=-static",
+    "-C", "link-arg=-Wl,-e,_start",
+    "-C", "link-arg=-Wl,--build-id=none",
+]

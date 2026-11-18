@@ -34,3 +34,6 @@ build/
 shell/**/build/
 shell/**/debug.keystore
 shots/
+
+# Rust build output
+os/target/
