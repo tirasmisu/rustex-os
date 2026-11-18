@@ -10,8 +10,10 @@
 //! Consequences that are deliberate, not oversights:
 //!
 //!   * There is no adb. adbd lives in Android's ramdisk and userspace, so this
-//!     stub cannot be inspected over USB. The way back is BROM, which lives in
-//!     the boot ROM and preloader and is unaffected by anything here.
+//!     stub cannot be inspected with `adb`. It does not need to be: the kernel
+//!     builds CONFIG_USB_CONFIGFS_ACM, so this stub presents a plain CDC-ACM
+//!     serial port instead (see `setup_gadget`). A COM port of plain text is
+//!     strictly easier to read than adb, and needs no auth handshake.
 //!   * A kernel wake lock is held forever. With no wakelock holder the kernel
 //!     would suspend, and suspend has hung this phone before.
 //!   * The panel stays dark. Drawing costs panel power, and the whole point of
@@ -52,12 +54,14 @@ const SYS_READ: usize = 3;
 const SYS_WRITE: usize = 4;
 const SYS_CLOSE: usize = 6;
 const SYS_GETPID: usize = 20;
-const SYS_UMASK: usize = 60;
 const SYS_MOUNT: usize = 21;
 const SYS_MKDIR: usize = 39;
+const SYS_UMASK: usize = 60;
 const SYS_NANOSLEEP: usize = 162;
+const SYS_GETDENTS64: usize = 217;
 const SYS_CLOCK_GETTIME: usize = 263;
 const SYS_OPENAT: usize = 322;
+const SYS_SYMLINKAT: usize = 362;
 const SYS_EXIT: usize = 1;
 
 const AT_FDCWD: usize = (-100isize) as usize;
@@ -65,7 +69,6 @@ const O_RDONLY: usize = 0;
 const O_WRONLY: usize = 1;
 const O_CREAT: usize = 0o100;
 const O_TRUNC: usize = 0o1000;
-const O_APPEND: usize = 0o2000;
 
 const LOG: &[u8] = b"/tmp/vortex-init.log\0";
 
@@ -166,12 +169,7 @@ pub extern "C" fn rust_eh_personality() {}
 fn panic(_: &core::panic::PanicInfo) -> ! {
     // PID 1 must not die, and this builds with panic=abort. Do not exit: spin.
     unsafe {
-        let _ = sys3(
-            SYS_WRITE,
-            2,
-            cstr(b"vortex-init: panic\n") as usize,
-            20,
-        );
+        let _ = sys3(SYS_WRITE, 2, cstr(b"vortex-init: panic\n") as usize, 20);
     }
     loop {
         sleep_ms(1000);
@@ -308,6 +306,194 @@ const CAPACITY: &[u8] = b"/sys/class/power_supply/battery/capacity\0";
 const VOLTAGE: &[u8] = b"/sys/class/power_supply/battery/voltage_now\0";
 const CURRENT: &[u8] = b"/sys/class/power_supply/battery/current_now\0";
 const STATUS: &[u8] = b"/sys/class/power_supply/battery/status\0";
+const CHARGE_NOW: &[u8] = b"/sys/class/power_supply/battery/charge_counter\0";
+const TEMP: &[u8] = b"/sys/class/power_supply/battery/temp\0";
+
+// ---------------------------------------------------------------- USB gadget
+//
+// Android normally owns the USB controller, so nothing is bound when it does not
+// run. That leaves the UDC free for configfs, and CONFIG_USB_CONFIGFS_ACM lets
+// this stub expose a CDC-ACM serial port: Windows then shows a plain COM port,
+// and the telemetry below is simply text written to /dev/ttyGS0.
+//
+// This replaces the need for adb entirely. adb would require its transport
+// framing plus the RSA auth handshake, i.e. bignum crypto in a no_std binary,
+// to achieve something a serial port already does.
+
+const GADGET: &[u8] = b"/sys/kernel/config/usb_gadget/vx";
+
+/// Write `val` to the gadget's `suffix` attribute, e.g. ("/idVendor", "0x0525").
+fn gw(suffix: &str, val: &str) -> bool {
+    let mut buf = [0u8; 160];
+    let mut n = 0usize;
+    for &b in GADGET {
+        buf[n] = b;
+        n += 1;
+    }
+    for &b in suffix.as_bytes() {
+        buf[n] = b;
+        n += 1;
+    }
+    buf[n] = 0;
+    write_str(&buf[..n + 1], val)
+}
+
+fn gm(suffix: &str) {
+    let mut buf = [0u8; 160];
+    let mut n = 0usize;
+    for &b in GADGET {
+        buf[n] = b;
+        n += 1;
+    }
+    for &b in suffix.as_bytes() {
+        buf[n] = b;
+        n += 1;
+    }
+    buf[n] = 0;
+    mkdir(&buf[..n + 1]);
+}
+
+/// symlinkat(target, AT_FDCWD, linkpath). The target must be relative because it
+/// is resolved from inside the config directory.
+fn symlink_path(target: &str, link: &str) {
+    let mut t = [0u8; 96];
+    let mut l = [0u8; 160];
+    // link path = GADGET + link
+    let mut n = 0usize;
+    for &b in GADGET {
+        l[n] = b;
+        n += 1;
+    }
+    for &b in link.as_bytes() {
+        l[n] = b;
+        n += 1;
+    }
+    l[n] = 0;
+    let mut tn = 0usize;
+    for &b in target.as_bytes() {
+        t[tn] = b;
+        tn += 1;
+    }
+    t[tn] = 0;
+    unsafe {
+        sys3(
+            SYS_SYMLINKAT,
+            t.as_ptr() as usize,
+            AT_FDCWD,
+            l.as_ptr() as usize,
+        );
+    }
+}
+
+/// Return the first UDC name from /sys/class/udc, written into `buf`, and its
+/// length. The gadget cannot be bound without naming a controller.
+fn udc_name(buf: &mut [u8]) -> Option<usize> {
+    unsafe {
+        let fd = open(b"/sys/class/udc\0", O_RDONLY, 0);
+        if fd < 0 {
+            return None;
+        }
+        let mut dbuf = [0u8; 512];
+        let n = sys3(SYS_GETDENTS64, fd as usize, dbuf.as_mut_ptr() as usize, dbuf.len());
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if n <= 0 {
+            return None;
+        }
+        let total = n as usize;
+        let mut off = 0usize;
+        while off + 19 <= total {
+            // struct linux_dirent64: u64 ino, s64 off, u16 reclen, u8 type, name
+            let reclen = u16::from_le_bytes([dbuf[off + 16], dbuf[off + 17]]) as usize;
+            if reclen == 0 || off + reclen > total {
+                break;
+            }
+            let name_off = off + 19;
+            let mut len = 0usize;
+            while name_off + len < off + reclen && dbuf[name_off + len] != 0 {
+                len += 1;
+            }
+            let is_dot = len == 1 && dbuf[name_off] == b'.';
+            let is_dotdot =
+                len == 2 && dbuf[name_off] == b'.' && dbuf[name_off + 1] == b'.';
+            if len > 0 && !is_dot && !is_dotdot && len <= buf.len() {
+                buf[..len].copy_from_slice(&dbuf[name_off..name_off + len]);
+                return Some(len);
+            }
+            off += reclen;
+        }
+        None
+    }
+}
+
+/// Build the gadget and bind it. Best effort: a failure here costs telemetry,
+/// never charging, so nothing in this function is allowed to abort startup.
+fn setup_gadget(out: isize, log: isize) -> bool {
+    mkdir(b"/sys/kernel/config\0");
+    mount(b"configfs\0", b"/sys/kernel/config\0", b"configfs\0");
+
+    gm("");
+    if !gw("/idVendor", "0x0525\n") {
+        say(out, log, "vortex-init: gadget: no configfs (telemetry off)\n");
+        return false;
+    }
+    // 0x0525/0xa4a7 is the Linux-USB serial gadget id; Windows binds its inbox
+    // usbser.sys to it, so it appears as a COM port with no driver install.
+    gw("/idProduct", "0xa4a7\n");
+    gw("/bcdUSB", "0x0200\n");
+    gw("/bcdDevice", "0x0100\n");
+
+    gm("/strings/0x409\0");
+    gw("/strings/0x409/serialnumber", "VTXSTUB0001\n");
+    gw("/strings/0x409/manufacturer", "VortexOS\n");
+    gw("/strings/0x409/product", "Vortex charge stub\n");
+
+    gm("/configs/c.1\0");
+    gm("/configs/c.1/strings/0x409\0");
+    gw("/configs/c.1/strings/0x409/configuration", "telemetry\n");
+    // 500 mA is the SDP budget this device is actually given; advertising more
+    // would not obtain it and would only misdescribe the link.
+    gw("/configs/c.1/MaxPower", "500\n");
+
+    gm("/functions/acm.GS0\0");
+    symlink_path("functions/acm.GS0", "/configs/c.1/acm.GS0\0");
+
+    let mut name = [0u8; 64];
+    let mut len = None;
+    // The UDC can take a moment to appear; gobjects are registered by probe.
+    let mut tries = 0;
+    while tries < 20 {
+        if let Some(n) = udc_name(&mut name) {
+            len = Some(n);
+            break;
+        }
+        tries += 1;
+        sleep_ms(250);
+    }
+    let len = match len {
+        Some(n) => n,
+        None => {
+            // Enumeration can fail for reasons that do not stop the bind. This
+            // unit's only controller is musb-hdrc (confirmed on the device), so
+            // fall back to that rather than give up telemetry over a getdents
+            // quirk.
+            let fallback = b"musb-hdrc";
+            name[..fallback.len()].copy_from_slice(fallback);
+            fallback.len()
+        }
+    };
+
+    let mut ubuf = [0u8; 72];
+    ubuf[..len].copy_from_slice(&name[..len]);
+    ubuf[len] = b'\n';
+    let path = b"/sys/kernel/config/usb_gadget/vx/UDC\0";
+    if !write_str(path, core::str::from_utf8(&ubuf[..len + 1]).unwrap_or("")) {
+        say(out, log, "vortex-init: gadget: bind failed (telemetry off)\n");
+        return false;
+    }
+
+    say(out, log, "vortex-init: gadget bound, CDC-ACM on COM port\n");
+    true
+}
 
 // ---------------------------------------------------------------- entry
 
@@ -339,8 +525,7 @@ pub unsafe extern "C" fn _start() -> ! {
     let out: isize = if console >= 0 { console } else { 1 };
 
     // Devtmpfs is up by now, so this log lands somewhere real. It does not
-    // survive a reboot (tmpfs), which is expected: with no adb this stub cannot
-    // be inspected live, and the record we actually keep is the battery itself.
+    // survive a reboot (tmpfs), hence pmsg0 below.
     let log = if pid1 {
         open(LOG, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
     } else {
@@ -368,6 +553,30 @@ pub unsafe extern "C" fn _start() -> ! {
     // nothing to show.
     write_str(BACKLIGHT, "0\n");
 
+    // Live telemetry over USB. Opened after binding, and re-opened lazily below
+    // if it was not available yet.
+    let mut tty: isize = -1;
+    if pid1 && setup_gadget(out, log) {
+        tty = open(b"/dev/ttyGS0\0", O_WRONLY, 0);
+        if tty >= 0 {
+            say(out, log, "vortex-init: /dev/ttyGS0 open\n");
+        } else {
+            say(out, log, "vortex-init: WARNING ttyGS0 not open\n");
+        }
+    }
+
+    // Durable record. CONFIG_PSTORE_PMSG gives userspace a write channel into
+    // the reserved ramoops region, which survives a reboot: if the live COM port
+    // is missed, this is what the next boot can still read.
+    let pmsg = if pid1 { open(b"/dev/pmsg0\0", O_WRONLY, 0) } else { -1 };
+    if pid1 {
+        if pmsg >= 0 {
+            say(out, log, "vortex-init: pmsg0 open (log survives reboot)\n");
+        } else {
+            say(out, log, "vortex-init: note: no /dev/pmsg0\n");
+        }
+    }
+
     let mut iter: u64 = 0;
     loop {
         // Re-assert both every pass: cheap, and if anything clears them the
@@ -375,9 +584,21 @@ pub unsafe extern "C" fn _start() -> ! {
         write_str(WAKE_LOCK, "vx-init\n");
         write_str(BACKLIGHT, "0\n");
 
+        // Late bind/retry: the USB controller may not have been ready above, and
+        // whichever driver owns musb-hdrc may release it late. Retried every
+        // minute or so rather than every pass, so a permanently busy UDC does not
+        // mean rewriting the whole gadget tree 8,640 times.
+        if pid1 && tty < 0 && iter % 6 == 0 {
+            if setup_gadget(out, log) {
+                tty = open(b"/dev/ttyGS0\0", O_WRONLY, 0);
+            }
+        }
+
         let cap = read_int(CAPACITY, -1);
         let uv = read_int(VOLTAGE, -1);
         let ua = read_int(CURRENT, i64::MIN);
+        let cc = read_int(CHARGE_NOW, i64::MIN);
+        let temp = read_int(TEMP, i64::MIN);
         let mut st = [0u8; 32];
         let n = read_file_bytes(STATUS, &mut st);
         let mut slen = n;
@@ -385,53 +606,56 @@ pub unsafe extern "C" fn _start() -> ! {
             slen -= 1;
         }
 
-        put(out, "[vx-init] cap=");
-        if cap >= 0 {
-            put_num(out, cap);
-            put_u8(out, b'%');
-        } else {
-            put(out, "?");
-        }
-        put(out, " V=");
-        if uv > 0 {
-            put_num(out, uv / 1000);
-            put(out, "mV");
-        } else {
-            put(out, "?");
-        }
-        put(out, " I=");
-        if ua != i64::MIN {
-            put_num(out, ua / 1000);
-            put(out, "mA");
-        } else {
-            put(out, "?");
-        }
-        put(out, " st=");
-        if slen > 0 {
-            write_fd(out, &st[..slen]);
-        } else {
-            put(out, "?");
-        }
-        put_u8(out, b'\n');
-
-        if log >= 0 {
-            put(log, "t=");
-            put_num(log, iter as i64 * 10);
-            put(log, "s cap=");
-            put_num(log, cap);
-            put(log, " uv=");
-            put_num(log, uv);
-            put(log, " ua=");
-            if ua != i64::MIN {
-                put_num(log, ua);
+        // One line, repeated to every sink that is open. Format is stable so a
+        // host-side parser can rely on it.
+        let mut sinks = [out, tty, pmsg, log];
+        let mut si = 0;
+        while si < sinks.len() {
+            let fd = sinks[si];
+            si += 1;
+            if fd < 0 {
+                continue;
+            }
+            if fd != out {
+                put(fd, "VX ");
+                put_num(fd, iter as i64 * 10);
+                put(fd, "s ");
             } else {
-                put(log, "?");
+                put(fd, "[vx-init] ");
             }
-            put(log, " st=");
+            put(fd, "cap=");
+            put_num(fd, cap);
+            put(fd, " V=");
+            if uv > 0 {
+                put_num(fd, uv / 1000);
+            } else {
+                put(fd, "?");
+            }
+            put(fd, " I=");
+            if ua != i64::MIN {
+                put_num(fd, ua / 1000);
+            } else {
+                put(fd, "?");
+            }
+            put(fd, " cc=");
+            if cc != i64::MIN {
+                put_num(fd, cc);
+            } else {
+                put(fd, "?");
+            }
+            put(fd, " t=");
+            if temp != i64::MIN {
+                put_num(fd, temp);
+            } else {
+                put(fd, "?");
+            }
+            put(fd, " ");
             if slen > 0 {
-                write_fd(log, &st[..slen]);
+                write_fd(fd, &st[..slen]);
+            } else {
+                put(fd, "?");
             }
-            put_u8(log, b'\n');
+            put_u8(fd, b'\n');
         }
 
         iter += 1;
