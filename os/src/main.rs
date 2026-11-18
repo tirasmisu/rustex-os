@@ -1,15 +1,18 @@
-//! vortex-fb: the first piece of our own OS.
+//! vortex-fb: our own OS surface.
 //!
 //! Runs directly on the kernel with no libc, no bionic and no Android
-//! framework: raw ARM syscalls only. It reads the framebuffer geometry,
-//! paints a pattern the eye cannot mistake for Android's UI, and then decodes
-//! keypad events from the kernel input device.
+//! framework: raw ARM syscalls only. It owns the panel through a triple-buffered
+//! flip (our own kernel ioctl), reads the keypad from the input device, and
+//! reads real state from the kernel: clock, battery, and the modem over the AT
+//! relay socket.
 //!
-//! This is a probe, not a UI yet. Its job is to prove that our own code can
-//! own the panel and the keys, which is the floor everything else stands on.
+//! Run with the compositor stopped; see tools/run-os-probe.sh.
 
 #![no_std]
 #![no_main]
+
+mod font;
+mod modem;
 
 use core::arch::asm;
 
@@ -30,60 +33,101 @@ unsafe fn sys4(n: usize, a: usize, b: usize, c: usize, d: usize) -> isize {
     r
 }
 
-unsafe fn sys6(
-    n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize,
-) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r3") d, in("r4") e, in("r5") f, in("r7") n, options(nostack));
-    r
-}
-
 const SYS_WRITE: usize = 4;
 const SYS_READ: usize = 3;
 const SYS_CLOSE: usize = 6;
 const SYS_LSEEK: usize = 19;
 const SYS_IOCTL: usize = 54;
-const SYS_MMAP2: usize = 192;
+const SYS_POLL: usize = 168;
 const SYS_OPENAT: usize = 322;
 const SYS_NANOSLEEP: usize = 162;
 const SYS_CLOCK_GETTIME: usize = 263;
+const SYS_SOCKET: usize = 281;
+const SYS_CONNECT: usize = 283;
 const SYS_EXIT: usize = 1;
-const CLOCK_MONOTONIC: usize = 1;
+const CLOCK_REALTIME: usize = 0;
 
 const O_RDWR: usize = 2;
+const O_WRONLY: usize = 1;
 const O_RDONLY: usize = 0;
+const O_CREAT: usize = 0o100;
+const O_APPEND: usize = 0o2000;
 const O_CLOEXEC: usize = 0o2000000;
-
-const PROT_READ: usize = 1;
-const PROT_WRITE: usize = 2;
-const MAP_SHARED: usize = 1;
 
 const FBIOGET_VSCREENINFO: usize = 0x4600;
 const FBIOGET_FSCREENINFO: usize = 0x4602;
-const FBIOPUT_VSCREENINFO: usize = 0x4601;
-const FBIOPAN_DISPLAY: usize = 0x460A;
-const FBIOBLANK: usize = 0x4611;
-// mtkfb's own commands: _IO('O', n) and _IOW('O', n, unsigned long)
-const MTKFB_TRIG_OVERLAY_OUT: usize = 0x0000_4F01;
-const MTKFB_META_RESTORE_SCREEN: usize = 0x4004_4F65;
-const MTKFB_VORTEX_FLIP: usize = 0x4004_4F3C; // _IOW('O', 60, unsigned int)
+// mtkfb's own commands: _IO('O', n) and _IOW('O', n, unsigned int)
+const MTKFB_VORTEX_FLIP: usize = 0x4004_4F3C;
 
 fn cstr(s: &[u8]) -> *const u8 {
     s.as_ptr()
 }
 
 unsafe fn open(path: &[u8], flags: usize) -> isize {
-    // AT_FDCWD = -100, mode only matters with O_CREAT
     sys4(SYS_OPENAT, (-100isize) as usize, cstr(path) as usize, flags, 0)
 }
 
-unsafe fn write(fd: isize, buf: &[u8]) {
-    let _ = sys3(SYS_WRITE, fd as usize, buf.as_ptr() as usize, buf.len());
+pub unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
+    let mut done = 0isize;
+    while (done as usize) < buf.len() {
+        let n = sys3(SYS_WRITE, fd as usize,
+                     buf.as_ptr() as usize + done as usize,
+                     buf.len() - done as usize);
+        if n <= 0 {
+            break;
+        }
+        done += n;
+    }
+    done
+}
+
+pub unsafe fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
+    sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len())
+}
+
+pub unsafe fn close(fd: isize) {
+    let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
+}
+
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+/// Wait up to `ms` for the descriptor to become readable.
+pub unsafe fn poll_in(fd: isize, ms: i32) -> bool {
+    let mut p = PollFd { fd: fd as i32, events: 1 /* POLLIN */, revents: 0 };
+    let r = sys3(SYS_POLL, &mut p as *mut PollFd as usize, 1, ms.max(0) as usize);
+    r > 0 && (p.revents & 1) != 0
+}
+
+/// Connect a UNIX stream socket to `path`. Returns the fd, or a negative errno.
+pub unsafe fn socket_unix_connect(path: &[u8]) -> isize {
+    let fd = sys3(SYS_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0);
+    if fd < 0 {
+        return fd;
+    }
+    // struct sockaddr_un: 2-byte family, then the path, NUL terminated.
+    let mut addr = [0u8; 110];
+    addr[0] = 1; // AF_UNIX little-endian
+    addr[1] = 0;
+    let n = path.len().min(107);
+    addr[2..2 + n].copy_from_slice(&path[..n]);
+    let len = 2 + n + 1;
+    let r = sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, len);
+    if r < 0 {
+        close(fd);
+        return r;
+    }
+    fd
 }
 
 fn put(fd: isize, s: &str) {
-    unsafe { write(fd, s.as_bytes()) }
+    unsafe {
+        write_fd(fd, s.as_bytes());
+    }
 }
 
 fn put_num(fd: isize, mut v: i64) {
@@ -106,16 +150,9 @@ fn put_num(fd: isize, mut v: i64) {
         i -= 1;
         buf[i] = b'-';
     }
-    unsafe { write(fd, &buf[i..]) }
-}
-
-fn put_hex(fd: isize, v: u32, digits: usize) {
-    let mut buf = [0u8; 8];
-    for i in 0..digits {
-        let nib = ((v >> (4 * (digits - 1 - i))) & 0xF) as u8;
-        buf[i] = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+    unsafe {
+        write_fd(fd, &buf[i..]);
     }
-    unsafe { write(fd, &buf[..digits]) }
 }
 
 // ------------------------------------------------------------ fb structures
@@ -199,8 +236,9 @@ struct InputEvent {
     value: i32,
 }
 
-const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
+
+// Compiler/ABI support -------------------------------------------------------
 
 #[no_mangle]
 pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
@@ -222,16 +260,23 @@ pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
     dst
 }
 
-// The compiler emits an EABI unwind personality for our frame even with
-// panic=abort; a no-op is all a no_std binary needs.
 #[no_mangle]
 pub extern "C" fn __aeabi_unwind_cpp_pr0() {}
 
 #[no_mangle]
-pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub extern "C" fn __aeabi_unwind_cpp_pr1() {}
+
+#[no_mangle]
+pub extern "C" fn __aeabi_unwind_cpp_pr2() {}
+
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() {}
+
+#[no_mangle]
+pub extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     let mut i = 0;
     while i < n {
-        let (x, y) = (*a.add(i), *b.add(i));
+        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
         if x != y {
             return x as i32 - y as i32;
         }
@@ -240,124 +285,170 @@ pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
     0
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    if (dst as usize) < (src as usize) {
-        memcpy(dst, src, n)
-    } else {
-        let mut i = n;
-        while i > 0 {
-            i -= 1;
-            *dst.add(i) = *src.add(i);
-        }
-        dst
-    }
+// --------------------------------------------------------------- drawing
+struct Screen {
+    fb: *mut u8,
+    stride: usize,
+    w: usize,
+    h: usize,
 }
 
-// ------------------------------------------------------------------ drawing
-/// Four solid quadrants plus a thin border. Tells an observer, in one look,
-/// whether our buffer covers the whole panel, which way up it is, and whether
-/// the edges come out straight or slanted.
-fn paint(fb: *mut u8, stride: usize, bpp: u32, w: usize, h: usize) {
-    let bytes = (bpp / 8) as usize;
-    unsafe {
-        for y in 0..h {
-            let row = fb.add(y * stride);
-            for x in 0..w {
-                let p = row.add(x * bytes);
-                let (r, g, b) = match (x < w / 2, y < h / 2) {
-                    (true, true) => (255u8, 0u8, 0u8),   // top-left red
-                    (false, true) => (0, 255, 0),        // top-right green
-                    (true, false) => (0, 0, 255),        // bottom-left blue
-                    (false, false) => (255, 255, 0),     // bottom-right yellow
-                };
-                // 1px white border around the whole buffer, and a white cross
-                // on the boundaries, so a shear is obvious.
-                let white = x < 2 || y < 2 || x + 2 >= w || y + 2 >= h
-                    || x + 1 >= w / 2 && x <= w / 2
-                    || y + 1 >= h / 2 && y <= h / 2;
-                let px = if white {
-                    (255u8, 255u8, 255u8)
-                } else {
-                    (r, g, b)
-                };
-                match bpp {
-                    16 => {
-                        *(p as *mut u16) = (((px.0 as u16 >> 3) << 11)
-                            | ((px.1 as u16 >> 2) << 5)
-                            | (px.2 as u16 >> 3)) as u16;
-                    }
-                    _ => {
-                        *(p as *mut u32) = ((px.0 as u32) << 16)
-                            | ((px.1 as u32) << 8)
-                            | px.2 as u32;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// One animation frame: a shaded field, three bars sweeping down at different
-/// speeds, and a marker travelling along a track at the bottom.
-///
-/// Every element wraps seamlessly. An earlier version let a bar disappear at the
-/// bottom and reappear at the top, and reset the progress bar every 400 frames;
-/// both read as flicker even though the display was doing nothing wrong.
-fn draw_anim(fb: *mut u8, stride: usize, w: usize, h: usize, i: u32) {
-    unsafe {
-        for y in 0..h {
-            let row = fb.add(y * stride) as *mut u32;
-            let shade = 24 + (y * 40 / h) as u32;
-            for x in 0..w {
-                *row.add(x) = (shade << 16) | (shade << 8) | (shade + 16);
-            }
-        }
-
-        // Bars, wrapped: a band at the bottom continues at the top.
-        let bars: [(u32, usize); 3] = [
-            (0x00FF4040, 3),
-            (0x0040FF40, 5),
-            (0x004040FF, 7),
-        ];
-        let band = 22usize;
-        for (color, speed) in bars {
-            let y0 = (i as usize * speed) % h;
-            for k in 0..band {
-                let y = (y0 + k) % h;
-                let row = fb.add(y * stride) as *mut u32;
-                for x in 0..w {
+impl Screen {
+    fn clear(&self, color: u32) {
+        unsafe {
+            for y in 0..self.h {
+                let row = self.fb.add(y * self.stride) as *mut u32;
+                for x in 0..self.w {
                     *row.add(x) = color;
                 }
             }
         }
+    }
 
-        // Bottom track with a marker that wraps instead of resetting.
-        for y in (h - 12)..(h - 4) {
-            let row = fb.add(y * stride) as *mut u32;
-            for x in 0..w {
-                *row.add(x) = 0x00404040;
+    fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        unsafe {
+            for yy in y..(y + h).min(self.h) {
+                let row = self.fb.add(yy * self.stride) as *mut u32;
+                for xx in x..(x + w).min(self.w) {
+                    *row.add(xx) = color;
+                }
             }
         }
-        let mx = (i as usize * 2) % w;
-        for y in (h - 12)..(h - 4) {
-            let row = fb.add(y * stride) as *mut u32;
-            for k in 0..6usize {
-                let x = (mx + k) % w;
-                *row.add(x) = 0x00FFFFFF;
+    }
+
+    /// Draw text with a 1px gap between glyphs. Returns the width drawn.
+    fn text(&self, x: usize, y: usize, s: &[u8], scale: usize, color: u32) -> usize {
+        let mut cx = x;
+        for &ch in s {
+            if let Some(g) = font::glyph(ch) {
+                for (col, bits) in g.iter().enumerate() {
+                    for row in 0..font::GLYPH_H {
+                        if bits & (1 << row) != 0 {
+                            self.rect(cx + col * scale, y + row * scale,
+                                      scale, scale, color);
+                        }
+                    }
+                }
             }
+            cx += font::advance(scale);
+        }
+        cx - x
+    }
+
+    fn text_centered(&self, y: usize, s: &[u8], scale: usize, color: u32) {
+        let w = font::text_width(s, scale);
+        let x = if w < self.w { (self.w - w) / 2 } else { 0 };
+        self.text(x, y, s, scale, color);
+    }
+}
+
+// ------------------------------------------------------------ small helpers
+
+/// Read a sysfs file into `buf`, returning the bytes read.
+fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
+    unsafe {
+        let fd = open(path, O_RDONLY | O_CLOEXEC);
+        if fd < 0 {
+            return 0;
+        }
+        let n = read_fd(fd, buf);
+        close(fd);
+        if n > 0 {
+            n as usize
+        } else {
+            0
         }
     }
 }
 
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct Ts {
-    sec: i32,
-    nsec: i32,
+/// First integer in a sysfs file, or `dflt`.
+fn read_int(path: &[u8], dflt: i64) -> i64 {
+    let mut buf = [0u8; 64];
+    let n = read_file(path, &mut buf);
+    if n == 0 {
+        return dflt;
+    }
+    let mut i = 0;
+    let mut neg = false;
+    while i < n && (buf[i] == b' ' || buf[i] == b'\n') {
+        i += 1;
+    }
+    if i < n && buf[i] == b'-' {
+        neg = true;
+        i += 1;
+    }
+    let mut v: i64 = 0;
+    let mut digits = 0;
+    while i < n && buf[i].is_ascii_digit() {
+        v = v * 10 + (buf[i] - b'0') as i64;
+        digits += 1;
+        i += 1;
+    }
+    if digits == 0 {
+        dflt
+    } else if neg {
+        -v
+    } else {
+        v
+    }
+}
+
+/// Does a sysfs file's text start with `prefix`?
+fn read_starts_with(path: &[u8], prefix: &[u8]) -> bool {
+    let mut buf = [0u8; 64];
+    let n = read_file(path, &mut buf);
+    n >= prefix.len() && &buf[..prefix.len()] == prefix
+}
+
+fn fmt_u64(mut v: u64, buf: &mut [u8]) -> usize {
+    let mut tmp = [0u8; 24];
+    let mut i = tmp.len();
+    if v == 0 {
+        i -= 1;
+        tmp[i] = b'0';
+    } else {
+        while v > 0 && i > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (v % 10) as u8;
+            v /= 10;
+        }
+    }
+    let n = (tmp.len() - i).min(buf.len());
+    buf[..n].copy_from_slice(&tmp[i..i + n]);
+    n
+}
+
+fn fmt_pad2(v: u64, buf: &mut [u8]) -> usize {
+    if v < 10 && buf.len() >= 2 {
+        buf[0] = b'0';
+        buf[1] = b'0' + v as u8;
+        2
+    } else {
+        fmt_u64(v, buf)
+    }
+}
+
+/// Days since the Unix epoch to (year, month, day). Howard Hinnant's civil
+/// algorithm, in i64 arithmetic.
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 fn sleep_ms(ms: i64) {
+    #[repr(C)]
+    struct Ts {
+        sec: i32,
+        nsec: i32,
+    }
     let t = Ts {
         sec: (ms / 1000) as i32,
         nsec: ((ms % 1000) * 1_000_000) as i32,
@@ -367,45 +458,302 @@ fn sleep_ms(ms: i64) {
     }
 }
 
-fn now_ms() -> i64 {
+fn now_secs() -> i64 {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Ts {
+        sec: i32,
+        nsec: i32,
+    }
     let mut t = Ts::default();
     unsafe {
-        let _ = sys3(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC,
+        let _ = sys3(SYS_CLOCK_GETTIME, CLOCK_REALTIME,
                      &mut t as *mut Ts as usize, 0);
     }
-    t.sec as i64 * 1000 + t.nsec as i64 / 1_000_000
+    t.sec as i64
 }
 
-// Key codes we care about, from linux/input-event-codes.h
+/// Write a decimal number and a newline to a sysfs file.
+fn write_int(path: &[u8], v: i64) {
+    let mut buf = [0u8; 24];
+    let n = fmt_u64(v.max(0) as u64, &mut buf);
+    buf[n] = b'\n';
+    unsafe {
+        let fd = open(path, O_WRONLY | O_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        write_fd(fd, &buf[..n + 1]);
+        close(fd);
+    }
+}
+
+/// Append one line per event to a log, so behaviour can be observed without a
+/// debugger or a second console on the device.
+fn log_event(type_: u16, code: u16, value: i32) {
+    let mut buf = [0u8; 40];
+    let mut n = 0;
+    n += copy(b"t", &mut buf[n..]);
+    n += fmt_u64(type_ as u64, &mut buf[n..]);
+    n += copy(b" c", &mut buf[n..]);
+    n += fmt_u64(code as u64, &mut buf[n..]);
+    n += copy(b" v", &mut buf[n..]);
+    n += fmt_u64(value.max(0) as u64, &mut buf[n..]);
+    buf[n] = b'\n';
+    n += 1;
+    unsafe {
+        let fd = open(b"/data/local/tmp/vx-keys.log\0",
+                      O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        write_fd(fd, &buf[..n]);
+        close(fd);
+    }
+}
+
 fn key_name(code: u16) -> &'static str {
     match code {
-        2 => "1",
-        3 => "2",
-        4 => "3",
-        5 => "4",
-        6 => "5",
-        7 => "6",
-        8 => "7",
-        9 => "8",
-        10 => "9",
+        2..=10 => "0-9",
         11 => "0",
-        12 => "*",
-        13 => "#",
+        28 => "CENTER",
+        102 => "HANGUP",
         103 => "UP",
         105 => "LEFT",
         106 => "RIGHT",
         108 => "DOWN",
-        28 => "CENTER",
-        139 => "MENU",
-        158 => "BACK",
-        231 => "CALL",
-        102 => "HANGUP",
         114 => "VOL-",
         115 => "VOL+",
         116 => "POWER",
+        139 => "MENU",
+        158 => "BACK",
+        231 => "CALL",
         _ => "?",
     }
 }
+
+// ---------------------------------------------------------------- status
+
+struct Status {
+    hour: u64,
+    min: u64,
+    sec: u64,
+    year: i64,
+    month: i64,
+    day: i64,
+    batt: i64,
+    mv: i64,
+    temp_dc: i64,
+    charging: bool,
+    full: bool,
+    csq: i32,
+    registered: bool,
+    link_up: bool,
+    bright: i64,
+}
+
+fn tz_offset_minutes() -> i64 {
+    // Optional file overrides; default to US Eastern (UTC-5).
+    let v = read_int(b"/data/local/tmp/vx-tz\0", i64::MIN);
+    if v == i64::MIN {
+        -300
+    } else {
+        v
+    }
+}
+
+fn read_status() -> Status {
+    let epoch = now_secs() + tz_offset_minutes() * 60;
+    let days = if epoch >= 0 { epoch / 86400 } else { (epoch - 86399) / 86400 };
+    let sod = epoch - days * 86400;
+    let (year, month, day) = civil_from_days(days);
+
+    let uv = read_int(b"/sys/class/power_supply/battery/voltage_now\0", -1);
+    let link = read_starts_with(b"/sys/class/net/ccmni0/operstate\0", b"up");
+
+    Status {
+        hour: (sod / 3600) as u64,
+        min: ((sod % 3600) / 60) as u64,
+        sec: (sod % 60) as u64,
+        year,
+        month,
+        day,
+        batt: read_int(b"/sys/class/power_supply/battery/capacity\0", -1),
+        mv: if uv > 0 { uv / 1000 } else { -1 },
+        temp_dc: read_int(b"/sys/class/power_supply/battery/temp\0", i64::MIN),
+        charging: read_starts_with(
+            b"/sys/class/power_supply/battery/status\0", b"Charging"),
+        full: read_starts_with(
+            b"/sys/class/power_supply/battery/status\0", b"Full"),
+        csq: modem::csq(),
+        registered: modem::registered() == 1,
+        link_up: link,
+        bright: read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0),
+    }
+}
+
+const BG: u32 = 0x00101418;
+const FG: u32 = 0x00E8F0F4;
+const DIM: u32 = 0x00607A88;
+const ACCENT: u32 = 0x0040C0FF;
+const GOOD: u32 = 0x0040E070;
+const WARN: u32 = 0x00FFC040;
+const BAD: u32 = 0x00FF5050;
+
+fn draw_battery_icon(sc: &Screen, x: usize, y: usize, pct: i64, charging: bool) {
+    let w = 40usize;
+    let h = 18usize;
+    // shell
+    sc.rect(x, y, w, h, FG);
+    sc.rect(x + 1, y + 1, w - 2, h - 2, BG);
+    // nub
+    sc.rect(x + w, y + 5, 3, h - 10, FG);
+    // fill
+    if pct > 0 {
+        let inner = ((w - 4) as i64 * pct.min(100) / 100) as usize;
+        let color = if pct <= 15 { BAD } else if pct <= 35 { WARN } else { GOOD };
+        sc.rect(x + 2, y + 2, inner, h - 4, color);
+    }
+    if charging {
+        // a small bolt in the middle
+        let cx = x + w / 2;
+        sc.rect(cx, y + 3, 3, 5, FG);
+        sc.rect(cx - 3, y + 8, 6, 3, FG);
+        sc.rect(cx - 3, y + 11, 3, 4, FG);
+    }
+}
+
+fn draw_signal(sc: &Screen, x: usize, y_base: usize, csq: i32) {
+    // 5 bars; rssi 0..31 maps onto them. 99 or -1 means no reading.
+    let bars = if csq < 0 || csq == 99 {
+        0
+    } else {
+        ((csq.max(0) * 5) / 32).min(5) as usize
+    };
+    for i in 0..5usize {
+        let h = 5 + i * 4;
+        let bx = x + i * 8;
+        let by = y_base - h;
+        let color = if i < bars {
+            if bars <= 2 { WARN } else { GOOD }
+        } else {
+            DIM
+        };
+        sc.rect(bx, by, 6, h, color);
+    }
+}
+
+fn draw_status(sc: &Screen, st: &Status) {
+    sc.clear(BG);
+
+    // top row: signal left, battery right
+    draw_signal(sc, 8, 40, st.csq);
+    draw_battery_icon(sc, sc.w - 52, 14, st.batt, st.charging);
+    if st.full {
+        sc.text(sc.w - 92, 18, b"FULL", 2, GOOD);
+    } else if st.charging {
+        sc.text(sc.w - 92, 18, b"CHG", 2, ACCENT);
+    }
+
+    // network state, small
+    if st.registered {
+        sc.text(60, 20, b"LTE", 2, GOOD);
+    } else {
+        sc.text(60, 20, b"NOSIG", 2, BAD);
+    }
+
+    // clock
+    let mut tbuf = [0u8; 24];
+    let mut n = 0;
+    n += fmt_pad2(st.hour, &mut tbuf[n..]);
+    tbuf[n] = b':';
+    n += 1;
+    n += fmt_pad2(st.min, &mut tbuf[n..]);
+    sc.text_centered(66, &tbuf[..n], 6, FG);
+
+    // date
+    let mut dbuf = [0u8; 24];
+    let mut d = 0;
+    d += fmt_u64(st.year.max(0) as u64, &mut dbuf[d..]);
+    dbuf[d] = b'-';
+    d += 1;
+    d += fmt_pad2(st.month.max(0) as u64, &mut dbuf[d..]);
+    dbuf[d] = b'-';
+    d += 1;
+    d += fmt_pad2(st.day.max(0) as u64, &mut dbuf[d..]);
+    sc.text_centered(122, &dbuf[..d], 2, DIM);
+
+    sc.rect(12, 148, sc.w - 24, 1, DIM);
+
+    // battery detail
+    let mut b1 = [0u8; 24];
+    let mut k = 0;
+    k += copy(b"BATT ", &mut b1[k..]);
+    k += fmt_u64(st.batt.max(0) as u64, &mut b1[k..]);
+    k += copy(b"%", &mut b1[k..]);
+    sc.text(12, 162, &b1[..k], 3, FG);
+
+    let mut b2 = [0u8; 24];
+    let mut k = 0;
+    k += copy(b"VOLT ", &mut b2[k..]);
+    if st.mv > 0 {
+        k += fmt_u64((st.mv / 1000).max(0) as u64, &mut b2[k..]);
+        k += copy(b".", &mut b2[k..]);
+        k += fmt_pad2(((st.mv % 1000) / 10).max(0) as u64, &mut b2[k..]);
+        k += copy(b"V", &mut b2[k..]);
+    } else {
+        k += copy(b"--", &mut b2[k..]);
+    }
+    sc.text(12, 196, &b2[..k], 2, DIM);
+
+    let mut b3 = [0u8; 24];
+    let mut k = 0;
+    k += copy(b"TEMP ", &mut b3[k..]);
+    if st.temp_dc != i64::MIN {
+        let t = st.temp_dc;
+        if t < 0 {
+            k += copy(b"-", &mut b3[k..]);
+        }
+        let a = (t.abs()) as u64;
+        k += fmt_u64(a / 10, &mut b3[k..]);
+        k += copy(b".", &mut b3[k..]);
+        k += fmt_u64(a % 10, &mut b3[k..]);
+        k += copy(b"C", &mut b3[k..]);
+    } else {
+        k += copy(b"--", &mut b3[k..]);
+    }
+    sc.text(12, 220, &b3[..k], 2, DIM);
+
+    // signal number and data link
+    let mut b4 = [0u8; 24];
+    let mut k = 0;
+    k += copy(b"SIG ", &mut b4[k..]);
+    if st.csq >= 0 && st.csq != 99 {
+        k += fmt_u64(st.csq as u64, &mut b4[k..]);
+    } else {
+        k += copy(b"--", &mut b4[k..]);
+    }
+    k += copy(if st.link_up { b"  DATA" } else { b"  NODATA" }, &mut b4[k..]);
+    sc.text(12, 244, &b4[..k], 2, DIM);
+
+    sc.text_centered(292, b"VOL BRIGHT  ANY KEY EXIT", 1, DIM);
+
+    // Show the backlight value we believe we set. If the panel does not change
+    // while this number does, something else owns the backlight.
+    let mut b5 = [0u8; 24];
+    let mut k = 0;
+    k += copy(b"BL ", &mut b5[k..]);
+    k += fmt_u64(st.bright.max(0) as u64, &mut b5[k..]);
+    sc.text(sc.w - 40, 8, &b5[..k], 1, DIM);
+}
+
+fn copy(src: &[u8], dst: &mut [u8]) -> usize {
+    let n = src.len().min(dst.len());
+    dst[..n].copy_from_slice(&src[..n]);
+    n
+}
+
+// ------------------------------------------------------------------- main
 
 #[no_mangle]
 pub unsafe extern "C" fn _start() -> ! {
@@ -413,7 +761,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     let fb_fd = open(b"/dev/graphics/fb0\0", O_RDWR | O_CLOEXEC);
     if fb_fd < 0 {
-        put(out, "vortex-fb: cannot open fb0\n");
+        put(out, "vortex: cannot open fb0\n");
         sys3(SYS_EXIT, 1, 0, 0);
     }
 
@@ -423,210 +771,174 @@ pub unsafe extern "C" fn _start() -> ! {
                   &mut var as *mut _ as usize);
     let rf = sys3(SYS_IOCTL, fb_fd as usize, FBIOGET_FSCREENINFO,
                   &mut fix as *mut _ as usize);
-    put(out, "vortex-fb: ioctl var=");
-    put_num(out, rv as i64);
-    put(out, " fix=");
-    put_num(out, rf as i64);
-    put(out, "\n  xres=");
-    put_num(out, var.xres as i64);
-    put(out, " yres=");
-    put_num(out, var.yres as i64);
-    put(out, " vx=");
-    put_num(out, var.xres_virtual as i64);
-    put(out, " vy=");
-    put_num(out, var.yres_virtual as i64);
-    put(out, " bpp=");
-    put_num(out, var.bits_per_pixel as i64);
-    put(out, " line=");
-    put_num(out, fix.line_length as i64);
-    put(out, " smem=");
-    put_num(out, fix.smem_len as i64);
-    put(out, " id=");
-    write(out, &fix.id);
-    put(out, "\n");
-
     if rv < 0 || rf < 0 || fix.smem_len == 0 {
-        put(out, "vortex-fb: no framebuffer geometry, giving up\n");
+        put(out, "vortex: no framebuffer geometry\n");
         sys3(SYS_EXIT, 2, 0, 0);
     }
-
-    let map = sys6(SYS_MMAP2, 0, fix.smem_len as usize,
-                   PROT_READ | PROT_WRITE, MAP_SHARED, fb_fd as usize, 0);
-    put(out, "vortex-fb: mmap raw=");
-    put_num(out, map as i64);
-    put(out, "\n");
 
     let stride = fix.line_length as usize;
     let w = var.xres as usize;
     let h = var.yres as usize;
-    let bpp = var.bits_per_pixel;
+    let page_bytes = h * stride;
+    let pages = (var.yres_virtual / var.yres) as u32;
 
-    if map > 0 && (map as usize) < 0xFFFF_0000 {
-        paint(map as *mut u8, stride, bpp, w, h);
-        // MTK only pushes a frame when told to; ask for an update.
-        let r = sys3(SYS_IOCTL, fb_fd as usize, FBIOPUT_VSCREENINFO,
-                     &mut var as *mut _ as usize);
-        put(out, "vortex-fb: painted via mmap, put_vscreeninfo=");
-        put_num(out, r as i64);
-        put(out, "\n");
-        let px = (map as *const u32).add((h / 2) * (stride / 4));
-        put(out, "vortex-fb: readback mid-row = ");
-        put_hex(out, *px, 8);
-        put(out, "\n");
-    } else {
-        // Page flip: fb0 is yres_virtual/yres pages tall (3 x 320 here). Draw
-        // into page 1 and ask the driver to scan from it, so presentation and
-        // drawing never touch the same rows.
-        static mut FRAME: [u32; 256 * 320] = [0; 256 * 320];
-        let frame = &raw mut FRAME;
-        let buf = (*frame).as_mut_ptr() as *mut u8;
-        paint(buf, stride, 32, w, h);
-        let page = (h * stride) as isize;
-        let total = stride * h;
+    // Do we have our flip ioctl? (kernel #15 and later)
+    let mut probe_y: u32 = 0;
+    let flip_ok = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
+                       &mut probe_y as *mut u32 as usize) == 0;
 
-        // Real double buffering. fb0 is pages of yres rows each (3 here). We
-        // draw into the page that is NOT being scanned, then flip the display
-        // layer to it with our own ioctl, which unlike stock's meta-restore path
-        // does not clear the page on the way in.
-        let page_bytes = (h * stride) as usize;
-        let pages = (var.yres_virtual / var.yres) as u32;
-        let mut front: u32 = 0;
-        let mut y0 = 0u32;
-        let flip_rv = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
-                           &mut y0 as *mut u32 as usize);
-        let have_flip = flip_rv == 0;
-        put(out, "vortex-fb: flip ioctl -> ");
-        put_num(out, flip_rv as i64);
-        put(out, " pages=");
-        put_num(out, pages as i64);
-        put(out, " double_buffered=");
-        put_num(out, have_flip as i64);
-        put(out, "\n");
-
-        // Sustained animation until a key is pressed, so when the screen is
-        // looked at is not a race against the program exiting.
-        let ev_fd_early = open(b"/dev/input/event0\0", O_RDONLY | O_CLOEXEC | 0o4000);
-        let t0 = now_ms();
-        let mut i: u32 = 0;
-        let mut errs = 0i64;
-        let mut ev = InputEvent::default();
-        let mut frame_bytes = 0usize;
-        loop {
-            // Draw into the page that has been off-screen longest. With three
-            // pages on a round-robin cycle, a page is redrawn two frames after
-            // it stopped being scanned, which leaves the serial transfer enough
-            // time to drain before we touch its memory again.
-            let back = (front + 1) % pages;
-            draw_anim(buf, stride, w, h, i);
-            let _ = sys3(SYS_LSEEK, fb_fd as usize, back as usize * page_bytes, 0);
-            let mut done = 0usize;
-            while done < total {
-                let n = sys3(SYS_WRITE, fb_fd as usize,
-                             buf as usize + done, total - done);
-                if n <= 0 {
-                    errs += 1;
-                    break;
-                }
-                done += n as usize;
-            }
-            // Present: flip to the page we just finished. If this kernel does
-            // not have the flip ioctl, fall back to re-pushing the configured
-            // layer, which moves but tears.
-            if have_flip {
-                let mut ty = back * h as u32;
-                let fl = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
-                              &mut ty as *mut u32 as usize);
-                if fl != 0 {
-                    errs += 1;
-                }
-                front = back;
-            } else {
-                let tr = sys3(SYS_IOCTL, fb_fd as usize,
-                              MTKFB_TRIG_OVERLAY_OUT, 0);
-                if tr != 0 {
-                    errs += 1;
-                }
-            }
-            if i % 100 == 99 {
-                let dt = now_ms() - t0;
-                put(out, "vortex-fb: frame ");
-                put_num(out, (i + 1) as i64);
-                put(out, " fps=");
-                put_num(out, (i as i64 + 1) * 1000 / dt.max(1));
-                put(out, " errors=");
-                put_num(out, errs);
-                put(out, "\n");
-            }
-            i = i.wrapping_add(1);
-            if ev_fd_early >= 0 {
-                let got = sys3(SYS_READ, ev_fd_early as usize,
-                               &mut ev as *mut _ as usize,
-                               core::mem::size_of::<InputEvent>() as usize);
-                if got > 0 && ev.type_ == EV_KEY && ev.value == 1 {
-                    put(out, "vortex-fb: stopped at frame ");
-                    put_num(out, i as i64);
-                    put(out, " key=");
-                    put(out, key_name(ev.code));
-                    put(out, "\n");
-                    frame_bytes = 1;
-                    break;
-                }
-            }
-            if i > 20000 {
-                break;
-            }
-        }
-        let _ = frame_bytes;
-        let off = ((h / 2) * stride) as isize;
-        sys3(SYS_LSEEK, fb_fd as usize, off as usize, 0);
-        let mut rb = [0u8; 4];
-        let rn = sys3(SYS_READ, fb_fd as usize, rb.as_mut_ptr() as usize, 4);
-        put(out, "vortex-fb: readback bytes=");
-        put_num(out, rn as i64);
-        put(out, " value=");
-        put_hex(out, u32::from_le_bytes(rb), 8);
-        put(out, "\n");
+    put(out, "vortex: ");
+    put_num(out, w as i64);
+    put(out, "x");
+    put_num(out, h as i64);
+    put(out, " pages=");
+    put_num(out, pages as i64);
+    put(out, " flip=");
+    put_num(out, flip_ok as i64);
+    put(out, "\n");
+    if !flip_ok {
+        put(out, "vortex: no flip ioctl in this kernel; cannot present\n");
+        sys3(SYS_EXIT, 3, 0, 0);
     }
+
+    // We draw into our own buffer in RAM, then push it to the back page and
+    // flip. Static because we have no allocator.
+    static mut FRAME: [u32; 256 * 320] = [0; 256 * 320];
+    let frame_ptr = &raw mut FRAME;
+    let buf = (*frame_ptr).as_mut_ptr() as *mut u8;
+    let sc = Screen { fb: buf, stride, w, h };
 
     let ev_fd = open(b"/dev/input/event0\0", O_RDONLY | O_CLOEXEC);
     if ev_fd < 0 {
-        put(out, "vortex-fb: cannot open event0\n");
+        put(out, "vortex: cannot open event0\n");
         sys3(SYS_EXIT, 4, 0, 0);
     }
-    put(out, "vortex-fb: keys for 45s, press anything\n");
 
+    put(out, "vortex: status screen up\n");
+
+    let mut front: u32 = 0;
+    let mut shown_sec: i64 = -1;
+    let mut last_meta: i64 = -1;
+    let mut cached = read_status();
     let mut ev = InputEvent::default();
-    let mut stop = false;
-    let mut n = 0;
-    while n < 45 {
-        let got = sys3(SYS_READ, ev_fd as usize,
-                       &mut ev as *mut _ as usize,
-                       core::mem::size_of::<InputEvent>() as usize);
-        if got == core::mem::size_of::<InputEvent>() as isize
-            && ev.type_ == EV_KEY
-        {
-            put(out, "  key ");
-            put(out, key_name(ev.code));
-            put(out, " code=");
-            put_num(out, ev.code as i64);
-            put(out, if ev.value == 1 { " down\n" } else if ev.value == 0 {
-                " up\n"
-            } else {
-                " repeat\n"
-            });
-            if ev.value == 1 {
-                stop = true;
+    let mut frames: i64 = 0;
+    let t0 = now_secs();
+    let mut bright = read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 200)
+        .clamp(10, 255);
+    let bright0 = bright;
+    let mut quit = false;
+
+    loop {
+        // Re-read the expensive things (modem) at most every 15s; clock and
+        // battery are cheap enough to read every second.
+        let now = now_secs();
+        if last_meta < 0 || now - last_meta >= 15 {
+            cached = read_status();
+            last_meta = now;
+        } else {
+            let epoch = now + tz_offset_minutes() * 60;
+            let days = if epoch >= 0 { epoch / 86400 } else { (epoch - 86399) / 86400 };
+            let sod = epoch - days * 86400;
+            cached.hour = (sod / 3600) as u64;
+            cached.min = ((sod % 3600) / 60) as u64;
+            cached.sec = (sod % 60) as u64;
+            cached.bright =
+                read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
+        }
+
+        if now != shown_sec {
+            shown_sec = now;
+            draw_status(&sc, &cached);
+
+            // push our buffer into the back page, then flip to it
+            let back = (front + 1) % pages;
+            let _ = sys3(SYS_LSEEK, fb_fd as usize,
+                         back as usize * page_bytes, 0);
+            write_fd(fb_fd, core::slice::from_raw_parts(buf, page_bytes));
+            let mut ty = back * h as u32;
+            let fr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
+                          &mut ty as *mut u32 as usize);
+            if fr == 0 {
+                front = back;
+            }
+            frames += 1;
+        }
+
+        // Keys. Drain the whole queue each wakeup: reading one event per poll
+        // loses presses when several arrive together. Volume adjusts the
+        // backlight; anything else leaves, and leaving must be visible because
+        // nothing repaints the panel after we go.
+        if poll_in(ev_fd, 200) {
+            loop {
+                let got = read_fd(ev_fd, core::slice::from_raw_parts_mut(
+                    &mut ev as *mut InputEvent as *mut u8,
+                    core::mem::size_of::<InputEvent>()));
+                if got != core::mem::size_of::<InputEvent>() as isize {
+                    break;
+                }
+                if ev.type_ == EV_KEY {
+                    log_event(ev.type_, ev.code, ev.value);
+                    if ev.value == 1 {
+                        match ev.code {
+                            115 => {
+                                bright = (bright + 25).min(255);
+                                write_int(
+                                    b"/sys/class/leds/lcd-backlight/brightness\0",
+                                    bright);
+                                shown_sec = -1;
+                            }
+                            114 => {
+                                bright = (bright - 25).max(20);
+                                write_int(
+                                    b"/sys/class/leds/lcd-backlight/brightness\0",
+                                    bright);
+                                shown_sec = -1;
+                            }
+                            _ => {
+                                put(out, "vortex: exit on key ");
+                                put(out, key_name(ev.code));
+                                put(out, " after ");
+                                put_num(out, frames);
+                                put(out, " frames, ");
+                                put_num(out, now - t0);
+                                put(out, "s\n");
+                                quit = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !poll_in(ev_fd, 0) {
+                    break;
+                }
             }
         }
-        if stop {
+        if quit {
             break;
         }
-        // No readable events: poll once a second, counting.
-        sleep_ms(1000);
-        n += 1;
     }
-    put(out, "vortex-fb: done\n");
-    let _ = sys3(SYS_CLOSE, fb_fd as usize, 0, 0);
+
+    // Put the backlight back where we found it, so an interactive test does not
+    // leave the phone dimmer than it started.
+    if bright != bright0 {
+        write_int(b"/sys/class/leds/lcd-backlight/brightness\0", bright0);
+    }
+
+    // Tell the human we are leaving, and put a frame on the panel that says so.
+    // Without this the screen simply freezes on whatever was last drawn, which
+    // is indistinguishable from a crash.
+    sc.clear(BG);
+    sc.text_centered(140, b"VORTEX", 5, ACCENT);
+    sc.text_centered(190, b"DISPLAY RELEASED", 2, DIM);
+    let back = (front + 1) % pages;
+    let _ = sys3(SYS_LSEEK, fb_fd as usize, back as usize * page_bytes, 0);
+    write_fd(fb_fd, core::slice::from_raw_parts(buf, page_bytes));
+    let mut ty = back * h as u32;
+    let _ = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
+                 &mut ty as *mut u32 as usize);
+
+    close(ev_fd);
+    close(fb_fd);
     sys3(SYS_EXIT, 0, 0, 0);
     loop {}
 }
@@ -634,7 +946,7 @@ pub unsafe extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe {
-        let _ = sys3(SYS_WRITE, 2, cstr(b"vortex-fb: panic\n") as usize, 17);
+        let _ = sys3(SYS_WRITE, 2, cstr(b"vortex: panic\n") as usize, 14);
         sys3(SYS_EXIT, 9, 0, 0);
     }
     loop {}
