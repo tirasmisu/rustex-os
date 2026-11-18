@@ -1,0 +1,2006 @@
+diff --git a/drivers/misc/mediatek/lcm/mt65xx_lcm_list.c b/drivers/misc/mediatek/lcm/mt65xx_lcm_list.c
+index f1295b8dc..7aff24c5d 100644
+--- a/drivers/misc/mediatek/lcm/mt65xx_lcm_list.c
++++ b/drivers/misc/mediatek/lcm/mt65xx_lcm_list.c
+@@ -1300,6 +1300,9 @@ struct LCM_DRIVER *lcm_driver_list[] = {
+ #if defined(HX83102P_WUXGA2000_DSI_VDO_BOE)
+ 	&hx83102p_wuxga2000_dsi_vdo_boe_lcm_drv,
+ #endif
++#if defined(ST7789P3_DBI_4WIRE)
++	&st7789p3_dbi_4wire_lcm_drv,
++#endif
+ };
+ 
+ unsigned char lcm_name_list[][128] = {
+@@ -1380,6 +1383,9 @@ unsigned char lcm_name_list[][128] = {
+ #if defined(NT35695B_FHD_DSI_VDO_AUO_RT5081_HDP_20_9)
+ 	"nt35695B_fhd_dsi_vdo_auo_rt5081_hdp_20_9_drv",
+ #endif
++#if defined(ST7789P3_DBI_4WIRE)
++	"st7789p3_dbi_4wire",
++#endif
+ };
+ 
+ #define LCM_COMPILE_ASSERT(condition) \
+diff --git a/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h b/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h
+index 7d6f5e0be..54626b70e 100644
+--- a/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h
++++ b/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h
+@@ -347,6 +347,9 @@ extern struct LCM_DRIVER ft8201_wuxga_dsi_vdo_boe_lcm_drv;
+ extern struct LCM_DRIVER ft8756_fhdp_dsi_vdo_auo_rt4801_lcm_drv;
+ extern struct LCM_DRIVER hx83102p_wuxga2000_dsi_vdo_boe_lcm_drv;
+ 
++/* VortexOS: recovered panel, see docs/PANEL-DRIVER.md */
++extern struct LCM_DRIVER st7789p3_dbi_4wire_lcm_drv;
++
+ #ifdef BUILD_LK
+ extern void mdelay(unsigned long msec);
+ #endif
+diff --git a/drivers/misc/mediatek/leds/mt6739/mtk_leds.c b/drivers/misc/mediatek/leds/mt6739/mtk_leds.c
+index 584e88f23..0cc866a35 100644
+--- a/drivers/misc/mediatek/leds/mt6739/mtk_leds.c
++++ b/drivers/misc/mediatek/leds/mt6739/mtk_leds.c
+@@ -845,6 +845,24 @@ int mt_mt65xx_led_set_cust(struct cust_mt65xx_led *cust, int level)
+ 
+ 	case MT65XX_LED_MODE_GPIO:
+ 		LEDS_DEBUG("brightness_set_cust:go GPIO mode!!!!!\n");
++		/*
++		 * k39tv1_bsp_1g describes the panel backlight as
++		 * led_mode = <2> (GPIO) with `data` holding a plain GPIO
++		 * index (1). Older MTK code treated `data` as a callback
++		 * pointer, so following it jumped into address 0x1 and
++		 * oopsed every time a HAL wrote to /sys/class/leds/
++		 * lcd-backlight/brightness.
++		 *
++		 * The pin drives a pulse-dimming backlight chip that mtkfb
++		 * owns, so route lcd-backlight there and never dereference
++		 * a value that cannot possibly be a kernel text address.
++		 */
++		if (strcmp(cust->name, "lcd-backlight") == 0) {
++			bl_brightness_hal = level;
++			return mtkfb_set_backlight_gpio(level);
++		}
++		if (!cust->data || (unsigned long)cust->data < 0x1000)
++			return 0;
+ 		return ((cust_set_brightness) (cust->data)) (level);
+ 
+ 	case MT65XX_LED_MODE_PMIC:
+@@ -875,6 +893,8 @@ int mt_mt65xx_led_set_cust(struct cust_mt65xx_led *cust, int level)
+ 			bl_brightness_hal = level;
+ 		LEDS_DEBUG("brightness_set_cust:backlight control by LCM\n");
+ 		/* warning for this API revork */
++		if (!cust->data || (unsigned long)cust->data < 0x1000)
++			return 0;
+ 		return ((cust_brightness_set) (cust->data)) (level, bl_div_hal);
+ 
+ 	case MT65XX_LED_MODE_CUST_BLS_PWM:
+@@ -884,6 +904,8 @@ int mt_mt65xx_led_set_cust(struct cust_mt65xx_led *cust, int level)
+ 		if (enable_met_backlight_tag())
+ 			output_met_backlight_tag(level);
+ #endif
++		if (!cust->data || (unsigned long)cust->data < 0x1000)
++			return 0;
+ 		return ((cust_set_brightness) (cust->data)) (level);
+ 
+ 	case MT65XX_LED_MODE_NONE:
+diff --git a/drivers/misc/mediatek/video/include/mtkfb.h b/drivers/misc/mediatek/video/include/mtkfb.h
+index 170f38ddf..bfe2eb3df 100644
+--- a/drivers/misc/mediatek/video/include/mtkfb.h
++++ b/drivers/misc/mediatek/video/include/mtkfb.h
+@@ -39,6 +39,8 @@
+ /* -------------------------------------------------------------------------- */
+ #define MTKFB_SET_OVERLAY_LAYER MTK_IOW(0, struct fb_overlay_layer)
+ #define MTKFB_TRIG_OVERLAY_OUT MTK_IO(1)
++/* VortexOS: show a framebuffer page that was already drawn into. */
++#define MTKFB_VORTEX_FLIP MTK_IOW(60, unsigned int)
+ #define MTKFB_SET_VIDEO_LAYERS MTK_IOW(2, struct fb_overlay_layer)
+ #define MTKFB_CAPTURE_FRAMEBUFFER MTK_IOW(3, unsigned long)
+ #define MTKFB_CONFIG_IMMEDIATE_UPDATE  MTK_IOW(4, unsigned long)
+@@ -328,6 +330,7 @@ void mtkfb_clear_lcm(void);
+ #endif /* CONFIG_MACH_MT6735 */
+ 
+ int mtkfb_set_backlight_level(unsigned int level);
++int mtkfb_set_backlight_gpio(unsigned int level);
+ #if defined(CONFIG_MTK_DUAL_DISPLAY_SUPPORT) && \
+ 	(CONFIG_MTK_DUAL_DISPLAY_SUPPORT == 2)
+ int mtkfb1_set_backlight_level(unsigned int level);
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/Makefile b/drivers/misc/mediatek/video/mt6739/dispsys/Makefile
+index d69740c2c..5d11f9ef8 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/Makefile
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/Makefile
+@@ -44,6 +44,7 @@ endif
+ 
+ #driver
+ obj-y += ddp_ovl.o
++obj-y += ddp_dbi.o
+ obj-y += ddp_rdma_ex.o
+ obj-y += ddp_wdma_ex.o
+ #obj-y += ddp_rsz.o
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.c
+index d82c81fe1..8da979c68 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.c
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.c
+@@ -62,14 +62,19 @@ static struct ddp_clk ddp_clks[MAX_DISP_CLK_CNT] = {
+ 	{NULL, "CLK_MM_DSI_MM_CLOCK", 0, (0), DISP_MODULE_UNKNOWN},
+ 	/* set 0, particular case */
+ 	{NULL, "CLK_MM_DSI_INTERF", 0, (0), DISP_MODULE_UNKNOWN},
++	/* names are the shipped dtb's clock-names, not the clk driver's */
++	{NULL, "CLK_MM_DBI_MM_CLOCK", 0, (1), DISP_MODULE_DBI},
++	{NULL, "CLK_MM_DBI_INTERF", 0, (1), DISP_MODULE_DBI},
+ 	{NULL, "CLK_MM_F26M_HRT", 0, (1), DISP_MODULE_UNKNOWN}, /* cg */
+ 	{NULL, "MDP_WROT0", 0, (0), DISP_MODULE_UNKNOWN},
+ 	{NULL, "DISP_PWM", 0, (1), DISP_MODULE_PWM0},
+ 	{NULL, "MUX_PWM", 0, (0), DISP_MODULE_UNKNOWN},
++	{NULL, "MUX_DBI", 0, (0), DISP_MODULE_UNKNOWN},
+ 	{NULL, "CLK26M", 0, (0), DISP_MODULE_UNKNOWN},
+ 	{NULL, "UNIVPLL2_D4", 0, (0), DISP_MODULE_UNKNOWN},
+ 	{NULL, "UNIVPLL2_D8", 0, (0), DISP_MODULE_UNKNOWN},
+ 	{NULL, "UNIVPLL3_D8", 0, (0), DISP_MODULE_UNKNOWN},
++	{NULL, "UNIVPLL3_D2", 0, (0), DISP_MODULE_UNKNOWN},
+ };
+ 
+ static void __iomem *ddp_apmixed_base;
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.h
+index 8e6fe1314..8f5833436 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.h
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_clkmgr.h
+@@ -41,14 +41,18 @@ enum DDP_CLK_ID {
+ 	DISP0_DISP_DITHER0,
+ 	DISP1_DSI0_MM_CLOCK,
+ 	DISP1_DSI0_INTERFACE_CLOCK,
++	DISP0_DBI_MM_CLOCK,
++	DISP0_DBI_INTERFACE_CLOCK,
+ 	DISP0_DISP_26M,
+ 	MDP_WROT0,
+ 	DISP_PWM,
+ 	MUX_PWM,
++	MUX_DBI0,
+ 	CLK26M,
+ 	UNIVPLL2_D4,
+ 	UNIVPLL2_D8,
+ 	UNIVPLL3_D8,
++	UNIVPLL3_D2,
+ 	MAX_DISP_CLK_CNT
+ };
+ 
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.c
+index c2f83b552..7c6d95ab3 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.c
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.c
+@@ -343,7 +343,7 @@ static struct ddp_module ddp_modules[DISP_MODULE_NUM] = {
+ 	 DISP_T_DBI,
+ 	 "dbi0",
+ 	 1,
+-	 NULL,	/*TODO: will be filled later */
++	 &ddp_driver_dbi,
+ 	 {"mediatek,dbi0",
+ 	  0x14013000,
+ 	  242,
+@@ -750,6 +750,8 @@ const char *ddp_get_ioctl_name(enum DDP_IOCTL_NAME ioctl)
+ 		return "DDP_UPDATE_PLL_CLK_ONLY";
+ 	case DDP_DSI_SW_INIT:
+ 		return "DDP_DSI_SW_INIT";
++	case DDP_DBI_SW_INIT:
++		return "DDP_DBI_SW_INIT";
+ 	case DDP_DSI_MIPI_POWER_ON:
+ 		return "DDP_DSI_MIPI_POWER_ON";
+ 	default:
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.h
+index 26d767105..88a84c2f9 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.h
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_info.h
+@@ -363,6 +363,7 @@ enum DDP_IOCTL_NAME {
+ 	DDP_DPI_FACTORY_RESET,
+ 	DDP_DSI_PORCH_ADDR,
+ 	DDP_DSI_SW_INIT,
++	DDP_DBI_SW_INIT,
+ 	DDP_DSI_MIPI_POWER_ON,
+ };
+ 
+@@ -411,6 +412,7 @@ struct DDP_MODULE_DRIVER {
+ };
+ 
+ /* dsi */
++extern struct DDP_MODULE_DRIVER ddp_driver_dbi;
+ extern struct DDP_MODULE_DRIVER ddp_driver_dsi0;
+ extern struct DDP_MODULE_DRIVER ddp_driver_dsi1;
+ extern struct DDP_MODULE_DRIVER ddp_driver_dsidual;
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_irq.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_irq.c
+index 11286d824..3810c0b3e 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_irq.c
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_irq.c
+@@ -482,6 +482,22 @@ irqreturn_t disp_irq_handler(int irq, void *dev_id)
+ 			DDPERR("PWM APB TX Error!\n");
+ 
+ 		DISP_CPU_REG_SET(DISP_REG_CONFIG_MMSYS_INTSTA, ~reg_val);
++	} else if (irq == ddp_get_module_irq(DISP_MODULE_DBI)) {
++		/*
++		 * The DBI engine was ported in from a donor SoC whose
++		 * interrupt was demultiplexed elsewhere, so this handler
++		 * had no DBI arm. Without one every DBI interrupt fell
++		 * into DISP_MODULE_UNKNOWN, INT_STATUS was never acked,
++		 * and the level-triggered line re-fired forever (~600
++		 * interrupts/second of pure overhead).
++		 *
++		 * DBI_REGS is mapped straight onto DISPSYS_DBI_BASE, so
++		 * INT_STATUS sits at 0x08 (0x00 DBI_STA, 0x04 INT_ENABLE).
++		 * Ack it with the same write pattern RDMA/OVL use.
++		 */
++		module = DISP_MODULE_DBI;
++		reg_val = DISP_REG_GET(DISPSYS_DBI_BASE + 0x08) & 0x3f;
++		DISP_CPU_REG_SET(DISPSYS_DBI_BASE + 0x08, ~reg_val);
+ 	} else {
+ 		module = DISP_MODULE_UNKNOWN;
+ 		reg_val = 0;
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
+index 0ae09fcf6..3920fabb3 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
+@@ -51,6 +51,14 @@ enum DDP_IRQ_BIT {
+ 
+ 	DDP_IRQ_DPI_VSYNC = MAKE_DDP_IRQ_BIT(DISP_MODULE_DPI, 0),
+ 
++	/*
++	 * DBI_REG_INTERRUPT: COMPLETED is bit 0, the panel's TE pulse bit 4.
++	 * TE is the only source that keeps firing while no frame is sent
++	 * (measured ~50/s on the shipped kernel), so it is the vsync.
++	 */
++	DDP_IRQ_DBI_COMPLETED = MAKE_DDP_IRQ_BIT(DISP_MODULE_DBI, 0),
++	DDP_IRQ_DBI_TE = MAKE_DDP_IRQ_BIT(DISP_MODULE_DBI, 4),
++
+ 	DDP_IRQ_MUTEX0_SOF = MAKE_DDP_IRQ_BIT(DISP_MODULE_MUTEX, 0),
+ 	DDP_IRQ_MUTEX1_SOF = MAKE_DDP_IRQ_BIT(DISP_MODULE_MUTEX, 1),
+ 
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c
+index 06ca0dd60..9d40c4448 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c
+@@ -57,7 +57,8 @@ static struct module_map_t module_mutex_map[DISP_MODULE_NUM] = {
+ 	{DISP_MODULE_SPLIT0, -1, 0},
+ 
+ 	{DISP_MODULE_DPI, -1, 0},
+-	{DISP_MODULE_DBI, -1, 0},
++	/* read back from the shipped kernel: MUTEX0_MOD0 = 0x1BEC0 */
++	{DISP_MODULE_DBI, 15, 0},
+ 
+ 	{DISP_MODULE_DSI0, 14, 0},
+ 	{DISP_MODULE_DSI1, -1, 0},
+@@ -99,6 +100,8 @@ static int ddp_get_mutex_src(enum DISP_MODULE_ENUM dest_module,
+ 	if (dest_module == DISP_MODULE_DSI0 ||
+ 	    dest_module == DISP_MODULE_DSIDUAL) {
+ 		src_from_dst_module = SOF_VAL_MUTEX0_SOF_FROM_DSI0;
++	} else if (dest_module == DISP_MODULE_DBI) {
++		src_from_dst_module = SOF_VAL_MUTEX0_SOF_SINGLE_MODE;
+ 	} else {
+ 		DDPERR("get mutex sof, invalid param dst module = %s(%d), dsi mode %s\n",
+ 		       ddp_get_module_name(dest_module), dest_module,
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg.h
+index 705447f7b..b9a8448d2 100644
+--- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg.h
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg.h
+@@ -95,6 +95,7 @@
+ #define DISP_MIPI_INDEX_OFFSET	(0)
+ 
+ #define DISPSYS_CONFIG_BASE	ddp_get_module_va(DISP_MODULE_CONFIG)
++#define DISPSYS_DBI_BASE	ddp_get_module_va(DISP_MODULE_DBI)
+ #define DISPSYS_OVL0_BASE	ddp_get_module_va(DISP_MODULE_OVL0)
+ #define DISPSYS_OVL1_BASE	ddp_get_module_va(DISP_MODULE_OVL1)
+ #define DISPSYS_OVL0_2L_BASE	ddp_get_module_va(DISP_MODULE_OVL0_2L)
+@@ -277,5 +278,6 @@ static inline unsigned long disp_addr_convert(unsigned long va)
+ #include "ddp_reg_dma.h"
+ #include "ddp_reg_dsi.h"
+ #include "ddp_reg_mipi.h"
++#include "ddp_reg_dbi.h"
+ 
+ #endif /* _DDP_REG_H_ */
+diff --git a/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.c b/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.c
+index 893c5db0a..f6d245dc1 100644
+--- a/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.c
++++ b/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.c
+@@ -26,7 +26,9 @@ static const char *this_state_name[DTS_GPIO_STATE_MAX] = {
+ 	"lcm_rst_out0_gpio",
+ 	"lcm_rst_out1_gpio",
+ 	"lcd_bias_enp0_gpio",
+-	"lcd_bias_enp1_gpio"
++	"lcd_bias_enp1_gpio",
++	"lcm_backlight_out0_gpio",
++	"lcm_backlight_out1_gpio"
+ };
+ 
+ /* pinctrl implementation */
+diff --git a/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.h b/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.h
+index 8be34d686..d11abcce3 100644
+--- a/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.h
++++ b/drivers/misc/mediatek/video/mt6739/videox/disp_dts_gpio.h
+@@ -29,6 +29,8 @@ enum DTS_GPIO_STATE {
+ 	DTS_GPIO_STATE_LCM_RST_OUT1,
+ 	DTS_GPIO_STATE_LCD_BIAS_ENN,
+ 	DTS_GPIO_STATE_LCD_BIAS_ENP,
++	DTS_GPIO_STATE_LCM_BL_OUT0,      /* lcm_backlight_out0_gpio */
++	DTS_GPIO_STATE_LCM_BL_OUT1,      /* lcm_backlight_out1_gpio */
+ 	DTS_GPIO_STATE_MAX, /* for array size */
+ };
+ 
+diff --git a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
+index a7317cd0f..64a1d18b4 100644
+--- a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
++++ b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
+@@ -278,6 +278,74 @@ int mtkfb_set_backlight_level(unsigned int level)
+ }
+ EXPORT_SYMBOL(mtkfb_set_backlight_level);
+ 
++/*
++ * The panel backlight is a one-wire pulse-dimming driver on the
++ * lcm_backlight pin. Raising the pin enables it at full brightness, each
++ * 2us low pulse dims it one step, and holding the pin low for 3ms shuts it
++ * down. Getting brighter therefore needs a restart and a fresh pulse count.
++ */
++#define BL_GPIO_STEPS 8
++
++static DEFINE_SPINLOCK(bl_gpio_lock);
++static bool bl_gpio_on;
++static unsigned int bl_gpio_cur = 1;
++
++static void bl_gpio_pulse(unsigned int n)
++{
++	while (n--) {
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT0);
++		udelay(2);
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT1);
++		udelay(2);
++	}
++}
++
++int mtkfb_set_backlight_gpio(unsigned int level)
++{
++	unsigned int steps = 0;
++	unsigned long flags;
++
++	if (level == 0) {
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT0);
++		bl_gpio_on = false;
++		bl_gpio_cur = 0;
++		mdelay(3);
++		return 1;
++	}
++
++	if (level <= 255)
++		steps = BL_GPIO_STEPS - level * BL_GPIO_STEPS / 255;
++
++	if (!bl_gpio_on) {
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT1);
++		udelay(30);
++		spin_lock_irqsave(&bl_gpio_lock, flags);
++		if (steps > 1)
++			bl_gpio_pulse(steps - 1);
++	} else if (steps == bl_gpio_cur) {
++		return 1;
++	} else if (steps > bl_gpio_cur) {
++		spin_lock_irqsave(&bl_gpio_lock, flags);
++		bl_gpio_pulse(steps - bl_gpio_cur);
++	} else {
++		spin_lock_irqsave(&bl_gpio_lock, flags);
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT0);
++		udelay(180);
++		disp_dts_gpio_select_state(DTS_GPIO_STATE_LCM_BL_OUT1);
++		udelay(30);
++		bl_gpio_pulse(steps);
++	}
++	spin_unlock_irqrestore(&bl_gpio_lock, flags);
++
++	DISPDBG("backlight level %u -> %u steps (was %u)\n",
++		level, steps, bl_gpio_cur);
++	bl_gpio_cur = steps;
++	mdelay(3);
++	bl_gpio_on = true;
++	return 1;
++}
++EXPORT_SYMBOL(mtkfb_set_backlight_gpio);
++
+ int mtkfb_set_backlight_mode(unsigned int mode)
+ {
+ 	MTKFB_FUNC();
+@@ -1465,6 +1533,27 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
+ 		return r;
+ 	}
+ 
++	case MTKFB_VORTEX_FLIP:
++	{
++		/* VortexOS: present a page without clearing it. Stock's
++		 * MTKFB_META_RESTORE_SCREEN reaches the same commit but memsets the
++		 * target page first, which destroys the frame being presented. With
++		 * no clear, user space can draw into the page that is not being
++		 * scanned and flip to it, giving real double buffering.
++		 */
++		unsigned int yoffset = 0;
++
++		if (copy_from_user(&yoffset, argp, sizeof(yoffset)))
++			return -EFAULT;
++		if (yoffset + info->var.yres > info->var.yres_virtual) {
++			DISPERR("[FB] vortex flip: yoffset %u out of range\n",
++				yoffset);
++			return -EINVAL;
++		}
++		info->var.yoffset = yoffset;
++		return mtkfb_pan_display_impl(&info->var, info);
++	}
++
+ 	case MTKFB_TRIG_OVERLAY_OUT:
+ 	{
+ 		DISPMSG("%s():MTKFB_TRIG_OVERLAY_OUT\n",
+diff --git a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
+index ebe079d25..1201d7215 100644
+--- a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
++++ b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
+@@ -953,6 +953,8 @@ enum DISP_MODULE_ENUM _get_dst_module_by_lcm(struct disp_lcm_handle *plcm)
+ 
+ 	} else if (plcm->params->type == LCM_TYPE_DPI) {
+ 		return DISP_MODULE_DPI;
++	} else if (plcm->params->type == LCM_TYPE_DBI) {
++		return DISP_MODULE_DBI;
+ 	}
+ 	DISPERR("can't find primary path dst module\n");
+ 	return DISP_MODULE_UNKNOWN;
+@@ -1345,9 +1347,11 @@ static void _cmdq_build_trigger_loop(void)
+ 
+ 		ret = cmdqRecWait(pgc->cmdq_handle_trigger,
+ 				  CMDQ_EVENT_DISP_RDMA0_EOF);
+-		DISP_REG_CMDQ_POLLING(pgc->cmdq_handle_trigger,
+-				      DISPSYS_DSI0_BASE + 0x0c,
+-				      0x80000000, 0x0);
++		/* DSI0 is clock-gated when the panel hangs off DBI */
++		if (_get_dst_module_by_lcm(pgc->plcm) != DISP_MODULE_DBI)
++			DISP_REG_CMDQ_POLLING(pgc->cmdq_handle_trigger,
++					      DISPSYS_DSI0_BASE + 0x0c,
++					      0x80000000, 0x0);
+ 
+ 		/*
+ 		 * DSI is not idle right after RDMA frame done,
+@@ -2398,6 +2402,11 @@ static int _build_path_direct_link(void)
+ 	}
+ 	dpmgr_set_lcm_utils(pgc->dpmgr_handle, pgc->plcm->drv);
+ 
++	if (_get_dst_module_by_lcm(pgc->plcm) == DISP_MODULE_DBI)
++		dpmgr_map_event_to_irq(pgc->dpmgr_handle,
++				       DISP_PATH_EVENT_IF_VSYNC,
++				       DDP_IRQ_DBI_TE);
++
+ 	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
+ 	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE);
+ 	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_START);
+@@ -3473,6 +3482,8 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+ 				  primary_display_is_video_mode());
+ 	dpmgr_path_ioctl(pgc->dpmgr_handle, pgc->cmdq_handle_config,
+ 			 DDP_DSI_SW_INIT, &(pgc->plcm->params->dsi));
++	dpmgr_path_ioctl(pgc->dpmgr_handle, pgc->cmdq_handle_config,
++			 DDP_DBI_SW_INIT, &(pgc->plcm->params->dbi));
+ 
+ 	primary_display_power_control(1);
+ 	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL)
+@@ -3537,6 +3548,15 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+ 			data_config->lcm_bpp = 16;
+ 		if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
+ 			data_config->lcm_bpp = 18;
++	} else if (lcm_param->type == LCM_TYPE_DBI) {
++		if (lcm_param->dbi.data_format.format == LCM_DBI_FORMAT_RGB888)
++			data_config->lcm_bpp = 24;
++		else if (lcm_param->dbi.data_format.format ==
++			 LCM_DBI_FORMAT_RGB565)
++			data_config->lcm_bpp = 16;
++		else if (lcm_param->dbi.data_format.format ==
++			 LCM_DBI_FORMAT_RGB666)
++			data_config->lcm_bpp = 18;
+ 	}
+ 
+ 	data_config->fps = lcm_fps;
+@@ -4459,6 +4479,16 @@ int primary_display_resume(void)
+ 				data_config->lcm_bpp = 16;
+ 			if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
+ 				data_config->lcm_bpp = 18;
++		} else if (lcm_param->type == LCM_TYPE_DBI) {
++			if (lcm_param->dbi.data_format.format ==
++			    LCM_DBI_FORMAT_RGB888)
++				data_config->lcm_bpp = 24;
++			else if (lcm_param->dbi.data_format.format ==
++				 LCM_DBI_FORMAT_RGB565)
++				data_config->lcm_bpp = 16;
++			else if (lcm_param->dbi.data_format.format ==
++				 LCM_DBI_FORMAT_RGB666)
++				data_config->lcm_bpp = 18;
+ 		}
+ 
+ 		data_config->fps = pgc->lcm_fps;
+@@ -4627,6 +4657,10 @@ int primary_display_resume(void)
+ 		dpmgr_map_event_to_irq(pgc->dpmgr_handle,
+ 				       DISP_PATH_EVENT_IF_VSYNC,
+ 				       DDP_IRQ_DSI0_EXT_TE);
++		if (_get_dst_module_by_lcm(pgc->plcm) == DISP_MODULE_DBI)
++			dpmgr_map_event_to_irq(pgc->dpmgr_handle,
++					       DISP_PATH_EVENT_IF_VSYNC,
++					       DDP_IRQ_DBI_TE);
+ 		dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
+ 
+ 		if (primary_display_get_power_mode_nolock() == FB_RESUME &&
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c
+new file mode 100644
+index 000000000..ef21ada57
+--- /dev/null
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c
+@@ -0,0 +1,741 @@
++/*
++ * Copyright (C) 2015 MediaTek Inc.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ */
++
++#define LOG_TAG "DBI"
++
++#include <linux/delay.h>
++#include <linux/time.h>
++#include <linux/string.h>
++#include <linux/mutex.h>
++#include <linux/sched.h>
++#include <linux/interrupt.h>
++#include <linux/wait.h>
++#include <linux/ratelimit.h>
++
++#include "mt-plat/sync_write.h"
++#include <debug.h>
++#include "disp_drv_log.h"
++#include "disp_drv_platform.h"
++#include "mtkfb.h"
++#include "ddp_drv.h"
++#include "ddp_manager.h"
++#include "ddp_dump.h"
++#include "ddp_irq.h"
++#include "ddp_dbi.h"
++#include "ddp_log.h"
++#include "ddp_mmp.h"
++#include "disp_helper.h"
++#include "ddp_reg.h"
++#include "ddp_dump.h"
++#include <linux/of.h>
++#include <linux/of_address.h>
++
++
++#ifdef CONFIG_MTK_LEGACY
++#include <mach/mt_gpio.h>
++#include <cust_gpio_usage.h>
++#else
++#include "disp_dts_gpio.h"
++#endif
++
++#include "ddp_clkmgr.h"
++
++/*****************************************************************************/
++
++
++#define DBI_OUTREG32(cmdq, addr, val) DISP_REG_SET(cmdq, addr, val)
++#define DBI_BACKUPREG32(cmdq, hSlot, idx, addr) \
++			DISP_REG_BACKUP(cmdq, hSlot, idx, addr)
++#define DBI_POLLREG32(cmdq, addr, mask, value) \
++			DISP_REG_CMDQ_POLLING(cmdq, addr, value, mask)
++#define DBI_INREG32(type, addr) INREG32(addr)
++#define DBI_READREG32(type, dst, src) mt_reg_sync_writel(INREG32(src), dst)
++
++/* static int dsi_reg_op_debug; */
++
++#define BIT_TO_VALUE(TYPE, bit)  \
++do { \
++	TYPE r;\
++	*(unsigned long *)(&r) = (0x00000000);\
++	r.bit = ~(r.bit);\
++	r;\
++} while (0)
++
++#define DBI_MASKREG32(cmdq, REG, MASK, VALUE) \
++			DISP_REG_MASK((cmdq), (REG), (VALUE), (MASK))
++
++#define DBI_OUTREGBIT(cmdq, TYPE, REG, bit, value)  \
++do {\
++	TYPE r;\
++	TYPE v;\
++	if (cmdq) {\
++		*(unsigned int *)(&r) = (0x00000000); \
++		r.bit = ~(r.bit);  \
++		*(unsigned int *)(&v) = (0x00000000); \
++		v.bit = value; \
++		DISP_REG_MASK(cmdq, &REG, AS_UINT32(&v), AS_UINT32(&r)); \
++	} else { \
++		mt_reg_sync_writel(INREG32(&REG), &r); \
++		r.bit = (value); \
++		DISP_REG_SET(cmdq, &REG, INREG32(&r)); \
++	} \
++} while (0)
++
++#define DBI_OUTREGFILED(addr, field, value)  \
++do {	\
++	unsigned int val = 0; \
++	val = __raw_readl((unsigned long *)(addr)); \
++	val = (val & ~REG_FLD_MASK(field)) | (REG_FLD_VAL((field), (value))); \
++	DBI_OUTREG32(NULL, addr, val);   \
++} while (0)
++
++
++/*****************************************************************************/
++struct t_condition_wq {
++	wait_queue_head_t wq;
++	atomic_t condition;
++};
++
++struct t_dbi_context {
++	unsigned int lcm_width;
++	unsigned int lcm_height;
++	struct LCM_DBI_PARAMS dbi_params;
++	struct mutex lock;
++	unsigned int is_power_on;
++	struct t_condition_wq _lcd_wait_queue;
++	/* ToDo */
++	/* struct t_condition_wq _vsync_wait_queue; */
++};
++
++static struct t_dbi_context _dbi_context;
++struct DBI_REGS *DBI_REG;
++
++static struct LCM_UTIL_FUNCS lcm_utils_dbi0;
++
++static void _init_condition_wq(struct t_condition_wq *waitq)
++{
++	init_waitqueue_head(&(waitq->wq));
++	atomic_set(&(waitq->condition), 0);
++}
++
++static void _set_condition_and_wake_up(struct t_condition_wq *waitq)
++{
++	atomic_set(&(waitq->condition), 1);
++	wake_up(&(waitq->wq));
++}
++
++static void _DBI_INTERNAL_IRQ_Handler(enum DISP_MODULE_ENUM module,
++				      unsigned int param)
++{
++	struct DBI_REG_INTERRUPT status;	/* = DBI_REG->INT_STATUS; */
++
++	status = *(struct DBI_REG_INTERRUPT *) (&param);
++	if (status.COMPLETED)
++		_set_condition_and_wake_up(&(_dbi_context._lcd_wait_queue));
++
++}
++
++void ddp_dbi_dump_reg(enum DISP_MODULE_ENUM module)
++{
++	unsigned long module_base = DISPSYS_DBI_BASE;
++
++	DDPDUMP("== START: DISP %s REGS ==\n", ddp_get_module_name(module));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x000, INREG32(module_base + 0x000),
++		0x004, INREG32(module_base + 0x004),
++		0x008, INREG32(module_base + 0x008),
++		0x00c, INREG32(module_base + 0x00c));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x010, INREG32(module_base + 0x010),
++		0x018, INREG32(module_base + 0x018),
++		0x01c, INREG32(module_base + 0x01c),
++		0x020, INREG32(module_base + 0x020));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x028, INREG32(module_base + 0x028),
++		0x02c, INREG32(module_base + 0x02c),
++		0x030, INREG32(module_base + 0x030),
++		0x034, INREG32(module_base + 0x034));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x038, INREG32(module_base + 0x038),
++		0x03c, INREG32(module_base + 0x03c),
++		0x040, INREG32(module_base + 0x040),
++		0x044, INREG32(module_base + 0x044));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x048, INREG32(module_base + 0x048),
++		0x04c, INREG32(module_base + 0x04c),
++		0x058, INREG32(module_base + 0x058),
++		0x060, INREG32(module_base + 0x060));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x064, INREG32(module_base + 0x064),
++		0x068, INREG32(module_base + 0x068),
++		0x06c, INREG32(module_base + 0x06c),
++		0x070, INREG32(module_base + 0x070));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x080, INREG32(module_base + 0x080),
++		0x084, INREG32(module_base + 0x084),
++		0x088, INREG32(module_base + 0x088),
++		0x090, INREG32(module_base + 0x090));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x094, INREG32(module_base + 0x094),
++		0x098, INREG32(module_base + 0x098),
++		0x0a8, INREG32(module_base + 0x0a8),
++		0x0e0, INREG32(module_base + 0x0e0));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x0e4, INREG32(module_base + 0x0e4),
++		0x0e8, INREG32(module_base + 0x0e8),
++		0x260, INREG32(module_base + 0x260),
++		0x270, INREG32(module_base + 0x270));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x278, INREG32(module_base + 0x278),
++		0x27c, INREG32(module_base + 0x27c),
++		0x290, INREG32(module_base + 0x290),
++		0x294, INREG32(module_base + 0x294));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x298, INREG32(module_base + 0x298),
++		0x29c, INREG32(module_base + 0x29c),
++		0x300, INREG32(module_base + 0x300),
++		0x304, INREG32(module_base + 0x304));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0x310, INREG32(module_base + 0x310),
++		0xe00, INREG32(module_base + 0xe00),
++		0xe14, INREG32(module_base + 0xe14),
++		0xe18, INREG32(module_base + 0xe18));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0xe1c, INREG32(module_base + 0xe1c),
++		0xe20, INREG32(module_base + 0xe20),
++		0xe24, INREG32(module_base + 0xe24),
++		0xe28, INREG32(module_base + 0xe28));
++	DDPDUMP("0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x, 0x%04x=0x%08x\n",
++		0xe2c, INREG32(module_base + 0xe2c),
++		0xe30, INREG32(module_base + 0xe30),
++		0xe34, INREG32(module_base + 0xe34),
++		0xe38, INREG32(module_base + 0xe38));
++
++	DDPDUMP("-- END: DISP %s REGS --\n", ddp_get_module_name(module));
++}
++
++enum DBI_STATUS DBI_DumpRegisters(enum DISP_MODULE_ENUM module, int level)
++{
++	ddp_dbi_dump_reg(module);
++	return DBI_STATUS_OK;
++}
++
++void _dump_dbi_params(struct LCM_DBI_PARAMS *dbi_config)
++{
++	/* ToDo */
++}
++
++static enum DBI_STATUS DBI_Reset(enum DISP_MODULE_ENUM module,
++				 struct cmdqRecStruct *cmdq)
++{
++	DISPFUNC();
++	DBI_OUTREGBIT(cmdq, struct DBI_REG_START, DBI_REG->DBI_START, RESET, 1);
++	DBI_OUTREGBIT(cmdq, struct DBI_REG_START, DBI_REG->DBI_START, RESET, 0);
++	return DBI_STATUS_OK;
++}
++
++static void lcm_set_reset_pin(UINT32 value)
++{
++	DBI_OUTREG32(NULL, &(DBI_REG->RESET), value);
++}
++
++static void lcm_udelay(UINT32 us)
++{
++	udelay(us);
++}
++
++static void lcm_mdelay(UINT32 ms)
++{
++	if (ms < 10)
++		udelay(ms * 1000);
++	else
++		msleep(ms);
++}
++
++
++static void lcm_send_cmd(unsigned int cmd)
++{
++	unsigned int *cmd_addr = NULL;
++
++	if (_dbi_context.dbi_params.ctrl == LCM_CTRL_SERIAL_DBI)
++		cmd_addr = &(DBI_REG->DBI_SCMD0);
++
++	DBI_OUTREG32(NULL, cmd_addr, cmd);
++}
++
++static void lcm_send_data(unsigned int data)
++{
++	unsigned int *data_addr = NULL;
++
++	if (_dbi_context.dbi_params.ctrl == LCM_CTRL_SERIAL_DBI)
++		data_addr = &(DBI_REG->DBI_SDAT0);
++
++	/* DBI-B add here */
++	/* .... */
++	DBI_OUTREG32(NULL, data_addr, data);
++}
++
++
++int ddp_dbi_set_lcm_utils(enum DISP_MODULE_ENUM module,
++			  struct LCM_DRIVER *lcm_drv)
++{
++	struct LCM_UTIL_FUNCS *utils = NULL;
++
++	DISPFUNC();
++	if (lcm_drv == NULL) {
++		DISPERR("lcm_drv is null\n");
++		return -1;
++	}
++
++	if (module == DISP_MODULE_DBI) {
++		utils = (struct LCM_UTIL_FUNCS *) &lcm_utils_dbi0;
++	} else {
++		DISPERR("wrong module: %d\n", module);
++		return -1;
++	}
++
++	utils->set_reset_pin = lcm_set_reset_pin;
++	utils->udelay = lcm_udelay;
++	utils->mdelay = lcm_mdelay;
++	utils->send_cmd = lcm_send_cmd;
++	utils->send_data = lcm_send_data;
++	/* utils->read_data = lcm_read_data; //ToDo */
++
++	/* GPIO related */
++	/* ToDo:use DWS */
++	/* utils->set_gpio_out = mt_set_gpio_out; */
++	/* utils->set_gpio_mode = mt_set_gpio_mode; */
++	/* utils->set_gpio_dir = mt_set_gpio_dir; */
++
++	lcm_drv->set_util_funcs(utils);
++
++	return 0;
++}
++
++/*
++ * Pin mux and pad drive are left as LK set them. The donor (mt6771) wrote
++ * its own GPIO mode/IOCFG registers here, which are other pins on mt6739.
++ */
++static void _init_dbi_sw(enum DISP_MODULE_ENUM module,
++			 struct LCM_DBI_PARAMS *plcm)
++{
++	DISPFUNC();
++
++	DBI_REG = (struct DBI_REGS *)DISPSYS_DBI_BASE;
++
++	memset(&_dbi_context, 0, sizeof(_dbi_context));
++	mutex_init(&(_dbi_context.lock));
++	_init_condition_wq(&(_dbi_context._lcd_wait_queue));
++	memcpy(&(_dbi_context.dbi_params), plcm, sizeof(struct LCM_DBI_PARAMS));
++	_dump_dbi_params(&(_dbi_context.dbi_params));
++
++	disp_register_module_irq_callback(module, _DBI_INTERNAL_IRQ_Handler);
++}
++
++int ddp_dbi_init(enum DISP_MODULE_ENUM module, void *cmdq)
++{
++	DISPFUNC();
++
++	if (DBI_REG == NULL) {
++		DISPERR("DBI used before DDP_DBI_SW_INIT\n");
++		return DBI_STATUS_ERROR;
++	}
++
++	DBI_OUTREG32(NULL, &(DBI_REG->DBIS_CHKSUM), 0x80000000);
++	return DBI_STATUS_OK;
++}
++
++int ddp_dbi_deinit(enum DISP_MODULE_ENUM module, void *cmdq_handle)
++{
++	DISPFUNC();
++	return DBI_STATUS_OK;
++}
++
++
++static void _dbi_basic_irq_enable(enum DISP_MODULE_ENUM module, void *cmdq)
++{
++	if (module == DISP_MODULE_DBI) {
++		DBI_OUTREGBIT(cmdq, struct DBI_REG_INTERRUPT,
++				DBI_REG->INT_ENABLE, COMPLETED, 1);
++		DBI_OUTREGBIT(cmdq, struct DBI_REG_INTERRUPT,
++				DBI_REG->INT_ENABLE, SYNC, 1);
++	}
++}
++
++
++int ddp_dbi_config(enum DISP_MODULE_ENUM module,
++		struct disp_ddp_path_config *config, void *cmdq)
++{
++	struct LCM_DBI_PARAMS *dbi_config;
++	struct DBI_ROICON_REG _roi_con;
++	struct DBI_SIF_PIX_CON_REG _sif_pix_con;
++	struct DBI_SIF_TIMING_REG _sif_timing;
++	struct DBI_TECON_REG _te_con;
++
++	DISPFUNC();
++
++	if (!config->dst_dirty)
++		return 0;
++
++	dbi_config = &(config->dispif_config.dbi);
++
++	memcpy(&(_dbi_context.dbi_params), dbi_config,
++			sizeof(struct LCM_DBI_PARAMS));
++	_dbi_context.lcm_width = config->dst_w;
++	_dbi_context.lcm_height = config->dst_h;
++	_dump_dbi_params(&(_dbi_context.dbi_params));
++
++	_dbi_basic_irq_enable(module, cmdq);
++
++	if (_dbi_context.dbi_params.ctrl != LCM_CTRL_SERIAL_DBI)
++		goto done;
++
++	/* command and data are sent to DBI-C LCM CS0 */
++	DBI_OUTREGBIT(cmdq, struct DBI_ROI_CADD_REG, DBI_REG->DBI_ROI_CADD,
++			addr, 0x8);
++	DBI_OUTREGBIT(cmdq, struct DBI_ROI_DADD_REG, DBI_REG->DBI_ROI_DADD,
++			addr, 0x9);
++
++	/* chip-select setup/hold and read/write strobe widths, in DBI clocks */
++	memset(&_sif_timing, 0, sizeof(struct DBI_SIF_TIMING_REG));
++	_sif_timing.CSS = _dbi_context.dbi_params.serial.css;
++	_sif_timing.CSH = _dbi_context.dbi_params.serial.csh;
++	_sif_timing.RD_1ST = _dbi_context.dbi_params.serial.rd_1st;
++	_sif_timing.RD_2ND = _dbi_context.dbi_params.serial.rd_2nd;
++	_sif_timing.WR_1ST = _dbi_context.dbi_params.serial.wr_1st;
++	_sif_timing.WR_2ND = _dbi_context.dbi_params.serial.wr_2nd;
++	DBI_OUTREG32(cmdq, &(DBI_REG->SIF_TIMING[0]), AS_UINT32(&_sif_timing));
++	/* cs is controlled by hw */
++	DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG, DBI_REG->DBI_SCNF, HW_CS, 1);
++	/* default LSCK is high */
++	DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG,
++			DBI_REG->DBI_SCNF, SCK_DEF_0, 1);
++	/* set by the shipped kernel (DBI_SCNF = 0x11000048) */
++	DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG,
++			DBI_REG->DBI_SCNF, SYNC_ALIGN, 1);
++
++	if (_dbi_context.dbi_params.serial.wire_num == LCM_DBI_C_3WIRE)
++		DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG, DBI_REG->DBI_SCNF,
++			THREE_WIRE_0, 1);
++	else if (_dbi_context.dbi_params.serial.wire_num == LCM_DBI_C_4WIRE)
++		DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG, DBI_REG->DBI_SCNF,
++			THREE_WIRE_0, 0);
++
++	DBI_OUTREGBIT(cmdq, struct DBI_SCNF_REG, DBI_REG->DBI_SCNF, SIZE_0, 0);
++	memset(&_roi_con, 0, sizeof(struct DBI_ROICON_REG));
++	/* ToDo: whether need read first */
++	DBI_READREG32(struct DBI_ROICON_REG, &_roi_con, &DBI_REG->DBI_ROICON);
++
++	memset(&_sif_pix_con, 0, sizeof(struct DBI_SIF_PIX_CON_REG));
++
++	/* the shipped kernel runs an RGB panel with RGB_ORDER = 0 */
++	if (_dbi_context.dbi_params.data_format.color_order ==
++			LCM_COLOR_ORDER_BGR) {
++		_roi_con.RGB_ORDER = 1;
++	} else {
++		_roi_con.RGB_ORDER = 0;
++	}
++
++	switch (_dbi_context.dbi_params.data_format.format) {
++	case LCM_DBI_FORMAT_RGB332:
++		_roi_con.DATA_FMT = 0;
++		break;
++	case LCM_DBI_FORMAT_RGB444:
++		_roi_con.DATA_FMT = 1;
++		break;
++	case LCM_DBI_FORMAT_RGB565:
++		_roi_con.DATA_FMT = 2;
++		break;
++	case LCM_DBI_FORMAT_RGB666:
++		_roi_con.DATA_FMT = 3;
++		break;
++	case LCM_DBI_FORMAT_RGB888:
++		_roi_con.DATA_FMT = 4;
++		break;
++	default:
++		break;
++
++	}
++	switch (_dbi_context.dbi_params.data_width) {
++	case LCM_DBI_DATA_WIDTH_8BITS:
++		_roi_con.IF_SIZE = 0;
++		break;
++	case LCM_DBI_DATA_WIDTH_16BITS:
++		_roi_con.IF_SIZE = 1;
++		break;
++	case LCM_DBI_DATA_WIDTH_9BITS:
++		_roi_con.IF_SIZE = 2;
++		break;
++	case LCM_DBI_DATA_WIDTH_18BITS:
++		_roi_con.IF_SIZE = 3;
++		break;
++	default:
++		break;
++	}
++
++	if (_dbi_context.dbi_params.serial.datapin_num == LCM_DBI_C_2DATA_PIN) {
++		_sif_pix_con.SIF0_PIX_2PIN = 1;
++
++		switch (_dbi_context.dbi_params.data_width) {
++		case LCM_DBI_DATA_WIDTH_8BITS:
++			_roi_con.IF_SIZE = 1;
++			_sif_pix_con.SIF0_2PIN_SIZE = 2;
++			break;
++		case LCM_DBI_DATA_WIDTH_9BITS:
++			_roi_con.IF_SIZE = 3;
++			_sif_pix_con.SIF0_2PIN_SIZE = 3;
++			break;
++		default:
++			break;
++		}
++		/*
++		 * Only the two fields set above. The shipped kernel leaves
++		 * 0x81A here; bits 3 and 11 are undocumented, so keep them.
++		 */
++		DBI_MASKREG32(cmdq, &(DBI_REG->DBI_SIF_PIX_CON), 0x17,
++				AS_UINT32(&_sif_pix_con));
++
++	}
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_ROICON), AS_UINT32(&_roi_con));
++
++
++done:
++	/* with TE on, a START is held until the panel's next TE pulse */
++	memset(&_te_con, 0, sizeof(struct DBI_TECON_REG));
++	if (_dbi_context.dbi_params.te_mode != LCM_DBI_TE_MODE_DISABLED) {
++		_te_con.ENABLE = 1;
++		_te_con.EDGE_SEL = _dbi_context.dbi_params.te_edge_polarity ==
++					LCM_POLARITY_FALLING;
++		_te_con.MODE = _dbi_context.dbi_params.te_mode ==
++					LCM_DBI_TE_MODE_VSYNC_OR_HSYNC;
++	}
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_TECON), AS_UINT32(&_te_con));
++
++	/* ROI size */
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_ROI_SIZE),
++		(_dbi_context.lcm_height << 16) | (_dbi_context.lcm_width));
++
++	/* enable all interrupt: complete interrupt & TE interrupt */
++	DBI_OUTREG32(cmdq, &(DBI_REG->INT_ENABLE), 0x00000039);
++
++	return 0;
++}
++
++/*
++ * Nothing to start: a DBI panel is command mode, and each frame is kicked
++ * from ddp_dbi_trigger() inside the trigger loop. A kick here would start
++ * a transfer with no frame behind it, leaving every later frame one off.
++ */
++int ddp_dbi_start(enum DISP_MODULE_ENUM module, void *cmdq)
++{
++	DISPFUNC();
++	return 0;
++}
++
++int ddp_dbi_stop(enum DISP_MODULE_ENUM module, void *cmdq_handle)
++{
++	int ret = 0;
++	static const long WAIT_TIMEOUT = HZ;	/* 1 sec , value=1000 */
++
++	DISPFUNC();
++	ASSERT(cmdq_handle == NULL);
++
++
++	ret = wait_event_timeout(_dbi_context._lcd_wait_queue.wq,
++				 !((DBI_REG->DBI_STA).BUSY), WAIT_TIMEOUT);
++
++	if (ret == 0) {
++		DISPERR("dbi wait event for not busy timeout\n");
++		/* DBI_DumpRegisters(module, 1); */
++		DBI_Reset(module, NULL);
++	}
++	/* disable all interrupt */
++	DBI_OUTREG32(cmdq_handle, &(DBI_REG->INT_ENABLE), 0x0);
++
++	return 0;
++}
++
++int ddp_dbi_ioctl(enum DISP_MODULE_ENUM module, void *cmdq_handle,
++		  enum DDP_IOCTL_NAME ioctl_cmd, void *params)
++{
++	int ret = 0;
++	enum DDP_IOCTL_NAME ioctl = (enum DDP_IOCTL_NAME)ioctl_cmd;
++
++	DISPFUNC();
++
++	switch (ioctl) {
++	case DDP_DBI_SW_INIT:
++		{
++			struct LCM_DBI_PARAMS *plcm =
++					(struct LCM_DBI_PARAMS *) params;
++
++			_init_dbi_sw(module, plcm);
++			break;
++		}
++	default:
++		break;
++	}
++	return ret;
++}
++
++/*
++ * Called after the mutex has released RDMA0 for this frame: RAMWR, then a
++ * rising edge on START streams one ROI of pixels from the display path.
++ */
++int ddp_dbi_trigger(enum DISP_MODULE_ENUM module, void *cmdq)
++{
++	DISPFUNC();
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_SCMD0), 0x2C);
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_START), 0x00000000);
++	DBI_OUTREG32(cmdq, &(DBI_REG->DBI_START), 0x00008000);
++	return 0;
++}
++
++int ddp_dbi_reset(enum DISP_MODULE_ENUM module, void *cmdq_handle)
++{
++	DBI_Reset(module, cmdq_handle);
++
++	return 0;
++}
++
++static void _set_power_on_status(enum DISP_MODULE_ENUM module,
++				 unsigned int ispoweon)
++{
++	if (module == DISP_MODULE_DBI)
++		_dbi_context.is_power_on = ispoweon;
++}
++
++static unsigned int _is_power_on_status(enum DISP_MODULE_ENUM module)
++{
++	if (module == DISP_MODULE_DBI)
++		return _dbi_context.is_power_on;
++
++	return 0;
++
++}
++
++int ddp_dbi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle)
++{
++	DISPFUNC();
++	if (module == DISP_MODULE_DBI) {
++
++		/* dbi0_sel from univpll3_d2 (124.8 MHz), as LK and stock run it */
++		ddp_clk_prepare_enable(MUX_DBI0);
++		ddp_clk_set_parent(MUX_DBI0, UNIVPLL3_D2);
++		ddp_clk_disable_unprepare(MUX_DBI0);
++
++		/* enable DBI MM clock and DBI INTERFACE CG */
++		ddp_clk_prepare_enable(DISP0_DBI_MM_CLOCK);
++		ddp_clk_prepare_enable(DISP0_DBI_INTERFACE_CLOCK);
++	}
++
++	_set_power_on_status(module, 1);
++
++	return DBI_STATUS_OK;
++}
++
++int ddp_dbi_power_off(enum DISP_MODULE_ENUM module, void *cmdq_handle)
++{
++	DISPFUNC();
++
++	/* disable DBI MM clock and DBI INTERFACE clock */
++	if (module == DISP_MODULE_DBI) {
++		ddp_clk_disable_unprepare(DISP0_DBI_MM_CLOCK);
++		ddp_clk_disable_unprepare(DISP0_DBI_INTERFACE_CLOCK);
++
++	}
++	_set_power_on_status(module, 0);
++	return DBI_STATUS_OK;
++}
++
++
++int ddp_dbi_is_busy(enum DISP_MODULE_ENUM module)
++{
++	int busy = 0;
++	struct DBI_REG_STATUS status;
++
++	status = DBI_REG->DBI_STA;
++
++	if (status.BUSY)
++		busy++;
++
++	DISPDBG("%s is %s\n",
++		ddp_get_module_name(module), busy ? "busy" : "idle");
++	return busy;
++}
++
++int ddp_dbi_is_idle(enum DISP_MODULE_ENUM module)
++{
++	return !ddp_dbi_is_busy(module);
++}
++
++
++void dbi_analysis(enum DISP_MODULE_ENUM module)
++{
++	/* ToDo */
++	/* unsigned long dbi_base_addr = (unsigned long)DBI_REG; */
++	DISPFUNC();
++
++	/* DDPDUMP("== DISP DBI ANALYSIS ==\n"); */
++
++	/* DDPDUMP("DBI Start:%x, Busy:%d\n", */
++	/* (DBI_REG->DBI_START).START, (DBI_REG->DBI_STA).BUSY); */
++	/* DISPMSG("dbi_analysis Start:%x, Busy:%d\n", */
++	/* (DBI_REG->DBI_START).START,(DBI_REG->DBI_STA).BUSY); */
++}
++
++int ddp_dbi_dump(enum DISP_MODULE_ENUM module, int level)
++{
++	if (!_is_power_on_status(module)) {
++		DISPERR("sleep dump is invalid\n");
++		return 0;
++	}
++
++	dbi_analysis(module);
++	DBI_DumpRegisters(module, level);
++
++	return 0;
++}
++
++int ddp_dbi_build_cmdq(enum DISP_MODULE_ENUM module, void *cmdq_trigger_handle,
++		       enum CMDQ_STATE state)
++{
++	/*
++	 * RDMA0 EOF only means the last pixel entered the DBI FIFO. Hold the
++	 * loop until the serial transfer has drained (DBI_STA.BUSY, bit 4),
++	 * so the next frame's RAMWR cannot land mid-transfer.
++	 */
++	if (state == CMDQ_CHECK_IDLE_AFTER_STREAM_EOF)
++		DBI_POLLREG32(cmdq_trigger_handle, &(DBI_REG->DBI_STA),
++			      0x10, 0x0);
++	return 0;
++}
++
++struct DDP_MODULE_DRIVER ddp_driver_dbi = {
++	.module = DISP_MODULE_DBI,
++	.init = ddp_dbi_init,
++	.deinit = ddp_dbi_deinit,
++	.config = ddp_dbi_config,
++	.build_cmdq = ddp_dbi_build_cmdq,
++	.trigger = ddp_dbi_trigger,
++	.start = ddp_dbi_start,
++	.stop = ddp_dbi_stop,
++	.reset = ddp_dbi_reset,
++	.power_on = ddp_dbi_power_on,
++	.power_off = ddp_dbi_power_off,
++	.is_idle = ddp_dbi_is_idle,
++	.is_busy = ddp_dbi_is_busy,
++	.dump_info = ddp_dbi_dump,
++	.set_lcm_utils = ddp_dbi_set_lcm_utils,
++	.ioctl = ddp_dbi_ioctl
++};
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h
+new file mode 100644
+index 000000000..177855a9e
+--- /dev/null
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h
+@@ -0,0 +1,258 @@
++/*
++ * Copyright (C) 2015 MediaTek Inc.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ */
++
++#ifndef __DBI_DRV_H__
++#define __DBI_DRV_H__
++
++
++
++#include "lcm_drv.h"
++#include "ddp_hal.h"
++#include "fbconfig_kdebug.h"
++#include "disp_drv_log.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define UINT8 unsigned char
++#define UINT16 unsigned short
++#define UINT32 unsigned int
++#define INT32	int
++
++/* -------------------------------------------------------------------------- */
++
++#define DBI_CHECK_RET(expr) \
++		do { \
++			DBI_STATUS ret = (expr); \
++			ASSERT(ret == DBI_STATUS_OK); \
++		} while (0)
++
++/* -------------------------------------------------------------------------- */
++
++	enum DBI_STATUS {
++		DBI_STATUS_OK = 0,
++		DBI_STATUS_ERROR,
++	};
++
++	enum DBI_STATE {
++		DBI_STATE_IDLE = 0,
++		DBI_STATE_BUSY,
++		DBI_STATE_POWER_OFF,
++	};
++
++	enum DBI_IF_ID {
++		DBI_IF_PARALLEL_0 = 0,
++		DBI_IF_PARALLEL_1 = 1,
++		DBI_IF_PARALLEL_2 = 2,
++		DBI_IF_SERIAL_0 = 3,
++		DBI_IF_SERIAL_1 = 4,
++
++		DBI_IF_ALL = 0xFF,
++	};
++
++	enum DBI_IF_PARALLEL_BITS {
++		DBI_IF_PARALLEL_8BITS = 0,
++		DBI_IF_PARALLEL_9BITS = 1,
++		DBI_IF_PARALLEL_16BITS = 2,
++		DBI_IF_PARALLEL_18BITS = 3,
++		DBI_IF_PARALLEL_24BITS = 4,
++	};
++
++	enum DBI_IF_SERIAL_BITS {
++		DBI_IF_SERIAL_8BITS = 0,
++		DBI_IF_SERIAL_9BITS = 1,
++		DBI_IF_SERIAL_16BITS = 2,
++		DBI_IF_SERIAL_18BITS = 3,
++		DBI_IF_SERIAL_24BITS = 4,
++		DBI_IF_SERIAL_32BITS = 5,
++	};
++
++	enum DBI_IF_PARALLEL_CLK_DIV {
++		DBI_IF_PARALLEL_CLK_DIV_1 = 0,
++		DBI_IF_PARALLEL_CLK_DIV_2,
++		DBI_IF_PARALLEL_CLK_DIV_4,
++	};
++
++	enum DBI_IF_A0_MODE {
++		DBI_IF_A0_LOW = 0,
++		DBI_IF_A0_HIGH = 1,
++	};
++
++	enum DBI_IF_MCU_WRITE_BITS {
++		DBI_IF_MCU_WRITE_8BIT = 8,
++		DBI_IF_MCU_WRITE_16BIT = 16,
++		DBI_IF_MCU_WRITE_32BIT = 32,
++	};
++
++	enum DBI_IF_FORMAT {
++		DBI_IF_FORMAT_RGB332 = 0,
++		DBI_IF_FORMAT_RGB444 = 1,
++		DBI_IF_FORMAT_RGB565 = 2,
++		DBI_IF_FORMAT_RGB666 = 3,
++		DBI_IF_FORMAT_RGB888 = 4,
++	};
++
++	enum DBI_IF_WIDTH {
++		DBI_IF_WIDTH_8_BITS = 0,
++		DBI_IF_WIDTH_9_BITS = 2,
++		DBI_IF_WIDTH_16_BITS = 1,
++		DBI_IF_WIDTH_18_BITS = 3,
++		DBI_IF_WIDTH_24_BITS = 4,
++		DBI_IF_WIDTH_32_BITS = 5,
++	};
++
++	enum DBI_FB_ID {
++		DBI_FB_0 = 0,
++		DBI_FB_1 = 1,
++		DBI_FB_2 = 2,
++		DBI_FB_NUM,
++	};
++
++	enum DBI_FB_FORMAT {
++		DBI_FB_FORMAT_RGB565 = 0,
++		DBI_FB_FORMAT_RGB888 = 1,
++		DBI_FB_FORMAT_ARGB8888 = 2,
++		DBI_FB_FORMAT_NUM,
++	};
++
++	enum DBI_OUTPUT_MODE {
++		DBI_OUTPUT_TO_LCM = (1 << 0),
++		DBI_OUTPUT_TO_MEM = (1 << 1),
++		DBI_OUTPUT_TO_TVROT = (1 << 2),
++	};
++
++	enum DBI_LAYER_ID {
++		DBI_LAYER_0 = 0,
++		DBI_LAYER_1 = 1,
++		DBI_LAYER_2 = 2,
++		DBI_LAYER_3 = 3,
++		DBI_LAYER_NUM,
++		DBI_LAYER_ALL = 0xFFFFFFFF,
++	};
++
++#define DBI_COLOR_BASE 30
++	enum DBI_LAYER_FORMAT {
++		DBI_LAYER_FORMAT_RGB888 = 0,
++		DBI_LAYER_FORMAT_RGB565 = 1,
++		DBI_LAYER_FORMAT_ARGB8888 = 2,
++		DBI_LAYER_FORMAT_PARGB8888 = 3,
++		DBI_LAYER_FORMAT_xRGB8888 = 4,
++		DBI_LAYER_FORMAT_YUYV = 8,
++		DBI_LAYER_FORMAT_UYVY = 9,
++		DBI_LAYER_FORMAT_YVYU = 10,
++		DBI_LAYER_FORMAT_VYUY = 11,
++		DBI_LAYER_FORMAT_YUV444 = 15,
++		DBI_LAYER_FORMAT_UNKNOWN = 16,
++
++		DBI_LAYER_FORMAT_ABGR8888 =
++			DBI_LAYER_FORMAT_ARGB8888 + DBI_COLOR_BASE,
++		DBI_LAYER_FORMAT_BGR888 =
++			DBI_LAYER_FORMAT_RGB888 + DBI_COLOR_BASE,
++		DBI_LAYER_FORMAT_BGR565 =
++			DBI_LAYER_FORMAT_RGB565 + DBI_COLOR_BASE,
++		DBI_LAYER_FORMAT_PABGR8888 =
++			DBI_LAYER_FORMAT_PARGB8888 + DBI_COLOR_BASE,
++		DBI_LAYER_FORMAT_xBGR8888 =
++			DBI_LAYER_FORMAT_xRGB8888 + DBI_COLOR_BASE,
++	};
++
++	enum DBI_LAYER_ROTATION {
++		DBI_LAYER_ROTATE_NONE = 0,
++		DBI_LAYER_ROTATE_0 = 0,
++		DBI_LAYER_ROTATE_90 = 1,
++		DBI_LAYER_ROTATE_180 = 2,
++		DBI_LAYER_ROTATE_270 = 3,
++		DBI_LAYER_ROTATE_MIRROR_0 = 4,
++		DBI_LAYER_ROTATE_MIRROR_90 = 5,
++		DBI_LAYER_ROTATE_MIRROR_180 = 6,
++		DBI_LAYER_ROTATE_MIRROR_270 = 7,
++	};
++
++	enum DBI_LAYER_TRIGGER_MODE {
++		DBI_SW_TRIGGER = 0,
++		DBI_HW_TRIGGER_BUFFERING,
++		DBI_HW_TRIGGER_DIRECT_COUPLE,
++	};
++
++	enum DBI_HW_TRIGGER_SRC {
++		DBI_HW_TRIGGER_SRC_IRT1 = 0,
++		DBI_HW_TRIGGER_SRC_IBW1 = 1,
++		DBI_HW_TRIGGER_SRC_IBW2 = 3,
++	};
++
++	enum DBI_TE_MODE {
++		DBI_TE_MODE_VSYNC_ONLY = 0,
++		DBI_TE_MODE_VSYNC_OR_HSYNC = 1,
++	};
++
++	enum DBI_TE_VS_WIDTH_CNT_DIV {
++		DBI_TE_VS_WIDTH_CNT_DIV_8 = 0,
++		DBI_TE_VS_WIDTH_CNT_DIV_16 = 1,
++		DBI_TE_VS_WIDTH_CNT_DIV_32 = 2,
++		DBI_TE_VS_WIDTH_CNT_DIV_64 = 3,
++	};
++
++	enum DBI_IF_FMT_COLOR_ORDER {
++		DBI_IF_FMT_COLOR_ORDER_RGB = 0,
++		DBI_IF_FMT_COLOR_ORDER_BGR = 1,
++	};
++
++	enum DBI_IF_FMT_TRANS_SEQ {
++		DBI_IF_FMT_TRANS_SEQ_MSB_FIRST = 0,
++		DBI_IF_FMT_TRANS_SEQ_LSB_FIRST = 1,
++	};
++
++	enum DBI_IF_FMT_PADDING {
++		DBI_IF_FMT_PADDING_ON_LSB = 0,
++		DBI_IF_FMT_PADDING_ON_MSB = 1,
++	};
++
++	enum DBI_IO_DATA_DRIVING {
++		DBI_IO_DATA_DRIVING_4MA = 0,
++		DBI_IO_DATA_DRIVING_8MA = 1,
++		DBI_IO_DATA_DRIVING_12MA = 2,
++		DBI_IO_DATA_DRIVING_16MA = 3,
++	};
++
++	enum DBI_IO_CTL_DRIVING {
++		DBI_IO_CTL_DRIVING_3MA = 0,
++		DBI_IO_CTL_DRIVING_6MA = 1,
++		DBI_IO_CTL_DRIVING_9MA = 2,
++		DBI_IO_CTL_DRIVING_12MA = 3,
++		DBI_IO_CTL_DRIVING_15MA = 4,
++		DBI_IO_CTL_DRIVING_18MA = 5,
++		DBI_IO_CTL_DRIVING_21MA = 6,
++		DBI_IO_CTL_DRIVING_24MA = 7,
++	};
++
++
++
++	void dbi_analysis(enum DISP_MODULE_ENUM module);
++	int ddp_dbi_start(enum DISP_MODULE_ENUM module, void *cmdq);
++	enum DBI_STATUS DBI_DumpRegisters(enum DISP_MODULE_ENUM module,
++			int level);
++
++	int ddp_dbi_trigger(enum DISP_MODULE_ENUM module, void *cmdq);
++	void ddp_dbi_dump_reg(enum DISP_MODULE_ENUM module);
++
++	int dbi_enable_irq(enum DISP_MODULE_ENUM module, void *handle,
++			unsigned int enable);
++	int ddp_dbi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle);
++
++
++
++#ifdef __cplusplus
++}
++#endif
++#endif				/* __DBI_DRV_H__ */
+diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg_dbi.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg_dbi.h
+new file mode 100644
+index 000000000..47fa5938d
+--- /dev/null
++++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_reg_dbi.h
+@@ -0,0 +1,466 @@
++/*
++ * Copyright (C) 2015 MediaTek Inc.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
++ * GNU General Public License for more details.
++ */
++
++#ifndef _DDP_REG_DBI_H_
++#define _DDP_REG_DBI_H_
++
++/* field definition */
++/* ------------------------------------------------------------- */
++
++struct DBI_REG_STATUS {
++	unsigned RUN:1;
++	unsigned rsv_1:1;
++	unsigned WAIT_HTT:1;
++	unsigned WAIT_SYNC:1;
++	unsigned BUSY:1;
++	unsigned rsv_5:27;
++};
++
++struct DBI_REG_INTERRUPT {
++	unsigned COMPLETED:1;
++	unsigned rsv_1:1;
++	unsigned HTT:1;
++	unsigned SYNC:1;
++	unsigned TE:1;
++	unsigned TIMEOUT:1;
++	unsigned rsv_6:26;
++};
++
++struct DBI_REG_START {
++	unsigned RESET:1;
++	unsigned rsv_1:14;
++	unsigned START:1;
++	unsigned rsv_16:16;
++};
++
++struct DBI_SIF_PIX_CON_REG {
++	unsigned SIF0_2PIN_SIZE:3;
++	unsigned rsv_3:1;
++	unsigned SIF0_PIX_2PIN:1;
++	unsigned SIF0_PARA_2PIN:1;
++	unsigned SIF0_SINGLE_A0:1;
++	unsigned SIF0_CS_STAY_LOW:1;
++	unsigned SIF1_2PIN_SIZE:3;
++	unsigned rsv_11:1;
++	unsigned SIF1_PIX_2PIN:1;
++	unsigned SIF1_PARA_2PIN:1;
++	unsigned SIF1_SINGLE_A0:1;
++	unsigned SIF1_CS_STAY_LOW:1;
++	unsigned rsv_16:16;
++};
++
++struct DBI_SIF_TIMING_REG {
++	unsigned WR_2ND:4;
++	unsigned WR_1ST:4;
++	unsigned RD_2ND:4;
++	unsigned RD_1ST:4;
++	unsigned CSH:4;
++	unsigned CSS:4;
++	unsigned rsv_24:8;
++};
++
++struct DBI_SCNF_REG {
++	unsigned SIZE_0:3;
++	unsigned THREE_WIRE_0:1;
++	unsigned SDI_0:1;
++	unsigned FIRST_POL_0:1;
++	unsigned SCK_DEF_0:1;
++	unsigned DIV2_0:1;
++	unsigned SIZE_1:3;
++	unsigned THREE_WIRE_1:1;
++	unsigned SDI_1:1;
++	unsigned FIRST_POL_1:1;
++	unsigned SCK_DEF_1:1;
++	unsigned DIV2_1:1;
++	unsigned rsv_16:8;
++	unsigned HW_CS:1;
++	unsigned VDO_MODE:1;
++	unsigned CMD_LOCK:1;
++	unsigned VDO_AUTO:1;
++	unsigned SYNC_ALIGN:1;
++	unsigned DDR_EN_CONFIG:1;
++	unsigned rsv_30:2;
++};
++
++struct DBI_REG_PCNF {
++	unsigned WST:6;
++	unsigned rsv_6:2;
++	unsigned C2WS:4;
++	unsigned C2WH:4;
++	unsigned RLT:6;
++	unsigned rsv_22:2;
++	unsigned C2RS:4;
++	unsigned C2RH:4;
++};
++
++struct DBI_REG_PCNFDW {
++	unsigned PCNF0_DW:3;
++	unsigned rsv_3:1;
++	unsigned PCNF1_DW:3;
++	unsigned rsv_7:1;
++	unsigned PCNF2_DW:3;
++	unsigned rsv_11:5;
++	unsigned PCNF0_CHW:4;
++	unsigned PCNF1_CHW:4;
++	unsigned PCNF2_CHW:4;
++	unsigned rsv_28:4;
++};
++
++struct DBI_TECON_REG {
++	unsigned ENABLE:1;
++	unsigned EDGE_SEL:1;
++	unsigned MODE:1;
++	unsigned TE_REPEAT:1;
++	unsigned rsv_4:11;
++	unsigned SW_TE:1;
++	unsigned rsv_16:16;
++};
++
++struct DBI_ROI_SIZE_REG {
++	unsigned WIDTH:11;
++	unsigned rsv_11:5;
++	unsigned HEIGHT:11;
++	unsigned rsv_27:5;
++};
++
++struct DBI_ROI_CADD_REG {
++	unsigned rsv_0:4;
++	unsigned addr:4;
++	unsigned rsv_8:24;
++};
++
++struct DBI_ROI_DADD_REG {
++	unsigned rsv_0:4;
++	unsigned addr:4;
++	unsigned rsv_8:24;
++};
++
++struct DBI_ROICON_REG {
++	unsigned RGB_ORDER:1;
++	unsigned SIGNIFICANCE:1;
++	unsigned PADDING:1;
++	unsigned DATA_FMT:3;
++	unsigned IF_SIZE:2;
++	unsigned rsv_8:16;
++	unsigned SEND_RES_MODE:1;
++	unsigned IF_24:1;
++	unsigned rsv_26:6;
++};
++
++struct DBI_REG_SMICON {
++	unsigned MAX_BURST:3;
++	unsigned rsv_3:1;
++	unsigned THROTTLE_EN:1;
++	unsigned rsv_5:11;
++	unsigned THROTTLE_PERIOD:16;
++};
++
++struct DBI_REG_DITHER_CON {
++	unsigned DB_B:2;
++	unsigned rsv_2:2;
++	unsigned DB_G:2;
++	unsigned rsv_6:2;
++	unsigned DB_R:2;
++	unsigned rsv_10:2;
++	unsigned LFSR_B_SEED:4;
++	unsigned LFSR_G_SEED:4;
++	unsigned LFSR_R_SEED:4;
++	unsigned rsv_24:8;
++};
++
++struct DBI_REG_SCNF_CS {
++	unsigned CS0:1;
++	unsigned CS1:1;
++	unsigned CS2:1;
++	unsigned rsv_3:29;
++};
++
++struct DBI_REG_CALC_HTT {
++	unsigned TIME_OUT:12;
++	unsigned rsv_12:4;
++	unsigned COUNT:12;
++	unsigned rsv_28:4;
++};
++
++struct DBI_REG_SYNC_LCM_SIZE {
++	unsigned HTT:10;
++	unsigned rsv_10:6;
++	unsigned VTT:12;
++	unsigned rsv_28:4;
++};
++
++struct DBI_REG_SYNC_CNT {
++	unsigned WAITLINE:12;
++	unsigned rsv_12:4;
++	unsigned SCANLINE:12;
++	unsigned rsv_28:4;
++};
++
++struct DBI_STALL_CG_CON {
++	unsigned GEN_CG:1;
++	unsigned DBI_SCK_CG:1;
++	unsigned DBIP_PCK_CG:1;
++	unsigned CHKSUM_CG:1;
++	unsigned MAINCON_CG:1;
++	unsigned SYNC_CG:1;
++	unsigned SYNC_TE_CG:1;
++	unsigned SRCMUX_CG:1;
++	unsigned DITHER_CG:1;
++	unsigned SOF_MASK_CG:1;
++	unsigned rsv_10:22;
++};
++
++struct DBI_REG_CONSUME_RATE {
++	unsigned CONSUME_PXLSRW:10;
++	unsigned rsv_10:22;
++};
++
++struct DBI_REG_DBI_ULTRA_TH {
++	unsigned DBI_TH_LOW:16;
++	unsigned DBI_TH_HIGH:16;
++};
++
++struct DBI_REG_DBI_DB {
++	unsigned XOFF:11;
++	unsigned rsv_11:5;
++	unsigned YOFF:11;
++	unsigned rsv_27:5;
++};
++
++struct DBI_REG_DBIS_CHKSUM {
++	unsigned DBIS_CHEKSUM:24;
++	unsigned rsv_24:7;
++	unsigned CHK_ENABLE:1;
++};
++
++struct DBI_REG_DBIP_CHKSUM {
++	unsigned DBIP_CHEKSUM:24;
++	unsigned rsv_24:8;
++};
++
++struct DBI_REG_INT_PATTERN {
++	unsigned PAT_EN:1;
++	unsigned MASK_B:1;
++	unsigned MASK_G:1;
++	unsigned MASK_R:1;
++	unsigned PAT_SEL:3;
++	unsigned rsv_7:1;
++	unsigned B_MAN:8;
++	unsigned G_MAN:8;
++	unsigned R_MAN:8;
++};
++
++struct DBI_REG_PRDY_PROT {
++	unsigned TIMEOUT_VAL:16;
++	unsigned TIMEOUT_EN:1;
++	unsigned rsv_17:15;
++};
++
++struct DBI_REG_STR_BYTE_CON {
++	unsigned SIF0_DATA_SIZE:3;
++	unsigned rsv_3:3;
++	unsigned SIF0_BYTE_SWITCH:1;
++	unsigned SIF0_BYTE_MODE:1;
++
++	unsigned SIF1_DATA_SIZE:3;
++	unsigned rsv_11:3;
++	unsigned SIF1_BYTE_SWITCH:1;
++	unsigned SIF1_BYTE_MODE:1;
++	unsigned rsv_16:15;
++	unsigned SW_RST_EVEN:1;
++};
++
++struct DBI_REG_WR_STR_BYTE {
++	unsigned SIF0_BYTE:8;
++	unsigned SIF1_BYTE:8;
++	unsigned SIF0_BYTE2:8;
++	unsigned SIF1_BYT2:8;
++};
++
++struct DBI_REG_RD_STR_BYTE {
++	unsigned SIF0_RD_BYTE:8;
++	unsigned SIF1_RD_BYTE:8;
++	unsigned rsv_16:16;
++};
++
++struct DBI_REG_VDO_SYNC_CON0 {
++	unsigned CYCLE_PER_PIX:8;
++	unsigned rsv_8:8;
++	unsigned VBP_PIX_NUM:8;
++	unsigned VBP_LN_NUM:8;
++};
++
++struct DBI_REG_VDO_SYNC_CON1 {
++	unsigned HFP_PIX_NUM:8;
++	unsigned HFP_LN_NUM:8;
++	unsigned HBP_PIX_NUM:8;
++	unsigned HBP_LN_NUM:8;
++};
++
++struct DBI_REG_VDO_HEADER {
++	unsigned VDO_LN_STR_HDR:16;
++	unsigned VDO_FR_STR_HDR:16;
++};
++
++struct DBI_REG_PAD_SEL {
++	unsigned LSDI_SEL:3;
++	unsigned rsv_3:13;
++	unsigned LSDA_SEL:3;
++	unsigned rsv_19:13;
++};
++
++struct DBI_REG_PAD_DELAY_SEL {
++	unsigned GP0_DELAY:2;
++	unsigned GP1_DELAY:2;
++	unsigned GP2_DELAY:2;
++	unsigned GP3_DELAY:2;
++	unsigned rsv_8:24;
++};
++
++struct DBI_REG_PAD_CON {
++	unsigned SW_CON:1;
++	unsigned SW_SEL:1;
++	unsigned rsv_2:30;
++};
++
++struct DBI_REG_DITHER0 {
++	unsigned START:1;
++	unsigned rsv_1:3;
++	unsigned OUT_SEL:1;
++	unsigned rsv_5:3;
++	unsigned FRAME_DONE:8;
++	unsigned CRC_CEN:1;
++	unsigned rsv_17:3;
++	unsigned CRC_START:1;
++	unsigned rsv_21:3;
++	unsigned CRC_CLR:1;
++	unsigned rsv_25:7;
++};
++
++struct DBI_REG_DITHER5 {
++	unsigned W_DEMO:16;
++	unsigned rsv_16:16;
++};
++
++struct DBI_REG_GMC_ULTRA_TH {
++	unsigned GMC_TH_LOW:16;
++	unsigned GMC_TH_HIGH:16;
++};
++
++
++
++struct DBI_REGS {
++	struct DBI_REG_STATUS DBI_STA;	/* 3000 */
++	struct DBI_REG_INTERRUPT INT_ENABLE;	/* 3004 */
++	struct DBI_REG_INTERRUPT INT_STATUS;	/* 3008 */
++	struct DBI_REG_START DBI_START;	/* 300C */
++	UINT32 RESET;		/* 3010 */
++	UINT32 rsv_3014;	/* 3014 */
++	struct DBI_SIF_PIX_CON_REG DBI_SIF_PIX_CON;	/* 3018 */
++	struct DBI_SIF_TIMING_REG SIF_TIMING[2];	/* 301C..3020 */
++	UINT32 rsv_3024;	/* 3024 */
++	struct DBI_SCNF_REG DBI_SCNF;	/* 3028 */
++	struct DBI_REG_SCNF_CS SCNF_CS;	/* 302C */
++	struct DBI_REG_PCNF PARALLEL_CFG[3];	/* 3030..3038 */
++	struct DBI_REG_PCNFDW PARALLEL_DW;	/* 303C */
++	struct DBI_TECON_REG DBI_TECON;	/* 3040 */
++	struct DBI_REG_CALC_HTT CALC_HTT;	/* 3044 */
++	struct DBI_REG_SYNC_LCM_SIZE SYNC_LCM_SIZE;	/* 3048 */
++	struct DBI_REG_SYNC_CNT SYNC_CNT;	/* 304C */
++	UINT32 rsv_0054[2];	/* 3050 3054 */
++	UINT32 DBI_PCFG;	/* 3058 */
++	UINT32 rsv_005C;	/* 305C */
++	struct DBI_ROICON_REG DBI_ROICON;	/* 3060 */
++	struct DBI_ROI_CADD_REG DBI_ROI_CADD;	/* 3064 */
++	struct DBI_ROI_DADD_REG DBI_ROI_DADD;	/* 3068 */
++	struct DBI_ROI_SIZE_REG DBI_ROI_SIZE;	/* 306C */
++	struct DBI_STALL_CG_CON STALL_CG_CON;	/* 3070 */
++	UINT32 rsv_3074[3];	/* 3074..307C */
++	struct DBI_REG_DITHER_CON DITHER_CON;	/* 3080 */
++	UINT32 DITHER_CFG;	/* 3084 */
++	UINT32 FRAME_DONE;	/* 3088 */
++	UINT32 rsv_308C;	/* 308C */
++	UINT32 ULTRA_CON;	/* 3090 */
++	struct DBI_REG_CONSUME_RATE CONSUME_RATE;	/* 3094 */
++	struct DBI_REG_DBI_ULTRA_TH DBI_ULTRA_TH;	/* 3098 */
++	UINT32 rsv_309C[3];	/* 309C,A0,A4 */
++	struct DBI_REG_DBI_DB DBI_DB;	/* 30A8 */
++	UINT32 rsv_30AC[13];	/* 30AC..30DC */
++	struct DBI_REG_DBIS_CHKSUM DBIS_CHKSUM;	/* 30E0 */
++	struct DBI_REG_DBIP_CHKSUM DBIP_CHKSUM;	/* 30E4 */
++	struct DBI_REG_INT_PATTERN INT_PATTERN;	/* 30E8 */
++	UINT32 rsv_30EC[93];	/* 30EC~325C */
++	struct DBI_REG_PRDY_PROT PRDY_PROT;	/* 3260 */
++	UINT32 rsv_3264[3];	/* 3264~326C */
++	struct DBI_REG_STR_BYTE_CON STR_BYTE_CON;	/* 3270 */
++	UINT32 rsv_3274;	/* 3274 */
++	struct DBI_REG_WR_STR_BYTE WR_STR_BYTE;	/* 3278 */
++	struct DBI_REG_RD_STR_BYTE RD_STR_BYTE;	/* 327C */
++	UINT32 rsv_3280[4];	/* 3280~328C */
++	struct DBI_REG_VDO_SYNC_CON0 VDO_SYNC_CON0;	/* 3290 */
++	struct DBI_REG_VDO_SYNC_CON1 VDO_SYNC_CON1;	/* 3294 */
++	UINT32 FR_DURATION;	/* 3298 */
++	struct DBI_REG_VDO_HEADER VDO_HEADER;	/* 329C */
++	UINT32 rsv_32a0[24];	/* 32a0~32FC */
++	struct DBI_REG_PAD_SEL PAD_SEL;	/* 3300 */
++	struct DBI_REG_PAD_DELAY_SEL PAD_DELAY_SEL;	/* 3304 */
++	UINT32 rsv_3308[2];	/* 3308,330C */
++	struct DBI_REG_PAD_CON PAD_CON;	/* 3310 */
++	UINT32 rsv_3314[699];	/* 3314~,3DFC */
++	struct DBI_REG_DITHER0 DITHER0;	/* 3E00 */
++	UINT32 rsv_3E04[4];	/* 3E04 ~3E10 */
++	struct DBI_REG_DITHER5 DITHER5;	/* 3E14 */
++	UINT32 DITHER6;		/* 3E18 */
++	UINT32 DITHER7;		/* 3E1C */
++	UINT32 DITHER8;		/* 3E20 */
++	UINT32 DITHER9;		/* 3E24 */
++	UINT32 DITHER10;	/* 3E28 */
++	UINT32 DITHE11;		/* 3E2C */
++	UINT32 DITHER12;	/* 3E30 */
++	UINT32 DITHER13;	/* 3E34 */
++	UINT32 DITHER14;	/* 3E38 */
++	UINT32 DITHE15;		/* 3E3C */
++	UINT32 DITHER16;	/* 3E40 */
++	UINT32 DITHER17;	/* 3E44 */
++	UINT32 rsv_3E48[46];	/* 3E48 ~3EFC */
++	UINT32 DBI_PCMD0;	/* 3F00 */
++	UINT32 rsv_3F04[3];	/* 3F04 3F0C */
++	UINT32 DBI_PDAT0;	/* 3F10 */
++	UINT32 rsv_3F14[3];	/* 3F14 3F1C */
++	UINT32 DBI_PCMD1;	/* 3F20 */
++	UINT32 rsv_3F24[3];	/* 3F24 3F2C */
++	UINT32 DBI_PDAT1;	/* 3F30 */
++	UINT32 rsv_3F34[3];	/* 3F34 3F3C */
++	UINT32 DBI_PCMD2;	/* 3F40 */
++	UINT32 rsv_3F44[3];	/* 3F44 3F4C */
++	UINT32 DBI_PDAT2;	/* 3F50 */
++	UINT32 rsv_3F54[11];	/* 3F54 3F7C */
++	UINT32 DBI_SCMD0;	/* 3F80 */
++	UINT32 rsv_3F84;	/* 3F84 */
++	UINT32 DBI_SPE_SCMD0;	/* 3F88 */
++	UINT32 rsv_3F8C;	/* 3F8C */
++	UINT32 DBI_SDAT0;	/* 3F90 */
++	UINT32 rsv_3F94;	/* 3F94 */
++	UINT32 DBI_SPE_SDAT0;	/* 3F98 */
++	UINT32 rsv_3F9C;	/* 3F9C */
++	UINT32 DBI_SCMD1;	/* 3FA0 */
++	UINT32 rsv_3FA4;	/* 3FA4 */
++	UINT32 DBI_SPE_SCMD1;	/* 3FA8 */
++	UINT32 rsv_3FAC;	/* 3FAC */
++	UINT32 DBI_SDAT1;	/* 3FB0 */
++	UINT32 rsv_3FB4;	/* 3FB4 */
++	UINT32 DBI_SPE_SDAT1;	/* 3FB8 */
++};
++
++
++#endif				/* _DDP_REG_DBI_H_ */

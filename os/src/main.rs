@@ -67,6 +67,7 @@ const FBIOBLANK: usize = 0x4611;
 // mtkfb's own commands: _IO('O', n) and _IOW('O', n, unsigned long)
 const MTKFB_TRIG_OVERLAY_OUT: usize = 0x0000_4F01;
 const MTKFB_META_RESTORE_SCREEN: usize = 0x4004_4F65;
+const MTKFB_VORTEX_FLIP: usize = 0x4004_4F3C; // _IOW('O', 60, unsigned int)
 
 fn cstr(s: &[u8]) -> *const u8 {
     s.as_ptr()
@@ -297,40 +298,52 @@ fn paint(fb: *mut u8, stride: usize, bpp: u32, w: usize, h: usize) {
     }
 }
 
-/// One animation frame: a dark field, three bars sweeping downward at different
-/// speeds, and a progress band along the bottom. Driven by the frame index, so
-/// a dropped frame is visible as a jump and not confused with smooth motion.
+/// One animation frame: a shaded field, three bars sweeping down at different
+/// speeds, and a marker travelling along a track at the bottom.
+///
+/// Every element wraps seamlessly. An earlier version let a bar disappear at the
+/// bottom and reappear at the top, and reset the progress bar every 400 frames;
+/// both read as flicker even though the display was doing nothing wrong.
 fn draw_anim(fb: *mut u8, stride: usize, w: usize, h: usize, i: u32) {
     unsafe {
         for y in 0..h {
             let row = fb.add(y * stride) as *mut u32;
-            // faint vertical shading so banding or tearing is obvious
             let shade = 24 + (y * 40 / h) as u32;
             for x in 0..w {
                 *row.add(x) = (shade << 16) | (shade << 8) | (shade + 16);
             }
         }
-        // sweeping bars
+
+        // Bars, wrapped: a band at the bottom continues at the top.
         let bars: [(u32, usize); 3] = [
             (0x00FF4040, 3),
             (0x0040FF40, 5),
             (0x004040FF, 7),
         ];
+        let band = 22usize;
         for (color, speed) in bars {
-            let band = 24usize;
-            let y0 = ((i as usize * speed) % (h + band)) as usize;
-            for y in y0..(y0 + band).min(h) {
+            let y0 = (i as usize * speed) % h;
+            for k in 0..band {
+                let y = (y0 + k) % h;
                 let row = fb.add(y * stride) as *mut u32;
                 for x in 0..w {
                     *row.add(x) = color;
                 }
             }
         }
-        // progress band: grows left-to-right over the 400-frame cycle
-        let done = (i as usize % 400) * w / 400;
-        for y in (h - 10)..h {
+
+        // Bottom track with a marker that wraps instead of resetting.
+        for y in (h - 12)..(h - 4) {
             let row = fb.add(y * stride) as *mut u32;
-            for x in 0..done {
+            for x in 0..w {
+                *row.add(x) = 0x00404040;
+            }
+        }
+        let mx = (i as usize * 2) % w;
+        for y in (h - 12)..(h - 4) {
+            let row = fb.add(y * stride) as *mut u32;
+            for k in 0..6usize {
+                let x = (mx + k) % w;
                 *row.add(x) = 0x00FFFFFF;
             }
         }
@@ -471,15 +484,23 @@ pub unsafe extern "C" fn _start() -> ! {
         let page = (h * stride) as isize;
         let total = stride * h;
 
-        // Point the display layer at page 1 once; it stays configured, so each
-        // later frame only needs a draw plus a trigger. This isolates the frame
-        // rate as a property of the write+trigger path, not of reconfiguration.
-        var.yoffset = h as u32;
-        var.xoffset = 0;
-        let meta = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_META_RESTORE_SCREEN,
-                        &mut var as *mut _ as usize);
-        put(out, "vortex-fb: configure layer to page 1 -> ");
-        put_num(out, meta as i64);
+        // Real double buffering. fb0 is pages of yres rows each (3 here). We
+        // draw into the page that is NOT being scanned, then flip the display
+        // layer to it with our own ioctl, which unlike stock's meta-restore path
+        // does not clear the page on the way in.
+        let page_bytes = (h * stride) as usize;
+        let pages = (var.yres_virtual / var.yres) as u32;
+        let mut front: u32 = 0;
+        let mut y0 = 0u32;
+        let flip_rv = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
+                           &mut y0 as *mut u32 as usize);
+        let have_flip = flip_rv == 0;
+        put(out, "vortex-fb: flip ioctl -> ");
+        put_num(out, flip_rv as i64);
+        put(out, " pages=");
+        put_num(out, pages as i64);
+        put(out, " double_buffered=");
+        put_num(out, have_flip as i64);
         put(out, "\n");
 
         // Sustained animation until a key is pressed, so when the screen is
@@ -491,8 +512,13 @@ pub unsafe extern "C" fn _start() -> ! {
         let mut ev = InputEvent::default();
         let mut frame_bytes = 0usize;
         loop {
+            // Draw into the page that has been off-screen longest. With three
+            // pages on a round-robin cycle, a page is redrawn two frames after
+            // it stopped being scanned, which leaves the serial transfer enough
+            // time to drain before we touch its memory again.
+            let back = (front + 1) % pages;
             draw_anim(buf, stride, w, h, i);
-            let _ = sys3(SYS_LSEEK, fb_fd as usize, page as usize, 0);
+            let _ = sys3(SYS_LSEEK, fb_fd as usize, back as usize * page_bytes, 0);
             let mut done = 0usize;
             while done < total {
                 let n = sys3(SYS_WRITE, fb_fd as usize,
@@ -503,9 +529,23 @@ pub unsafe extern "C" fn _start() -> ! {
                 }
                 done += n as usize;
             }
-            let tr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
-            if tr != 0 {
-                errs += 1;
+            // Present: flip to the page we just finished. If this kernel does
+            // not have the flip ioctl, fall back to re-pushing the configured
+            // layer, which moves but tears.
+            if have_flip {
+                let mut ty = back * h as u32;
+                let fl = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
+                              &mut ty as *mut u32 as usize);
+                if fl != 0 {
+                    errs += 1;
+                }
+                front = back;
+            } else {
+                let tr = sys3(SYS_IOCTL, fb_fd as usize,
+                              MTKFB_TRIG_OVERLAY_OUT, 0);
+                if tr != 0 {
+                    errs += 1;
+                }
             }
             if i % 100 == 99 {
                 let dt = now_ms() - t0;

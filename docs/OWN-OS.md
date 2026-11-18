@@ -8,9 +8,9 @@ What has to be borrowed, and why — measured, not assumed:
 
 | Piece | Status | Evidence |
 |---|---|---|
-| Kernel | ours | `docs/KERNEL-PORT.md`, `docs/PANEL-DRIVER.md` |
-| Panel + keys | ours, reachable from Rust | `os/` probe, below |
-| Display commit (push frame) | **missing** | panel holds its last frame when the compositor stops |
+| Kernel | ours, with the flip ioctl | `docs/KERNEL-PORT.md`, `docs/PANEL-DRIVER.md` |
+| Panel + keys | ours, running in Rust | `os/`, this file |
+| Display commit (push frame) | ours: `MTKFB_VORTEX_FLIP`, triple buffered | this file |
 | Modem / VoLTE | closed, survives without Java | `docs/CALLING.md` |
 | Camera | closed | `docs/CALLING.md` |
 | Audio on a call | closed, needs our routing | not yet attempted |
@@ -18,7 +18,7 @@ What has to be borrowed, and why — measured, not assumed:
 ## The probe (`os/`)
 
 `os/src/main.rs` is a `no_std` Rust binary: raw ARM syscalls, no libc, no
-bionic, no Android. 68 KB static. `tools/build-os.sh` builds it; the target is
+bionic, no Android. 69 KB static. `tools/build-os.sh` builds it; the target is
 `armv7-unknown-linux-gnueabihf` linked with `-nostdlib -nostartfiles -static`
 and `-Wl,-e,_start`.
 
@@ -89,33 +89,60 @@ the seam this OS is built around.
 
 ## Frame rate measured, and the flicker
 
-A continuous animation (dark field, three bars sweeping down, progress band) ran
-from our binary with the compositor stopped:
+A continuous animation (dark field, three bars sweeping down, a marker along a
+track) ran from our binary with the compositor stopped:
 
 ```
-configure layer to page 1 -> 0
-frame 100 fps=50 errors=0
-frame 300 fps=51 errors=0
-frame 700 fps=49 errors=0
+flip ioctl -> 0 pages=3 double_buffered=1
+frame 100 fps=53 errors=0
+frame 500 fps=55 errors=0
 ```
 
-Steady ~50 fps, no write or ioctl errors. The picture moves, but it **flickers**:
-the layer scans the same page we are writing into, so a frame can be caught
-half-updated. That is single buffering, not a timing bug.
+Steady 44–55 fps, no write or ioctl errors.
 
-### To fix it, a flip that does not clear
+### Our kernel owns the flip
 
-`MTKFB_SET_OVERLAY_LAYER` (`_IOW('O', 0, struct fb_overlay_layer)`) takes a
-layer description from user space — `src_phy_addr`, pitch, size, format — and
-configures plus triggers without clearing anything. Feeding it alternating
-pages would give real double buffering. Open question: the numeric values of
-`enum MTK_FB_FORMAT` (the struct's `src_fmt`) for 32-bit RGBX, and which
-`layer_id` the fb layer uses. `MTKFB_GET_OVERLAY_LAYER_INFO` can report the
-current layers, which is the quickest way to read both off the running system
-instead of guessing.
+Stock has no usable present path: `MTKFB_META_RESTORE_SCREEN` reaches
+`mtkfb_pan_display_impl()` but calls `init_framebuffer()` first, which memsets
+the page it is about to show — the frame you just drew is wiped as it becomes
+visible. That is why single-page presentation flickered.
 
-`MTKFB_GET_FRAMEBUFFER_MVA` (`_IOR('O', 26, unsigned int)`) returns `fb_pa`,
-which is what `src_phy_addr` needs.
+So the kernel gained one ioctl (`tools/add-flip-ioctl.py`):
+
+```c
+#define MTKFB_VORTEX_FLIP MTK_IOW(60, unsigned int)   /* 0x40044F3C */
+
+case MTKFB_VORTEX_FLIP: {
+        unsigned int yoffset = 0;
+        if (copy_from_user(&yoffset, argp, sizeof(yoffset)))
+                return -EFAULT;
+        if (yoffset + info->var.yres > info->var.yres_virtual)
+                return -EINVAL;
+        info->var.yoffset = yoffset;
+        return mtkfb_pan_display_impl(&info->var, info);
+}
+```
+
+Set the page, no clear, then the stock commit path does the rest. Kernel #15
+(`build/boot_a.vx1.img`, packed by `tools/pack-boot.sh`) carries it.
+
+### Buffering
+
+`fb0` is three pages of 320 rows (`yres_virtual` 960), so the OS cycles
+`0 → 1 → 2 → 0`, drawing into the next page and flipping to it. Triple buffering
+matters: with two pages, a page gets redrawn about one frame after it stops
+being scanned, which is not always enough for the serial transfer to drain.
+Three pages leaves it alone for two frames.
+
+### The lesson worth keeping
+
+The first "flicker" reported was two things at once, and the second one was our
+own bug: the bars vanished at the bottom and reappeared at the top instead of
+wrapping, and a progress bar reset every 400 frames. Both look exactly like
+display faults. Now every element wraps modulo the screen height.
+
+When judging a display, use motion that never discontinuously resets. Otherwise
+you will chase the compositor for a bug in your own animation.
 
 ## Known bugs in the probe
 

@@ -118,9 +118,16 @@ powershell -File tools/probe.ps1
 - [x] panel + keymap + hinge identified on-device; no touchscreen exists
 - [x] **panel init sequences recovered** from the kernel binary for both
       controllers (`firmware/lcm/`), geometry confirmed 240x320 three ways
-- [ ] panel driver: which controller is active, and the DBI bus config
-- [ ] WSL toolchain activation (needs a reboot)
-- [ ] Stage 1 shell — home, dialer, About working on-device
+- [x] **panel driver: `st7789p3_dbi_4wire`, 9-bit serial DBI on two data pins**
+      (`docs/PANEL-DRIVER.md`)
+- [x] **our kernel boots, displays, takes keypad input, and calls** — DBI display
+      path, GPIO backlight, no 180° flip
+- [x] WSL toolchain activation
+- [x] Stage 1 shell — home, dialer, messages, contacts, recents on-device
+- [x] **our own Rust program owns the panel**: triple-buffered, ~50 fps, through
+      a flip ioctl we added to our kernel (`docs/OWN-OS.md`)
+- [ ] no-Java VoLTE: place a call from our own code with the framework stopped
+      (`docs/CALLING.md`)
 
 ## Safety
 
