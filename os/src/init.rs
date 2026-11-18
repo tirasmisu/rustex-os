@@ -425,11 +425,28 @@ fn udc_name(buf: &mut [u8]) -> Option<usize> {
     }
 }
 
+/// Detach MTK's legacy Android gadget before claiming the UDC.
+///
+/// CONFIG_USB_MTK_HDRC registers the `musb-hdrc` UDC and CONFIG_USB_G_ANDROID's
+/// `android_usb` driver claims it at probe time. It then stays silent until
+/// userspace writes its `enable` node -- which is precisely what Android's
+/// init.usb.rc does. Without this step a configfs bind gets EBUSY and the phone
+/// enumerates as *nothing at all*, which is what happened on the first flash
+/// (2026-11-18): verified image, no USB device, no telemetry.
+fn release_legacy_gadget(out: isize, log: isize) {
+    if write_str(b"/sys/class/android_usb/android0/enable\0", "0\n") {
+        say(out, log, "vortex-init: released android_usb gadget\n");
+    }
+}
+
 /// Build the gadget and bind it. Best effort: a failure here costs telemetry,
 /// never charging, so nothing in this function is allowed to abort startup.
 fn setup_gadget(out: isize, log: isize) -> bool {
     mkdir(b"/sys/kernel/config\0");
     mount(b"configfs\0", b"/sys/kernel/config\0", b"configfs\0");
+
+    // Must happen before the bind attempt, and before anything reads the UDC.
+    release_legacy_gadget(out, log);
 
     gm("");
     if !gw("/idVendor", "0x0525\n") {
