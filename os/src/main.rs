@@ -516,8 +516,12 @@ fn key_name(code: u16) -> &'static str {
     match code {
         2..=10 => "0-9",
         11 => "0",
-        28 => "CENTER",
-        102 => "HANGUP",
+        28 => "ENTER",
+        352 => "OK",
+        353 => "SELECT",
+        158 => "BACK",
+        122 => "ENDCALL",
+        231 => "CALL",
         103 => "UP",
         105 => "LEFT",
         106 => "RIGHT",
@@ -526,8 +530,6 @@ fn key_name(code: u16) -> &'static str {
         115 => "VOL+",
         116 => "POWER",
         139 => "MENU",
-        158 => "BACK",
-        231 => "CALL",
         _ => "?",
     }
 }
@@ -643,35 +645,33 @@ fn draw_signal(sc: &Screen, x: usize, y_base: usize, csq: i32) {
     }
 }
 
-fn draw_status(sc: &Screen, st: &Status) {
-    sc.clear(BG);
-
-    // top row: signal left, battery right
+/// The strip every screen shares: signal bars, network state, battery.
+fn draw_status_bar(sc: &Screen, st: &Status) {
     draw_signal(sc, 8, 40, st.csq);
     draw_battery_icon(sc, sc.w - 52, 14, st.batt, st.charging);
     if st.full {
-        sc.text(sc.w - 92, 18, b"FULL", 2, GOOD);
+        sc.text(sc.w - 100, 18, b"FULL", 2, GOOD);
     } else if st.charging {
-        sc.text(sc.w - 92, 18, b"CHG", 2, ACCENT);
+        sc.text(sc.w - 100, 18, b"CHG", 2, ACCENT);
     }
-
-    // network state, small
     if st.registered {
         sc.text(60, 20, b"LTE", 2, GOOD);
     } else {
         sc.text(60, 20, b"NOSIG", 2, BAD);
     }
+}
 
-    // clock
+fn draw_clock(sc: &Screen, st: &Status, y: usize, scale: usize) {
     let mut tbuf = [0u8; 24];
     let mut n = 0;
     n += fmt_pad2(st.hour, &mut tbuf[n..]);
     tbuf[n] = b':';
     n += 1;
     n += fmt_pad2(st.min, &mut tbuf[n..]);
-    sc.text_centered(66, &tbuf[..n], 6, FG);
+    sc.text_centered(y, &tbuf[..n], scale, FG);
+}
 
-    // date
+fn draw_date(sc: &Screen, st: &Status, y: usize, scale: usize) {
     let mut dbuf = [0u8; 24];
     let mut d = 0;
     d += fmt_u64(st.year.max(0) as u64, &mut dbuf[d..]);
@@ -681,70 +681,132 @@ fn draw_status(sc: &Screen, st: &Status) {
     dbuf[d] = b'-';
     d += 1;
     d += fmt_pad2(st.day.max(0) as u64, &mut dbuf[d..]);
-    sc.text_centered(122, &dbuf[..d], 2, DIM);
+    sc.text_centered(y, &dbuf[..d], scale, DIM);
+}
 
-    sc.rect(12, 148, sc.w - 24, 1, DIM);
+const MENU: [&[u8]; 2] = [b"SYSTEM", b"DISPLAY"];
+const SEL_BG: u32 = 0x00223848;
 
-    // battery detail
-    let mut b1 = [0u8; 24];
-    let mut k = 0;
-    k += copy(b"BATT ", &mut b1[k..]);
-    k += fmt_u64(st.batt.max(0) as u64, &mut b1[k..]);
-    k += copy(b"%", &mut b1[k..]);
-    sc.text(12, 162, &b1[..k], 3, FG);
+fn draw_home(sc: &Screen, st: &Status, sel: usize) {
+    draw_status_bar(sc, st);
+    draw_clock(sc, st, 54, 6);
+    draw_date(sc, st, 108, 2);
 
-    let mut b2 = [0u8; 24];
-    let mut k = 0;
-    k += copy(b"VOLT ", &mut b2[k..]);
-    if st.mv > 0 {
-        k += fmt_u64((st.mv / 1000).max(0) as u64, &mut b2[k..]);
-        k += copy(b".", &mut b2[k..]);
-        k += fmt_pad2(((st.mv % 1000) / 10).max(0) as u64, &mut b2[k..]);
-        k += copy(b"V", &mut b2[k..]);
-    } else {
-        k += copy(b"--", &mut b2[k..]);
+    sc.rect(12, 146, sc.w - 24, 1, DIM);
+
+    let mut y = 168;
+    for (i, item) in MENU.iter().enumerate() {
+        if i == sel {
+            sc.rect(12, y - 8, sc.w - 24, 34, SEL_BG);
+            sc.rect(12, y - 8, 4, 34, ACCENT);
+        }
+        sc.text(32, y, item, 3, if i == sel { FG } else { DIM });
+        y += 38;
     }
-    sc.text(12, 196, &b2[..k], 2, DIM);
 
-    let mut b3 = [0u8; 24];
-    let mut k = 0;
-    k += copy(b"TEMP ", &mut b3[k..]);
+    sc.text_centered(286, b"UP DOWN SELECT   OK OPEN", 1, DIM);
+    sc.text_centered(300, b"RED KEY EXITS TO ANDROID", 1, DIM);
+}
+
+fn draw_system(sc: &Screen, st: &Status) {
+    draw_status_bar(sc, st);
+    sc.text_centered(56, b"SYSTEM", 3, ACCENT);
+    sc.rect(12, 92, sc.w - 24, 1, DIM);
+
+    let mut y = 108;
+    let mut buf = [0u8; 28];
+
+    let mut k = copy(b"BATT  ", &mut buf);
+    k += fmt_u64(st.batt.max(0) as u64, &mut buf[k..]);
+    k += copy(b"%", &mut buf[k..]);
+    sc.text(16, y, &buf[..k], 2, FG);
+    y += 28;
+
+    let mut k = copy(b"VOLT  ", &mut buf);
+    if st.mv > 0 {
+        k += fmt_u64((st.mv / 1000).max(0) as u64, &mut buf[k..]);
+        k += copy(b".", &mut buf[k..]);
+        k += fmt_pad2(((st.mv % 1000) / 10).max(0) as u64, &mut buf[k..]);
+        k += copy(b"V", &mut buf[k..]);
+    } else {
+        k += copy(b"--", &mut buf[k..]);
+    }
+    sc.text(16, y, &buf[..k], 2, FG);
+    y += 28;
+
+    let mut k = copy(b"TEMP  ", &mut buf);
     if st.temp_dc != i64::MIN {
         let t = st.temp_dc;
         if t < 0 {
-            k += copy(b"-", &mut b3[k..]);
+            k += copy(b"-", &mut buf[k..]);
         }
-        let a = (t.abs()) as u64;
-        k += fmt_u64(a / 10, &mut b3[k..]);
-        k += copy(b".", &mut b3[k..]);
-        k += fmt_u64(a % 10, &mut b3[k..]);
-        k += copy(b"C", &mut b3[k..]);
+        let a = t.abs() as u64;
+        k += fmt_u64(a / 10, &mut buf[k..]);
+        k += copy(b".", &mut buf[k..]);
+        k += fmt_u64(a % 10, &mut buf[k..]);
+        k += copy(b"C", &mut buf[k..]);
     } else {
-        k += copy(b"--", &mut b3[k..]);
+        k += copy(b"--", &mut buf[k..]);
     }
-    sc.text(12, 220, &b3[..k], 2, DIM);
+    sc.text(16, y, &buf[..k], 2, FG);
+    y += 28;
 
-    // signal number and data link
-    let mut b4 = [0u8; 24];
-    let mut k = 0;
-    k += copy(b"SIG ", &mut b4[k..]);
+    let mut k = copy(b"SIG   ", &mut buf);
     if st.csq >= 0 && st.csq != 99 {
-        k += fmt_u64(st.csq as u64, &mut b4[k..]);
+        k += fmt_u64(st.csq as u64, &mut buf[k..]);
+        k += copy(b"/31", &mut buf[k..]);
     } else {
-        k += copy(b"--", &mut b4[k..]);
+        k += copy(b"--", &mut buf[k..]);
     }
-    k += copy(if st.link_up { b"  DATA" } else { b"  NODATA" }, &mut b4[k..]);
-    sc.text(12, 244, &b4[..k], 2, DIM);
+    sc.text(16, y, &buf[..k], 2, FG);
+    y += 28;
 
-    sc.text_centered(292, b"VOL BRIGHT  ANY KEY EXIT", 1, DIM);
+    let mut k = copy(b"NET   ", &mut buf);
+    k += copy(if st.registered { b"REG" } else { b"NOREG" }, &mut buf[k..]);
+    k += copy(if st.link_up { b" DATA" } else { b" NODATA" }, &mut buf[k..]);
+    sc.text(16, y, &buf[..k], 2, FG);
 
-    // Show the backlight value we believe we set. If the panel does not change
-    // while this number does, something else owns the backlight.
-    let mut b5 = [0u8; 24];
-    let mut k = 0;
-    k += copy(b"BL ", &mut b5[k..]);
-    k += fmt_u64(st.bright.max(0) as u64, &mut b5[k..]);
-    sc.text(sc.w - 40, 8, &b5[..k], 1, DIM);
+    sc.text_centered(294, b"BACK", 2, DIM);
+}
+
+fn draw_display(sc: &Screen, st: &Status, bright: i64) {
+    draw_status_bar(sc, st);
+    sc.text_centered(56, b"DISPLAY", 3, ACCENT);
+    sc.rect(12, 92, sc.w - 24, 1, DIM);
+
+    sc.text(16, 112, b"BRIGHTNESS", 2, FG);
+
+    let bx = 16usize;
+    let by = 152usize;
+    let bw = sc.w - 40;
+    let bh = 22usize;
+    sc.rect(bx, by, bw + 4, bh + 4, DIM);
+    sc.rect(bx + 2, by + 2, bw, bh, BG);
+    let fill = (bw as i64 * bright.clamp(0, 255) / 255) as usize;
+    sc.rect(bx + 2, by + 2, fill, bh, ACCENT);
+
+    let mut buf = [0u8; 24];
+    let n = fmt_u64(bright.max(0) as u64, &mut buf);
+    sc.text(bx + 2 + bw / 2 - 12, by + 30, &buf[..n], 2, FG);
+
+    sc.text_centered(240, b"LEFT RIGHT ADJUST", 2, DIM);
+    sc.text_centered(294, b"BACK", 2, DIM);
+}
+
+fn draw_app(sc: &Screen, st: &Status, screen: ScreenId, sel: usize, bright: i64) {
+    sc.clear(BG);
+    match screen {
+        ScreenId::Home => draw_home(sc, st, sel),
+        ScreenId::System => draw_system(sc, st),
+        ScreenId::Display => draw_display(sc, st, bright),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScreenId {
+    Home,
+    System,
+    Display,
 }
 
 fn copy(src: &[u8], dst: &mut [u8]) -> usize {
@@ -827,6 +889,8 @@ pub unsafe extern "C" fn _start() -> ! {
         .clamp(10, 255);
     let bright0 = bright;
     let mut quit = false;
+    let mut screen = ScreenId::Home;
+    let mut sel: usize = 0;
 
     loop {
         // Re-read the expensive things (modem) at most every 15s; clock and
@@ -848,7 +912,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
         if now != shown_sec {
             shown_sec = now;
-            draw_status(&sc, &cached);
+            draw_app(&sc, &cached, screen, sel, bright);
 
             // push our buffer into the back page, then flip to it
             let back = (front + 1) % pages;
@@ -880,6 +944,7 @@ pub unsafe extern "C" fn _start() -> ! {
                     log_event(ev.type_, ev.code, ev.value);
                     if ev.value == 1 {
                         match ev.code {
+                            // Volume is global: it works on every screen.
                             115 => {
                                 bright = (bright + 25).min(255);
                                 write_int(
@@ -894,6 +959,70 @@ pub unsafe extern "C" fn _start() -> ! {
                                     bright);
                                 shown_sec = -1;
                             }
+                            // Up / down move the menu selection.
+                            103 => {
+                                if screen == ScreenId::Home && sel > 0 {
+                                    sel -= 1;
+                                    shown_sec = -1;
+                                }
+                            }
+                            108 => {
+                                if screen == ScreenId::Home
+                                    && sel + 1 < MENU.len()
+                                {
+                                    sel += 1;
+                                    shown_sec = -1;
+                                }
+                            }
+                            // Left / right adjust brightness where it matters.
+                            105 => {
+                                if screen == ScreenId::Display {
+                                    bright = (bright - 25).max(20);
+                                    write_int(
+                                        b"/sys/class/leds/lcd-backlight/brightness\0",
+                                        bright);
+                                    shown_sec = -1;
+                                }
+                            }
+                            106 => {
+                                if screen == ScreenId::Display {
+                                    bright = (bright + 25).min(255);
+                                    write_int(
+                                        b"/sys/class/leds/lcd-backlight/brightness\0",
+                                        bright);
+                                    shown_sec = -1;
+                                }
+                            }
+                            // Center opens the selected item, and backs out of
+                            // a sub-screen. It never exits: leaving must be a
+                            // deliberate BACK or the red key.
+                            // The keypad's OK button reports KEY_OK (352), not
+                            // KEY_ENTER (28) - worth knowing before wondering
+                            // why "the center key does nothing".
+                            352 | 353 | 28 | 232 => {
+                                match screen {
+                                    ScreenId::Home => {
+                                        match sel {
+                                            0 => screen = ScreenId::System,
+                                            1 => screen = ScreenId::Display,
+                                            _ => {}
+                                        }
+                                    }
+                                    _ => screen = ScreenId::Home,
+                                }
+                                shown_sec = -1;
+                            }
+                            // Back leaves a sub-screen; on home it hands the
+                            // panel back to Android. ENDCALL does the same, like
+                            // the red key on any old phone.
+                            158 | 122 => {
+                                if screen == ScreenId::Home {
+                                    quit = true;
+                                } else {
+                                    screen = ScreenId::Home;
+                                    shown_sec = -1;
+                                }
+                            }
                             _ => {
                                 put(out, "vortex: exit on key ");
                                 put(out, key_name(ev.code));
@@ -903,8 +1032,10 @@ pub unsafe extern "C" fn _start() -> ! {
                                 put_num(out, now - t0);
                                 put(out, "s\n");
                                 quit = true;
-                                break;
                             }
+                        }
+                        if quit {
+                            break;
                         }
                     }
                 }
