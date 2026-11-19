@@ -72,6 +72,13 @@ def open_and_handshake(port):
         reply = ser.read(8)
         if reply.startswith(INVERTED):
             return ser
+        # A plain echo of the magic is not a failure: it means this preloader is
+        # already past the handshake and sitting in download mode waiting for a
+        # download agent (another session got here first). Holding the link open
+        # in that state prevents the boot exactly the same way, so it is a valid
+        # hold -- refusing it leaves the holder spinning while the phone resets.
+        if reply.startswith(MAGIC):
+            return ser
         print(f"    {port}: reply {reply.hex() or '(nothing)'} -> no match", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"    {port}: handshake io failed: {exc}", flush=True)
