@@ -49,6 +49,9 @@ MAGIC = b"\xa0\x0a\x50\x05"
 INVERTED = bytes(~b & 0xFF for b in MAGIC)
 MARKERS = ("mtk", "mediatek", "preloader")
 
+# How many consecutive failed opens before telling the user the port is wedged.
+MISSES_BEFORE_WARNING = 40
+
 
 def _reg_ports():
     """COM ports straight from the registry.
@@ -187,6 +190,7 @@ def main():
     last_report = start
     liveness = {}
     held_total = [0.0]  # accumulated seconds actually held, for a real duty cycle
+    misses = 0          # consecutive failed open attempts, for backoff
     try:
         while time.monotonic() - start < duration:
             if ser is None:
@@ -200,8 +204,19 @@ def main():
                               f"(hold #{holds})", flush=True)
                         break
                 else:
-                    time.sleep(0.02)
+                    # If the port will not open at all, retrying at full speed
+                    # just floods the log without changing the outcome. The usual
+                    # cause is a wedged USB stack after a DA session
+                    # (PermissionError 13 / "cannot configure port"), which only
+                    # a physical replug clears -- so back off and say so once.
+                    misses += 1
+                    if misses == MISSES_BEFORE_WARNING:
+                        print("    cannot open the port; if this persists, the "
+                              "USB stack is wedged -- replug the cable",
+                              flush=True)
+                    time.sleep(min(0.02 * (1 + misses // 20), 0.5))
                     continue
+                misses = 0
             else:
                 if not still_alive(ser, port, liveness):
                     held = time.monotonic() - (held_since or time.monotonic())
