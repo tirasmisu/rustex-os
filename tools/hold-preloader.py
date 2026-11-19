@@ -50,10 +50,45 @@ INVERTED = bytes(~b & 0xFF for b in MAGIC)
 MARKERS = ("mtk", "mediatek", "preloader")
 
 
+def _reg_ports():
+    """COM ports straight from the registry.
+
+    list_ports.comports() enumerates PnP devices and can take hundreds of ms,
+    which is most of the window this script is trying to catch. On a phone that
+    is resetting every ~20 s the preloader is only up for a moment, so that
+    latency is the difference between catching it and never catching it at all.
+    Reading SERIALCOMM costs microseconds. (Same approach as tools/mtk-run.py.)
+    """
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DEVICEMAP\SERIALCOMM") as key:
+            found, i = [], 0
+            while True:
+                try:
+                    _name, value, _type = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                i += 1
+                if isinstance(value, str) and value.upper().startswith("COM"):
+                    found.append(value.upper())
+            return found
+    except OSError:
+        return []
+
+
 def mtk_ports():
-    return [p for p in list_ports.comports()
-            if any(m in (p.description or "").lower() for m in MARKERS)
-            or any(m in (p.hwid or "").lower() for m in MARKERS)]
+    ports = [p.device for p in list_ports.comports()
+             if any(m in (p.description or "").lower() for m in MARKERS)
+             or any(m in (p.hwid or "").lower() for m in MARKERS)]
+    # The registry also lists ports whose PnP description does not look like
+    # MediaTek, and returns them instantly. Opening a stale entry just raises.
+    for name in _reg_ports():
+        if name not in ports:
+            ports.append(name)
+    return ports
 
 
 def open_and_handshake(port):
@@ -122,10 +157,10 @@ def main():
     try:
         while time.monotonic() - start < duration:
             if ser is None:
-                for p in mtk_ports():
-                    got = open_and_handshake(p.device)
+                for name in mtk_ports():
+                    got = open_and_handshake(name)
                     if got is not None:
-                        ser, port = got, p.device
+                        ser, port = got, name
                         holds += 1
                         held_since = time.monotonic()
                         print(f"[{(held_since - start):7.1f}s] held on {port} "
