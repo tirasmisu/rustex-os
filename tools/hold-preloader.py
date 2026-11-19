@@ -47,7 +47,16 @@ from serial.tools import list_ports
 
 MAGIC = b"\xa0\x0a\x50\x05"
 INVERTED = bytes(~b & 0xFF for b in MAGIC)
-MARKERS = ("mtk", "mediatek", "preloader")
+# "vid_0e8d" is matched against the hwid string, which survives a change of
+# device *description*. Windows renames this node between preloader stages, and
+# matching only the description made the holder declare a live device dead.
+MARKERS = ("mtk", "mediatek", "preloader", "vid_0e8d", "vid:pid=0e8d")
+
+# GET_TARGET_CONFIG. Read-only, idempotent, and every preloader implements it:
+# the payload is six bytes of capability flags that nothing here acts on. Its
+# only job is to be a command, so the preloader's watchdog sees traffic.
+KEEPALIVE = b"\x00\x00\x00\xd8"
+KEEPALIVE_EVERY = 15.0
 
 # How many consecutive failed opens before telling the user the port is wedged.
 MISSES_BEFORE_WARNING = 40
@@ -97,6 +106,31 @@ def mtk_ports():
 def _ascii(data):
     """Printable rendering of a short reply, for diagnosing banners."""
     return "".join(chr(b) if 32 <= b < 127 else "." for b in data)
+
+
+def keepalive(ser):
+    """Send one harmless command so the preloader's watchdog stays fed.
+
+    A hold that is merely *open* is not a hold that lasts: measured on this unit
+    the link dropped after 208 s with no traffic, which is the preloader timing
+    out and handing off -- i.e. exactly the boot the hold exists to prevent.
+
+    Returns True if the device echoed the command, False if it did not, but a
+    False is not proof of death (the preloader echoes anything once it is past
+    the handshake); the caller only uses True to refresh its own bookkeeping.
+    """
+    try:
+        ser.write(KEEPALIVE)
+        ser.flush()
+        reply = ser.read(4)
+        if reply != KEEPALIVE:
+            return False
+        # Swallow the six-byte target-config payload so it cannot be mistaken
+        # for a handshake reply later.
+        ser.read(6)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def open_and_handshake(port):
@@ -210,6 +244,9 @@ def main():
 
     last_report = start
     liveness = {}
+    last_ping = time.monotonic()
+    pings = 0
+    ping_fail = 0
     held_total = [0.0]  # accumulated seconds actually held, for a real duty cycle
     misses = 0          # consecutive failed open attempts, for backoff
     try:
@@ -255,6 +292,21 @@ def main():
                     ser, port = None, None
                     time.sleep(0.05)
                     continue
+                # Feed the watchdog. Without this the preloader times out after
+                # a few minutes and hands off to LK, which is the boot we are
+                # holding it back from.
+                now = time.monotonic()
+                if now - last_ping >= KEEPALIVE_EVERY:
+                    last_ping = now
+                    if keepalive(ser):
+                        pings += 1
+                        ping_fail = 0
+                    else:
+                        ping_fail += 1
+                        if ping_fail in (5, 20):
+                            print(f"    keep-alive not echoed ({ping_fail}x) -- "
+                                  "device may be past the command state",
+                                  flush=True)
                 time.sleep(0.25)
 
             now = time.monotonic()
@@ -263,7 +315,7 @@ def main():
                 held = now - held_since if held_since else 0.0
                 duty = (held_total[0] + held) / (now - start) * 100
                 print(f"[{(now - start):7.1f}s] still holding {port} "
-                      f"for {held:.0f}s, {resets} reset(s), "
+                      f"for {held:.0f}s, {resets} reset(s), {pings} ping(s), "
                       f"duty {duty:.0f}%", flush=True)
     except KeyboardInterrupt:
         print("\nstopped by user", flush=True)

@@ -185,12 +185,37 @@ def show_status():
 # --------------------------------------------------------------------------
 # the two states
 
+def _hold_log_size():
+    try:
+        return os.path.getsize(HOLD_LOG)
+    except OSError:
+        return 0
+
+
+def holds_recorded_since(offset):
+    """True if a new 'held on' line appeared in hold.log after byte `offset`.
+
+    Presence of the preloader device is *not* proof of a hold: the phone
+    enumerates whether or not anyone is holding it, and the wedge state leaves
+    the node bound while the port refuses to open. Only the holder's own
+    "held on <port>" line means the link was actually taken.
+    """
+    try:
+        with open(HOLD_LOG, "r", encoding="utf-8", errors="replace") as fh:
+            fh.seek(offset)
+            fresh = fh.read()
+    except OSError:
+        return False
+    return "held on" in fresh
+
+
 def ensure_held(timeout=120):
-    """Get to a single live holder, or report that the phone is not there."""
+    """Get to a single live holder that has really taken the port."""
     pids = holders()
     if len(pids) > 1:
         kill(pids[1:])
         pids = pids[:1]
+    before = _hold_log_size()
     if not pids:
         try:
             proc = spawn_holder()
@@ -198,10 +223,27 @@ def ensure_held(timeout=120):
         except Exception as exc:  # noqa: BLE001
             say(f"holder spawn failed: {exc}")
             return False
-        time.sleep(4)
-    # A holder that is running but has not caught the port means the phone is
-    # absent (unplugged) -- waiting on the port is not something we can fake.
-    return wait_MTK(timeout)
+    else:
+        # A holder that is already running may have taken the port before we
+        # looked, so accept its existing hold rather than waiting for a new line.
+        if "held" in tail_hold_state():
+            return True
+
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if holds_recorded_since(before) or "holding" in tail_hold_state():
+            return True
+        time.sleep(1.0)
+    return False
+
+
+def tail_hold_state():
+    """Last few lines of hold.log, for a coarse 'is it holding' read."""
+    try:
+        with open(HOLD_LOG, "r", encoding="utf-8", errors="replace") as fh:
+            return "".join(fh.readlines()[-3:])
+    except OSError:
+        return ""
 
 
 def probe():
