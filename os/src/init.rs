@@ -432,7 +432,15 @@ const GADGET: &[u8] = b"/sys/kernel/config/usb_gadget/vx";
 /// phone cannot charge, which defeats the entire purpose of this stub.
 ///
 /// Re-enable only with a healthy battery, so a brownout is ruled out.
-const ENABLE_GADGET: bool = false;
+///
+/// Default off, but overridable at build time with `VORTEX_GADGET=1` so the
+/// telemetry and silent variants can both be built from one source tree
+/// without editing this constant (and without risking a bad edit surviving
+/// into a flash).
+// `str` cannot be compared in a const, so this keys on the variable being
+// *set*, not on its value: build with VORTEX_GADGET=1 and leave it unset
+// otherwise. Do not use VORTEX_GADGET=0 expecting the silent build.
+const ENABLE_GADGET: bool = option_env!("VORTEX_GADGET").is_some();
 
 /// How many times to start the telemetry child before giving up. A gadget that
 /// faults deterministically must not be respawned forever.
