@@ -71,6 +71,14 @@ EDITS = [
     ("slub_debug=OFZPU", " " * len("slub_debug=OFZPU")),
     # Page-owner tracking: a stack trace per page allocation.
     ("page_owner=on", " " * len("page_owner=on")),
+    # THE BIG ONE. `console=tty0` binds the kernel console to the framebuffer,
+    # which makes the kernel initialise MTK_FB and drive the panel and its
+    # backlight during boot (CONFIG_FB=y, CONFIG_MTK_FB=y,
+    # CONFIG_DRM_FBDEV_EMULATION=y in this build). Panel plus backlight is
+    # 100-200 mA -- more than a nearly empty cell can give without sagging, and
+    # it lands at a fixed point in boot, which is why every failed attempt died
+    # after the same ~20 s. A charging stub has no reason to draw anything.
+    ("console=tty0", " " * len("console=tty0")),
 ]
 
 

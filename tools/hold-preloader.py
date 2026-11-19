@@ -247,6 +247,8 @@ def main():
     last_ping = time.monotonic()
     pings = 0
     ping_fail = 0
+    down_since = None      # when the preloader last vanished, for boot-attempt time
+    boot_times = []        # seconds each failed boot survived before the reset
     held_total = [0.0]  # accumulated seconds actually held, for a real duty cycle
     misses = 0          # consecutive failed open attempts, for backoff
     try:
@@ -258,8 +260,20 @@ def main():
                         ser, port = got, name
                         holds += 1
                         held_since = time.monotonic()
+                        gap = (held_since - down_since) if down_since else None
+                        note = ""
+                        if gap is not None:
+                            # How long the phone was away is how long its
+                            # *failed boot attempt* lasted (LK plus the kernel
+                            # up to the reset). That duration is a proxy for
+                            # cell health that needs no DA session: a flatter
+                            # cell collapses earlier, so if this number grows
+                            # over the night, charge is accumulating.
+                            boot_times.append(gap)
+                            note = f", last boot attempt lasted {gap:.1f}s"
                         print(f"[{(held_since - start):7.1f}s] held on {port} "
-                              f"(hold #{holds})", flush=True)
+                              f"(hold #{holds}{note})", flush=True)
+                        down_since = None
                         break
                 else:
                     # If the port will not open at all, retrying at full speed
@@ -290,6 +304,7 @@ def main():
                     except Exception:  # noqa: BLE001
                         pass
                     ser, port = None, None
+                    down_since = time.monotonic()
                     time.sleep(0.05)
                     continue
                 # Feed the watchdog. Without this the preloader times out after
@@ -314,9 +329,14 @@ def main():
                 last_report = now
                 held = now - held_since if held_since else 0.0
                 duty = (held_total[0] + held) / (now - start) * 100
+                if boot_times:
+                    lo, hi = min(boot_times), max(boot_times)
+                    trend = f", boot attempt {lo:.1f}-{hi:.1f}s ({len(boot_times)}x)"
+                else:
+                    trend = ""
                 print(f"[{(now - start):7.1f}s] still holding {port} "
                       f"for {held:.0f}s, {resets} reset(s), {pings} ping(s), "
-                      f"duty {duty:.0f}%", flush=True)
+                      f"duty {duty:.0f}%{trend}", flush=True)
     except KeyboardInterrupt:
         print("\nstopped by user", flush=True)
     finally:
