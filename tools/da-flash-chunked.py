@@ -110,7 +110,7 @@ def park_preloader(timeout=180):
 
 
 def connect():
-    """One DA session. Returns (da, pagesize, boot_base) or (None, ...)."""
+    """One DA session. Returns (da, pagesize, boot_base) or None."""
     os.environ["MTK_SKIP_HANDSHAKE"] = "1"
     from mtkclient.config.mtk_config import MtkConfig
     from mtkclient.Library.mtk_class import Mtk
@@ -132,10 +132,12 @@ def connect():
         except Exception:  # noqa: BLE001
             pass
     if mtk.config.target_config is None:
+        close_session(mtk, None)
         return None
     mtk = handler.configure_da(mtk)
     da = getattr(getattr(mtk, "daloader", None), "da", None)
     if da is None:
+        close_session(mtk, None)
         return None
     data, gpt = mtk.daloader.get_gpt()
     base = None
@@ -144,8 +146,34 @@ def connect():
             base = p.sector * mtk.daloader.config.pagesize
             break
     if base is None:
+        close_session(mtk, da)
         return None
-    return da, mtk.daloader.config.pagesize, base
+    return da, mtk.daloader.config.pagesize, base, mtk
+
+
+def close_session(mtk, da):
+    """Release the DA *and the COM port*.
+
+    Without this the port stays owned by this process after a session, and the
+    holder that is supposed to park the preloader then fails with "The requested
+    resource is in use" -- the flasher blocking itself. Every failure path has to
+    come through here.
+    """
+    if da is not None:
+        for name in ("close", "shutdown"):
+            try:
+                getattr(da, name)()
+                break
+            except Exception:  # noqa: BLE001
+                continue
+    port = getattr(mtk, "port", None)
+    for target, name in ((port, "close"), (getattr(port, "cdc", None), "close")):
+        if target is None:
+            continue
+        try:
+            getattr(target, name)()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def read(da, addr, length):
@@ -200,7 +228,7 @@ def main():
                 say(f"  {off:#09x}: no DA session, will retry")
                 still.append(off)
                 continue
-            da, pagesize, base = sess
+            da, pagesize, base, mtk = sess
             try:
                 have = read(da, base + off, len(want))
                 if have == want:
@@ -227,12 +255,9 @@ def main():
                 say(f"  {off:#09x}: da error {str(exc)[:90]}")
                 still.append(off)
             finally:
-                # Drop the session so the next chunk starts fresh; the DA does
-                # not survive long here anyway.
-                try:
-                    da.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                # Release the port, not just the DA: the holder needs it back to
+                # park the preloader for the next chunk and to keep charging.
+                close_session(mtk, da)
         pending = still
         if pending:
             say(f"{len(pending)} chunk(s) still pending")
