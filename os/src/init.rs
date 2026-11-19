@@ -50,9 +50,12 @@ unsafe fn sys5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -> is
     r
 }
 
+const SYS_EXIT: usize = 1;
+const SYS_FORK: usize = 2;
 const SYS_READ: usize = 3;
 const SYS_WRITE: usize = 4;
 const SYS_CLOSE: usize = 6;
+const SYS_WAIT4: usize = 114;
 const SYS_GETPID: usize = 20;
 const SYS_MOUNT: usize = 21;
 const SYS_MKDIR: usize = 39;
@@ -62,7 +65,8 @@ const SYS_GETDENTS64: usize = 217;
 const SYS_CLOCK_GETTIME: usize = 263;
 const SYS_OPENAT: usize = 322;
 const SYS_SYMLINKAT: usize = 362;
-const SYS_EXIT: usize = 1;
+
+const WNOHANG: usize = 1;
 
 const AT_FDCWD: usize = (-100isize) as usize;
 const O_RDONLY: usize = 0;
@@ -167,9 +171,15 @@ pub extern "C" fn rust_eh_personality() {}
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    // PID 1 must not die, and this builds with panic=abort. Do not exit: spin.
+    // PID 1 must not die, and this builds with panic=abort, so it sleeps rather
+    // than spinning (a hot loop here would out-drain Android). A *child* should
+    // exit instead: that lets the parent reap it and stop respawning a path that
+    // only ever panics.
     unsafe {
         let _ = sys3(SYS_WRITE, 2, cstr(b"vortex-init: panic\n") as usize, 20);
+        if sys3(SYS_GETPID, 0, 0, 0) > 1 {
+            sys3(SYS_EXIT, 1, 0, 0);
+        }
     }
     loop {
         sleep_ms(1000);
@@ -309,6 +319,87 @@ const STATUS: &[u8] = b"/sys/class/power_supply/battery/status\0";
 const CHARGE_NOW: &[u8] = b"/sys/class/power_supply/battery/charge_counter\0";
 const TEMP: &[u8] = b"/sys/class/power_supply/battery/temp\0";
 
+// ---------------------------------------------------------------- telemetry
+
+/// One fuel-gauge reading. Read once, then formatted to every open sink, so the
+/// parent and the gadget child cannot drift apart in format.
+struct Sample {
+    cap: i64,
+    uv: i64,
+    ua: i64,
+    cc: i64,
+    temp: i64,
+    st: [u8; 32],
+    slen: usize,
+}
+
+fn take_sample() -> Sample {
+    let mut st = [0u8; 32];
+    let n = read_file_bytes(STATUS, &mut st);
+    let mut slen = n;
+    while slen > 0 && (st[slen - 1] == b'\n' || st[slen - 1] == b'\r') {
+        slen -= 1;
+    }
+    Sample {
+        cap: read_int(CAPACITY, -1),
+        uv: read_int(VOLTAGE, -1),
+        ua: read_int(CURRENT, i64::MIN),
+        cc: read_int(CHARGE_NOW, i64::MIN),
+        temp: read_int(TEMP, i64::MIN),
+        st,
+        slen,
+    }
+}
+
+/// `VX <secs>s cap=.. V=.. I=.. cc=.. t=.. <status>` for a serial sink, and a
+/// prefixed variant for the console. The stability of this shape is the whole
+/// contract with `tools/read-stub-telemetry.ps1`.
+fn report(fd: isize, iter: u64, out: isize, s: &Sample) {
+    if fd < 0 {
+        return;
+    }
+    if fd != out {
+        put(fd, "VX ");
+        put_num(fd, iter as i64 * 10);
+        put(fd, "s ");
+    } else {
+        put(fd, "[vx-init] ");
+    }
+    put(fd, "cap=");
+    put_num(fd, s.cap);
+    put(fd, " V=");
+    if s.uv > 0 {
+        put_num(fd, s.uv / 1000);
+    } else {
+        put(fd, "?");
+    }
+    put(fd, " I=");
+    if s.ua != i64::MIN {
+        put_num(fd, s.ua / 1000);
+    } else {
+        put(fd, "?");
+    }
+    put(fd, " cc=");
+    if s.cc != i64::MIN {
+        put_num(fd, s.cc);
+    } else {
+        put(fd, "?");
+    }
+    put(fd, " t=");
+    if s.temp != i64::MIN {
+        put_num(fd, s.temp);
+    } else {
+        put(fd, "?");
+    }
+    put(fd, " ");
+    if s.slen > 0 {
+        unsafe { write_fd(fd, &s.st[..s.slen]) };
+    } else {
+        put(fd, "?");
+    }
+    put_u8(fd, b'\n');
+}
+
 // ---------------------------------------------------------------- USB gadget
 //
 // Android normally owns the USB controller, so nothing is bound when it does not
@@ -321,6 +412,31 @@ const TEMP: &[u8] = b"/sys/class/power_supply/battery/temp\0";
 // to achieve something a serial port already does.
 
 const GADGET: &[u8] = b"/sys/kernel/config/usb_gadget/vx";
+
+/// Kill switch for the USB telemetry gadget.
+///
+/// USB telemetry. Runs in a forked child, never in PID 1.
+///
+/// OFF, and this is now a measured conclusion rather than a guess. Two builds
+/// were tested on hardware on 2026-11-18:
+///
+///   * gadget disabled  -> 1 preloader reset in 170 s (settles, charges)
+///   * gadget in PID 1  -> 13 resets in 170 s (panic loop)
+///   * gadget in a fork -> 6 resets in 100 s
+///
+/// The fork case is the informative one: isolating the risky work in a child
+/// changed nothing, so this is NOT a PID-1 task death. It is either a kernel
+/// panic_on_oops inside the musb/configfs path -- a task kill cannot contain
+/// that -- or VBUS brownout, where bringing the PHY up on a 1% battery sags the
+/// supply and resets the PMIC. Neither is fixable from userspace, and a looping
+/// phone cannot charge, which defeats the entire purpose of this stub.
+///
+/// Re-enable only with a healthy battery, so a brownout is ruled out.
+const ENABLE_GADGET: bool = false;
+
+/// How many times to start the telemetry child before giving up. A gadget that
+/// faults deterministically must not be respawned forever.
+const GADGET_MAX_TRIES: u32 = 3;
 
 /// Write `val` to the gadget's `suffix` attribute, e.g. ("/idVendor", "0x0525").
 fn gw(suffix: &str, val: &str) -> bool {
@@ -435,7 +551,7 @@ fn udc_name(buf: &mut [u8]) -> Option<usize> {
 /// (2026-11-18): verified image, no USB device, no telemetry.
 fn release_legacy_gadget(out: isize, log: isize) {
     if write_str(b"/sys/class/android_usb/android0/enable\0", "0\n") {
-        say(out, log, "vortex-init: released android_usb gadget\n");
+        unsafe { say(out, log, "vortex-init: released android_usb gadget\n") };
     }
 }
 
@@ -450,7 +566,7 @@ fn setup_gadget(out: isize, log: isize) -> bool {
 
     gm("");
     if !gw("/idVendor", "0x0525\n") {
-        say(out, log, "vortex-init: gadget: no configfs (telemetry off)\n");
+        unsafe { say(out, log, "vortex-init: gadget: no configfs (telemetry off)\n") };
         return false;
     }
     // 0x0525/0xa4a7 is the Linux-USB serial gadget id; Windows binds its inbox
@@ -472,7 +588,11 @@ fn setup_gadget(out: isize, log: isize) -> bool {
     gw("/configs/c.1/MaxPower", "500\n");
 
     gm("/functions/acm.GS0\0");
-    symlink_path("functions/acm.GS0", "/configs/c.1/acm.GS0\0");
+    // Configfs resolves this target relative to the *config* directory
+    // (usb_gadget/vx/configs/c.1/), so it must climb two levels back to the
+    // gadget root. A target of "functions/acm.GS0" dangles -> UDC bind fails
+    // and no serial device ever appears.
+    symlink_path("../../functions/acm.GS0", "/configs/c.1/acm.GS0\0");
 
     let mut name = [0u8; 64];
     let mut len = None;
@@ -504,12 +624,68 @@ fn setup_gadget(out: isize, log: isize) -> bool {
     ubuf[len] = b'\n';
     let path = b"/sys/kernel/config/usb_gadget/vx/UDC\0";
     if !write_str(path, core::str::from_utf8(&ubuf[..len + 1]).unwrap_or("")) {
-        say(out, log, "vortex-init: gadget: bind failed (telemetry off)\n");
+        unsafe { say(out, log, "vortex-init: gadget: bind failed (telemetry off)\n") };
         return false;
     }
 
-    say(out, log, "vortex-init: gadget bound, CDC-ACM on COM port\n");
+    unsafe { say(out, log, "vortex-init: gadget bound, CDC-ACM on COM port\n") };
     true
+}
+
+/// Child half of the telemetry split: own the gadget, publish samples, never
+/// return. Every step here is allowed to fault; the parent keeps charging.
+fn gadget_child(out: isize, log: isize) -> ! {
+    unsafe {
+        if !setup_gadget(out, log) {
+            sleep_ms(120_000);
+            sys3(SYS_EXIT, 0, 0, 0);
+        }
+        let tty = open(b"/dev/ttyGS0\0", O_WRONLY, 0);
+        if tty < 0 {
+            say(out, log, "vortex-init: ttyGS0 unavailable\n");
+            sleep_ms(120_000);
+            sys3(SYS_EXIT, 0, 0, 0);
+        }
+        say(out, log, "vortex-init: telemetry on ttyGS0\n");
+
+        let mut n: u64 = 0;
+        loop {
+            let s = take_sample();
+            report(tty, n, -1, &s);
+            n += 1;
+            sleep_ms(10_000);
+        }
+    }
+}
+
+/// Fork the telemetry child. Returns its pid, or -1 when fork is unavailable --
+/// in which case telemetry is simply off and charging is untouched.
+fn spawn_gadget_child(out: isize, log: isize) -> isize {
+    unsafe {
+        let pid = sys3(SYS_FORK, 0, 0, 0);
+        if pid == 0 {
+            gadget_child(out, log);
+        }
+        if pid < 0 {
+            say(out, log, "vortex-init: fork failed, telemetry off\n");
+        }
+        pid
+    }
+}
+
+/// Non-blocking reap. True when `pid` has exited.
+fn reap_nohang(pid: isize) -> bool {
+    let mut status: i32 = 0;
+    let r = unsafe {
+        sys4(
+            SYS_WAIT4,
+            pid as usize,
+            &mut status as *mut i32 as usize,
+            WNOHANG,
+            0,
+        )
+    };
+    r == pid
 }
 
 // ---------------------------------------------------------------- entry
@@ -570,15 +746,16 @@ pub unsafe extern "C" fn _start() -> ! {
     // nothing to show.
     write_str(BACKLIGHT, "0\n");
 
-    // Live telemetry over USB. Opened after binding, and re-opened lazily below
-    // if it was not available yet.
-    let mut tty: isize = -1;
-    if pid1 && setup_gadget(out, log) {
-        tty = open(b"/dev/ttyGS0\0", O_WRONLY, 0);
-        if tty >= 0 {
-            say(out, log, "vortex-init: /dev/ttyGS0 open\n");
-        } else {
-            say(out, log, "vortex-init: WARNING ttyGS0 not open\n");
+    // Live telemetry over USB, in a forked child. The parent never touches
+    // configfs: that is exactly where the PID-1 panic came from.
+    let tty: isize = -1;
+    let mut gadget_pid: isize = -1;
+    let mut gadget_tries: u32 = 0;
+    if pid1 && ENABLE_GADGET {
+        gadget_pid = spawn_gadget_child(out, log);
+        if gadget_pid > 0 {
+            gadget_tries += 1;
+            say(out, log, "vortex-init: telemetry child started\n");
         }
     }
 
@@ -601,78 +778,31 @@ pub unsafe extern "C" fn _start() -> ! {
         write_str(WAKE_LOCK, "vx-init\n");
         write_str(BACKLIGHT, "0\n");
 
-        // Late bind/retry: the USB controller may not have been ready above, and
-        // whichever driver owns musb-hdrc may release it late. Retried every
-        // minute or so rather than every pass, so a permanently busy UDC does not
-        // mean rewriting the whole gadget tree 8,640 times.
-        if pid1 && tty < 0 && iter % 6 == 0 {
-            if setup_gadget(out, log) {
-                tty = open(b"/dev/ttyGS0\0", O_WRONLY, 0);
+        // Reap the telemetry child, and respawn it a bounded number of times.
+        // A dead child means the gadget faulted; the charging loop is untouched
+        // by that, which is the entire point of the split.
+        if pid1 && ENABLE_GADGET {
+            if gadget_pid > 0 && iter % 6 == 0 && reap_nohang(gadget_pid) {
+                gadget_pid = -1;
+                say(out, log, "vortex-init: telemetry child exited\n");
+            }
+            if gadget_pid < 0 && gadget_tries < GADGET_MAX_TRIES && iter % 12 == 0 {
+                gadget_pid = spawn_gadget_child(out, log);
+                if gadget_pid > 0 {
+                    gadget_tries += 1;
+                }
             }
         }
 
-        let cap = read_int(CAPACITY, -1);
-        let uv = read_int(VOLTAGE, -1);
-        let ua = read_int(CURRENT, i64::MIN);
-        let cc = read_int(CHARGE_NOW, i64::MIN);
-        let temp = read_int(TEMP, i64::MIN);
-        let mut st = [0u8; 32];
-        let n = read_file_bytes(STATUS, &mut st);
-        let mut slen = n;
-        while slen > 0 && (st[slen - 1] == b'\n' || st[slen - 1] == b'\r') {
-            slen -= 1;
-        }
+        let sample = take_sample();
 
         // One line, repeated to every sink that is open. Format is stable so a
         // host-side parser can rely on it.
-        let mut sinks = [out, tty, pmsg, log];
+        let sinks = [out, tty, pmsg, log];
         let mut si = 0;
         while si < sinks.len() {
-            let fd = sinks[si];
+            report(sinks[si], iter, out, &sample);
             si += 1;
-            if fd < 0 {
-                continue;
-            }
-            if fd != out {
-                put(fd, "VX ");
-                put_num(fd, iter as i64 * 10);
-                put(fd, "s ");
-            } else {
-                put(fd, "[vx-init] ");
-            }
-            put(fd, "cap=");
-            put_num(fd, cap);
-            put(fd, " V=");
-            if uv > 0 {
-                put_num(fd, uv / 1000);
-            } else {
-                put(fd, "?");
-            }
-            put(fd, " I=");
-            if ua != i64::MIN {
-                put_num(fd, ua / 1000);
-            } else {
-                put(fd, "?");
-            }
-            put(fd, " cc=");
-            if cc != i64::MIN {
-                put_num(fd, cc);
-            } else {
-                put(fd, "?");
-            }
-            put(fd, " t=");
-            if temp != i64::MIN {
-                put_num(fd, temp);
-            } else {
-                put(fd, "?");
-            }
-            put(fd, " ");
-            if slen > 0 {
-                write_fd(fd, &st[..slen]);
-            } else {
-                put(fd, "?");
-            }
-            put_u8(fd, b'\n');
         }
 
         iter += 1;

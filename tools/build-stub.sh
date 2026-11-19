@@ -19,7 +19,10 @@ BASE=${BASE:-build/boot_a.usb1500.img}
 OUT=${OUT:-build/boot_a.stub.img}
 
 echo "== building vortex-init =="
-( cd os && cargo build --release --bin vortex-init 2>&1 | tail -3 )
+# pipefail matters: `| tail -3` returns tail's status, so a cargo failure used to
+# be swallowed and the script happily packed the *previous* binary into the
+# image and then declared "validation complete". That shipped a stale stub once.
+( cd os && set -o pipefail && cargo build --release --bin vortex-init 2>&1 | tail -3 )
 
 BIN=os/target/armv7-unknown-linux-gnueabihf/release/vortex-init
 [ -f "$BIN" ] || { echo "missing $BIN"; exit 1; }
