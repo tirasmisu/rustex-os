@@ -94,6 +94,11 @@ def mtk_ports():
     return ports
 
 
+def _ascii(data):
+    """Printable rendering of a short reply, for diagnosing banners."""
+    return "".join(chr(b) if 32 <= b < 127 else "." for b in data)
+
+
 def open_and_handshake(port):
     """Claim the preloader. Returns the open port, or None if it did not answer."""
     try:
@@ -105,19 +110,35 @@ def open_and_handshake(port):
         ser.dtr = True
         ser.rts = True
         ser.reset_input_buffer()
-        ser.write(MAGIC)
-        ser.flush()
-        reply = ser.read(8)
-        if reply.startswith(INVERTED):
-            return ser
-        # A plain echo of the magic is not a failure: it means this preloader is
-        # already past the handshake and sitting in download mode waiting for a
-        # download agent (another session got here first). Holding the link open
-        # in that state prevents the boot exactly the same way, so it is a valid
-        # hold -- refusing it leaves the holder spinning while the phone resets.
-        if reply.startswith(MAGIC):
-            return ser
-        print(f"    {port}: reply {reply.hex() or '(nothing)'} -> no match", flush=True)
+        # Retry the magic inside the window. The preloader announces itself with
+        # the ASCII banner "READY" before it listens for the magic, so a single
+        # write usually lands on that banner instead of the handshake and gets
+        # 52 45 41 44 59 back. Giving up there meant the holder never took a
+        # phone that was resetting every ~23 s even though it *was* catching the
+        # port in time -- mtk-run.py retries for the same reason.
+        last_reply = b""
+        for _ in range(10):
+            ser.write(MAGIC)
+            ser.flush()
+            reply = ser.read(8)
+            if reply.startswith(INVERTED):
+                return ser
+            # A plain echo of the magic is not a failure: it means this preloader
+            # is already past the handshake and sitting in download mode waiting
+            # for a download agent. Holding the link open in that state prevents
+            # the boot exactly the same way.
+            if reply.startswith(MAGIC):
+                return ser
+            last_reply = reply or last_reply
+            # Drop any banner text so the next attempt starts clean.
+            try:
+                ser.reset_input_buffer()
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.02)
+        if last_reply:
+            print(f"    {port}: reply {last_reply.hex()} ({_ascii(last_reply)}) "
+                  "-> no match", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"    {port}: handshake io failed: {exc}", flush=True)
     try:
