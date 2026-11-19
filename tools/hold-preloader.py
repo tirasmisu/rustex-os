@@ -124,18 +124,49 @@ def open_and_handshake(port):
     return None
 
 
-def still_alive(ser, port):
-    """True while the device is still there and the link is open.
+def present_ports():
+    """Ports whose PnP device is *currently* present.
 
-    A held preloader sends nothing, so silence is normal. Only a closed handle or
-    a vanished COM node means the device reset.
+    Deliberately built only from list_ports.comports(), which enumerates live PnP
+    devices: unlike _reg_ports(), it does not report a COM number that has
+    outlived its device. That distinction is the whole point -- see
+    still_alive().
+    """
+    return [p.device for p in list_ports.comports()
+            if any(m in (p.description or "").lower() for m in MARKERS)
+            or any(m in (p.hwid or "").lower() for m in MARKERS)]
+
+
+def still_alive(ser, port, cache):
+    """True only while the *device* is present, not merely the handle.
+
+    An earlier version checked ser.is_open and "is any MTK port listed". Both
+    lie after a reset on Windows:
+
+      * the handle stays open on a vanished CDC device, and read() returns
+        empty bytes rather than raising, so a probe never errors;
+      * the COM number lingers in the registry after the device is gone, so a
+        registry-based port list still shows it.
+
+    Together those made the holder report "0 resets" for 11 minutes while the
+    phone was in fact resetting every ~80 s and gaining nothing -- the log said
+    it was holding, so the broken duty cycle went unnoticed. Liveness therefore
+    comes from PnP presence, which is the only signal that tracks the device.
     """
     if not ser.is_open:
         return False
-    if not mtk_ports():
+
+    now = time.monotonic()
+    if now >= cache.get("next_check", 0.0):
+        # PnP enumeration costs a few hundred ms; checking it every poll would
+        # starve the loop, so it is sampled and cached.
+        cache["present"] = port in present_ports()
+        cache["next_check"] = now + 3.0
+    if not cache.get("present"):
         return False
+
     try:
-        ser.read(1)  # returns immediately (timeout=0.15); b'' means "no data"
+        ser.read(1)  # returns immediately (timeout=0.15)
     except Exception:  # noqa: BLE001
         return False
     return True
@@ -154,6 +185,8 @@ def main():
           f"(Ctrl+C to stop; nothing is written to flash)", flush=True)
 
     last_report = start
+    liveness = {}
+    held_total = [0.0]  # accumulated seconds actually held, for a real duty cycle
     try:
         while time.monotonic() - start < duration:
             if ser is None:
@@ -170,12 +203,15 @@ def main():
                     time.sleep(0.02)
                     continue
             else:
-                if not still_alive(ser, port):
+                if not still_alive(ser, port, liveness):
                     held = time.monotonic() - (held_since or time.monotonic())
+                    held_total[0] += held
                     resets += 1
                     print(f"[{(time.monotonic() - start):7.1f}s] device reset after "
                           f"{held:.1f}s held -> re-catching "
-                          f"({resets} reset(s))", flush=True)
+                          f"({resets} reset(s), "
+                          f"duty {held_total[0] / (time.monotonic() - start) * 100:.0f}%)",
+                          flush=True)
                     try:
                         ser.close()
                     except Exception:  # noqa: BLE001
@@ -189,8 +225,10 @@ def main():
             if now - last_report >= 60:
                 last_report = now
                 held = now - held_since if held_since else 0.0
+                duty = (held_total[0] + held) / (now - start) * 100
                 print(f"[{(now - start):7.1f}s] still holding {port} "
-                      f"for {held:.0f}s, {resets} reset(s)", flush=True)
+                      f"for {held:.0f}s, {resets} reset(s), "
+                      f"duty {duty:.0f}%", flush=True)
     except KeyboardInterrupt:
         print("\nstopped by user", flush=True)
     finally:
