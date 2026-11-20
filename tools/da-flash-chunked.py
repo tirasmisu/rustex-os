@@ -50,6 +50,10 @@ LOG = os.path.join(ROOT, "flash-chunked.log")
 HOLD_LOG = os.path.join(ROOT, "hold.log")
 HOLD = os.path.join(ROOT, "tools", "hold-preloader.py")
 
+# Which partition this run targets. Set from --partition; connect() resolves the
+# base address from the GPT so nothing is hardcoded to boot_a.
+PARTITION = "boot_a"
+
 
 def say(msg):
     line = f"[{time.strftime('%H:%M:%S')}] {msg}"
@@ -142,7 +146,7 @@ def connect():
     data, gpt = mtk.daloader.get_gpt()
     base = None
     for p in getattr(gpt, "partentries", []):
-        if p.name == "boot_a":
+        if p.name == PARTITION:
             base = p.sector * mtk.daloader.config.pagesize
             break
     if base is None:
@@ -184,6 +188,8 @@ def read(da, addr, length):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--image", default=os.path.join("build", "boot_a.tele.low.trim.img"))
+    ap.add_argument("--partition", default="boot_a",
+                    help="partition to write (boot_a, lk_a, ...)")
     ap.add_argument("--chunk", type=lambda s: int(s, 0), default=0x100000,
                     help="bytes per DA session (default 1 MiB)")
     ap.add_argument("--hours", type=float, default=8.0)
@@ -191,15 +197,22 @@ def main():
     args = ap.parse_args()
 
     image = open(args.image, "rb").read()
-    if image[:8] != b"ANDROID!":
-        say(f"{args.image} is not a boot image")
-        return 2
-    ks, ka, rs, ra, ss, sa, ta, ps, hv, osv = struct.unpack_from("<10I", image, 8)
-    dtb = struct.unpack_from("<I", image, 1648)[0] if hv >= 2 else 0
-    end_used = ps + (-ks % ps) + ks + (-rs % ps) + rs + (-ss % ps) + ss
-    end_used += dtb + (-dtb % ps)
-    say(f"image {os.path.basename(args.image)}: {len(image):,} bytes, "
-        f"used {end_used:,} (kernel {ks:,}, ramdisk {rs:,}, dtb {dtb:,})")
+    global PARTITION
+    PARTITION = args.partition
+    if image[:8] == b"ANDROID!":
+        ks, ka, rs, ra, ss, sa, ta, ps, hv, osv = struct.unpack_from("<10I",
+                                                                     image, 8)
+        dtb = struct.unpack_from("<I", image, 1648)[0] if hv >= 2 else 0
+        end_used = ps + (-ks % ps) + ks + (-rs % ps) + rs + (-ss % ps) + ss
+        end_used += dtb + (-dtb % ps)
+        say(f"image {os.path.basename(args.image)}: {len(image):,} bytes, "
+            f"used {end_used:,} (kernel {ks:,}, ramdisk {rs:,}, dtb {dtb:,})")
+    else:
+        # A raw partition payload (lk_a for instance) has no boot header: write
+        # exactly the bytes the file holds.
+        end_used = len(image)
+        say(f"image {os.path.basename(args.image)}: {len(image):,} bytes, raw "
+            f"-> {PARTITION}")
     say(f"chunk {args.chunk:,} bytes, budget {args.hours:g}h")
 
     kill("charge-watchdog")
