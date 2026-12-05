@@ -9061,6 +9061,10 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
             unsafe { pcs_probe(tty, log) };
+        } else if cmd_is(cmd, b"raw") {
+            // One malformed request, to tell "this port does not parse plaintext
+            // SIP" apart from "it parsed ours and dropped it". See sip_raw.
+            unsafe { sip_raw(tty, log) };
         } else if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") {
             // The first SIP the carrier sees from this OS: an unauthenticated
             // REGISTER, whose 401 names the AKA challenge and the realm. See
@@ -14191,6 +14195,107 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
     );
 }
 
+/// Send one deliberately invalid request to the signalling port and report whether
+/// anything comes back.
+///
+/// This exists to separate two causes that look identical from `reg`:
+///
+///   * the anchor parses plaintext SIP and drops what it dislikes  -> a malformed
+///     request still earns a `400`, so content is the problem and the answer is in
+///     the headers;
+///   * the anchor does not parse plaintext SIP on this port at all -> nothing comes
+///     back, and no amount of header work will help.
+///
+/// Stock's log says plaintext works (its first REGISTER is sent before any XFRM
+/// policy exists and earns a 401 in 129 ms), so a silent answer here would mean the
+/// difference is the *channel* rather than the message.
+unsafe fn sip_raw(tty: isize, log: isize) {
+    let mut txt = [0u8; 64];
+    let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
+    let mut end = n;
+    while end > 0 && matches!(txt[end - 1], b'\n' | b'\r' | b' ' | 0) {
+        end -= 1;
+    }
+    if end == 0 {
+        out2(tty, log, b"raw: no /tmp/ims-pcscf\n");
+        return;
+    }
+    let mut pc = [0u8; 16];
+    if !ipv6_parse_text(&txt[..end], &mut pc) {
+        out2(tty, log, b"raw: cannot parse the stored P-CSCF\n");
+        return;
+    }
+    data_keep();
+    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if fd < 0 {
+        out2(tty, log, b"raw: socket failed\n");
+        return;
+    }
+    let mut sa = [0u8; 28];
+    sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+    sa[2..4].copy_from_slice(&5060u16.to_be_bytes());
+    sa[8..24].copy_from_slice(&pc);
+    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    if r == -115 {
+        let _ = wait_fd(fd, 4, 8000);
+        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    }
+    if r != 0 && r != -106 {
+        out2(tty, log, b"raw: connect failed\n");
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        return;
+    }
+    // Not SIP. Any RFC 3261 parser answers this with 400 or 505; a port that is
+    // not parsing SIP at all answers with silence.
+    let junk = b"NOTSIP\r\n\r\n";
+    let _ = sys3(SYS_WRITE, fd as usize, junk.as_ptr() as usize, junk.len());
+    out2(tty, log, b"raw: sent 9 junk bytes\n");
+    let mut buf = [0u8; 512];
+    let mut got = 0usize;
+    let mut idle = 0;
+    let mut closed = false;
+    while idle < 6 {
+        let ev = wait_fd(fd, 1, 1500);
+        if ev <= 0 {
+            idle += 1;
+            continue;
+        }
+        let k = read_fd(fd, &mut buf[got..]);
+        if k > 0 {
+            got += k as usize;
+            idle = 0;
+        } else if k == -11 {
+            idle += 1;
+        } else if k == 0 {
+            closed = true;
+            break;
+        } else {
+            break;
+        }
+    }
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    out2(tty, log, b"raw: received ");
+    out_dec2(tty, log, got as i32);
+    out2(tty, log, if closed { b" then EOF\n" } else { b", open\n" });
+    if got == 0 {
+        out2(tty, log, b"raw: verdict=silent -- this port is not parsing plaintext SIP\n");
+        return;
+    }
+    out2(tty, log, b"raw: verdict=parses SIP -- content is the problem\n");
+    let mut a = 0usize;
+    while a < got {
+        let mut e = a;
+        while e < got && buf[e] != b'\n' {
+            e += 1;
+        }
+        if e > a {
+            out2(tty, log, &buf[a..e]);
+            out2(tty, log, b"\n");
+        }
+        a = e + 1;
+    }
+}
+
 /// Send a real SIP REGISTER to the discovered P-CSCF and print what comes back.
 ///
 /// This is the first step of owning IMS registration in Rust rather than driving
@@ -14306,25 +14411,42 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     if dl == 0 {
         let mut d = [0u8; 48];
         let mut k = 0usize;
-        for &b in b"ims.mnc" {
-            d[k] = b;
-            k += 1;
-        }
-        for i in 3..6 {
-            d[k] = imsi[i];
-            k += 1;
-        }
-        for &b in b".mcc" {
-            d[k] = b;
-            k += 1;
-        }
-        for i in 0..3 {
-            d[k] = imsi[i];
-            k += 1;
-        }
-        for &b in b".gprs" {
-            d[k] = b;
-            k += 1;
+        // Measured on this handset: stock's ISIM advertises
+        //   310280213352775@private.att.net
+        // (device-dump/logcat-stock-mono.txt, get IMS_ISIM_IMPI, and the
+        // [epdg_wo] wosimimpi line). The IMSI-derived form is therefore WRONG for
+        // this SIM -- the MNC in the IMSI (280) is the reseller, while the home
+        // domain the core answers for is the operator's own -- so an MCC 310 SIM
+        // defaults to the measured value. The real fix is to read EF_IMPI
+        // (file 0x6FC5 under ADF A0000000871002FFFFFFFF8903020000) instead of
+        // hard-coding, which needs the ADF selected first.
+        let att = imsi[0] == b'3' && imsi[1] == b'1' && imsi[2] == b'0';
+        if att {
+            for &b in b"private.att.net" {
+                d[k] = b;
+                k += 1;
+            }
+        } else {
+            for &b in b"ims.mnc" {
+                d[k] = b;
+                k += 1;
+            }
+            for i in 3..6 {
+                d[k] = imsi[i];
+                k += 1;
+            }
+            for &b in b".mcc" {
+                d[k] = b;
+                k += 1;
+            }
+            for i in 0..3 {
+                d[k] = imsi[i];
+                k += 1;
+            }
+            for &b in b".gprs" {
+                d[k] = b;
+                k += 1;
+            }
         }
         dom[..k].copy_from_slice(&d[..k]);
         dl = k;
@@ -14336,6 +14458,39 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     if fd < 0 {
         out2(tty, log, b"reg: socket failed\n");
         return;
+    }
+    // Bind to the address the IMS bearer itself was given.
+    //
+    // Left unbound, the kernel picks the source by route and the REGISTER leaves
+    // with some other interface's address. Stock never does that: its Via and
+    // Contact carry 2600:381:ad6c:34b7:... , the address the IMS bearer's Router
+    // Advertisement installed, and the XFRM policy it installs is keyed to exactly
+    // that address (/128, per the setkey lines in logcat-stock-mono.txt). A P-CSCF
+    // that assigned you an address discards traffic claiming any other one, which
+    // is consistent with what we measured: TCP accepted, 751 bytes written, no
+    // response, no close.
+    let mut bound = false;
+    {
+        let mut f = [0u8; 64];
+        let fk = read_file_bytes(b"/tmp/ims-addr\0", &mut f);
+        let mut e = 0usize;
+        while e < fk && !matches!(f[e], b'/' | b'\n' | b'\r' | b' ' | 0) {
+            e += 1;
+        }
+        let mut mine = [0u8; 16];
+        if e > 0 && ipv6_parse_text(&f[..e], &mut mine) {
+            let mut ba = [0u8; 28];
+            ba[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+            // port 0: let the kernel choose the source port, as a client should.
+            ba[8..24].copy_from_slice(&mine);
+            bound = sys3(SYS_BIND, fd as usize, ba.as_ptr() as usize, 28) >= 0;
+            let mut mt = [0u8; 52];
+            let mtn = ipv6_to_text(&mine, &mut mt);
+            out2(tty, log, b"reg: bind ");
+            out2(tty, log, if bound { b"ok " } else { b"failed " });
+            out2(tty, log, &mt[..mtn]);
+            out2(tty, log, b"\n");
+        }
     }
     let mut sa = [0u8; 28];
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
@@ -14373,7 +14528,30 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // Headers are the minimum a P-CSCF needs to treat this as a registration
     // attempt rather than malformed: Via, Max-Forwards, From, To, Call-ID, CSeq,
     // Contact. No Authorization is sent, on purpose (see the doc comment).
-    let mut req = [0u8; 640];
+    //
+    // Security-Client is NOT optional. Stock's own log shows the sequence
+    // (device-dump/logcat-stock-mono.txt):
+    //
+    //     47.073  IPSec client, index=1, spi-c=28539c1; spi-s=45c1ace2;
+    //             port-c=50000; port-s=50001
+    //     47.161  Send SIP [131073:196610] ==> { REGISTER }
+    //     47.290  Recv SIP [131073:196610] <== { SIP/2.0 401 Unauthorized }
+    //     47.352  Connect the siptx ipsec connection  target port=32805/6000 ...
+    //     47.355  setkey: spdadd <local>[50000] <pcscf>[6000] 17 -P out ipsec
+    //     47.457  Send SIP [131073:262147] ==> { REGISTER }
+    //     47.608  Recv SIP [131073:262147] <== { SIP/2.0 200 OK }
+    //
+    // That first REGISTER is plaintext TCP well before any XFRM policy exists, so
+    // the anchor does speak SIP on 5060 without IPsec. It carries Security-Client,
+    // and the 401 answers with Security-Server. Ours omitted it and the anchor
+    // accepted the TCP connection, read the request and said nothing at all -- the
+    // behaviour of a P-CSCF that requires the IPsec offer before it will answer.
+    //
+    // The offered values are fresh client choices, which the standard allows:
+    // stock's spi-c/spi-s/ports are regenerated per registration too. Two offers,
+    // because stock reports `ipsec_algo_set = 63` (a bitmask, i.e. several
+    // algorithms) and the anchor picks from what it is given.
+    let mut req = [0u8; 1400];
     let mut rl = 0usize;
     {
         let mut p = |s: &[u8]| {
@@ -14402,7 +14580,12 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         p(&imsi[..ilen]);
         p(b"@[");
         p(&met[..metn]);
-        p(b"]:5060;transport=tcp>\r\nExpires: 600000\r\nContent-Length: 0\r\n\r\n");
+        p(b"]:5060;transport=tcp>\r\n");
+        p(b"Security-Client: ipsec-3gpp; alg=hmac-md5-96; ealg=null; prot=esp; mod=trans; \
+spi-c=0f3a11c1; spi-s=52b7e004; port-c=50000; port-s=50001\r\n");
+        p(b"Security-Client: ipsec-3gpp; alg=hmac-sha-1-96; ealg=aes-cbc; prot=esp; mod=trans; \
+spi-c=0f3a11c3; spi-s=52b7e006; port-c=50002; port-s=50003\r\n");
+        p(b"Expires: 600000\r\nContent-Length: 0\r\n\r\n");
     }
 
     out2(tty, log, b"reg: REGISTER to ");

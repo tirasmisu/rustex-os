@@ -4152,3 +4152,115 @@ It remains worth doing, and the pieces already exist here: `CSIM`/`CRSM` AT acce
 for the USIM APDUs, and a kernel with XFRM. But the cost is now known rather than
 assumed, and path A -- which already implements all of it inside `volte_stack` --
 looks materially cheaper than it did before this measurement.
+## 13.32 Stock's own REGISTER, recovered from the stock log
+
+The stock capture (`device-dump/logcat-stock-mono.txt`) contains the whole IMS
+registration, and it answers several things this project had been guessing at.
+
+### Identity comes from the ISIM, not from the IMSI
+
+```
+17.182  SimManager: query_type=SIM_QUERY_ISIM_INFO_IMPI
+17.182  SimManager: modId=1, impi=***************@****ate.att.net
+17.517  IMSM: get IMS_ISIM_IMPI, len = 31
+17.517  IMSM: get IMS_ISIM_IMPU, num = 5
+18.726  [epdg_wo] split_cmds: cmd:[wosimimpi=0,"310280213352775@private.att.net"]
+20.0    [PRESENCE] localAddress[[2600:381:ad6c:34b7:...]],proxyAddress[2001:1890:1f8:21c5::1:2]
+```
+
+So the IMPI is **`310280213352775@private.att.net`**. The home domain is
+`private.att.net` -- neither the IMSI's MNC (280, the reseller) nor the APN's MNC
+(410, the host network). `reg` now defaults to it for an MCC 310 SIM. The correct
+long-term source is EF_IMPI (file 0x6FC5 under ADF A0000000871002FFFFFFFF8903020000),
+which needs the ADF selected first.
+
+### The IPsec parameters the client offers
+
+```
+40.121  REG: Reg[0] mcc=310, local_port=5060, ipsec_local_port_start=50000,
+             ipsec_local_port_range=50, sip_dscp=26, tcp_mtu_size=1230
+40.121  REG: UA_Net_IPSec: 3      ipsec_supported: 1      ipsec_algo_set = 63
+47.073  REG: IPSec client, index=1, spi-c=28539c1; spi-s=45c1ace2;
+             port-c=50000; port-s=50001
+47.352  DISP: Connect the siptx ipsec connection, index=1, target port=32805/6000,
+              target spi=6210295/6210294, local spi=42285505/1170320610,
+              encry=2, intergrity=0
+47.355  setkey: --spdadd <local>[50000] <pcscf>[6000] 17 -P out ipsec esp/transport
+```
+
+Order matters and it is now recorded correctly: the client picks its own SPIs and
+ports, offers them in `Security-Client`, receives the server's in the 401's
+`Security-Server`, and only then installs XFRM policy. So IPsec is a *consequence* of
+the 401, not a precondition for it.
+
+### The sequence, with timings
+
+```
+47.161  SIPTX-IO Send SIP [131073:196610] ==> { REGISTER }
+47.290  SIPTX-IO Recv SIP [131073:196610] <== { SIP/2.0 401 Unauthorized }   +129 ms
+47.457  SIPTX-IO Send SIP [131073:262147] ==> { REGISTER }                  (over IPsec)
+47.608  SIPTX-IO Recv SIP [131073:262147] <== { SIP/2.0 200 OK }            +151 ms
+47.618  SIPTX-IO Send SIP [65536:327684]  ==> { SUBSCRIBE }
+47.699  SIPTX-IO Recv SIP [65536:458758]  <== { SIP/2.0 200 OK }
+47.764  SIPTX-IO Recv SIP [131073:524295] <== { NOTIFY }
+```
+
+Registration finishes 451 ms after the first REGISTER.
+
+## 13.33 Why our REGISTER gets silence, and what is ruled out
+
+`reg` (v289) sends the same kind of first REGISTER. Measured, with every
+combination that could be varied without a rebuild:
+
+```
+reg                                   471 bytes -> 0 received, no close
+reg ims.mnc280.mcc310.gprs            470 bytes -> 0 received, no close
+reg ims.mnc410.mcc310.gprs            470 bytes -> 0 received, no close
+reg private.att.net                   470 bytes -> 0 received, no close
+reg  (v292, + Security-Client)        751 bytes -> 0 received, no close
+reg  (v294, + bind to /tmp/ims-addr)  751 bytes -> 0 received, no close
+```
+
+The decisive probe is `raw` (v294), which sends `NOTSIP\r\n\r\n` on the same
+connection:
+
+```
+raw: sent 9 junk bytes
+raw: received 0, open
+raw: verdict=silent -- this port is not parsing plaintext SIP
+```
+
+**A port that parses SIP answers malformed input with 400.** Silent acceptance of
+nine bytes of garbage means this anchor is not parsing plaintext SIP from us at all.
+That rules out header content -- `Security-Client`, the home domain and the request
+shape were all worth trying, but none of them can matter to a process that never
+reads the request.
+
+### This also corrects 13.31
+
+13.31 concluded "IPsec is a precondition" from the silence. That conclusion was
+wrong in its reasoning and right for a different reason; the corrected reading is:
+
+* stock's first REGISTER **is** plaintext and **does** get a 401, so the port speaks
+  plaintext SIP to stock;
+* ours is silently discarded, and the remaining measured difference is the **source
+  address**. Stock's Via, Contact and XFRM policy are all keyed to
+  `2600:381:ad6c:34b7:9254:13c5:b0b1:5818`, the global the IMS bearer's Router
+  Advertisement installed on its own netdev. Ours is bound to `2600:0381:ec8c:bfa4:...`,
+  which `ra` reports on **ccmni0** -- the default PDN, not the IMS bearer. A P-CSCF
+  that assigned you an address discards traffic claiming another one.
+
+### What blocks that test
+
+The IMS bearer's netdev (`ccmni2`) has only a link-local. `ra ccmni2` succeeded
+earlier in this session and produced a global (`2600:0381:c38f:6d3a::d101`) with
+`def_w=0`, but on the clean v294 boot four consecutive attempts all ended
+
+```
+ra: no Router Advertisement in 12 s
+```
+
+so there is no global on the IMS netdev to bind to. That is the next thing to
+understand: either the gateway answers RS only under conditions we have not met, or
+the IMS PDN's addressing has to be requested a different way.
+
