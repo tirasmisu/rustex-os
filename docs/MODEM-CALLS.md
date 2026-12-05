@@ -4720,7 +4720,7 @@ This closes the long-open question "what makes the baseband originate `+EIMSPDN`
 `+EIAREG`". The answer was in the stock AT dump all along, and it is two commands this
 project had never sent.
 
-### Stock'"'"'s IMS command sequence, in order, with timings
+### Stock's IMS command sequence, in order, with timings
 
 Recovered from `logs/cccidump-stock-full.txt` (write direction only):
 
@@ -4779,14 +4779,14 @@ independent blocker.**
 ### Where this leaves the chain
 
 `+CIREG: 2,0,0` means IMS reporting is both enabled and the modality is registered, but
-CIREG'"'"'s second field is still 0 -- the AP-side SIP REGISTER has not succeeded, which
+CIREG's second field is still 0 -- the AP-side SIP REGISTER has not succeeded, which
 is exactly what stock had at `service_table[0] = 0, pcscf not support` before its own
 registration completed. The modem side of provisioning is now in the state stock reach
 before its stack registered.
 
 Both halves are now identified and independent:
 
-1. **Modem provisioning** -- send the six commands above in stock'"'"'s order, with cid 2
+1. **Modem provisioning** -- send the six commands above in stock's order, with cid 2
    down before `EAPNACT`. Measured working. This is what the boot sequence must do.
 2. **AP SIP registration** -- `volte_stack` still has to register, and that is the part
    13.42 showed cannot be done with hand-written plaintext SIP.
@@ -4950,7 +4950,7 @@ While probing the `DATA_CALL_INFO_IND` -> `CNF` gap, one session did show
 
     [I] < +EIMS: 1 (RIL_URC_READER)
 
-`EIMS` is the modem'"'"'s IMS-service indication, and stock receives it 7 ms after
+`EIMS` is the modem's IMS-service indication, and stock receives it 7 ms after
 `AT+EIMSCFG`. It looked like the missing precondition, so it was tested properly rather
 than believed. It does not reproduce.
 
@@ -4971,7 +4971,7 @@ modem had churned through several activation attempts. There is no evidence that
 boot on the strength of it.
 
 **Retraction, stated plainly:** the working hypothesis after that one observation --
-"adding `EIMSGEO` and stock'"'"'s 18-second spacing to the boot will make the modem announce
+"adding `EIMSGEO` and stock's 18-second spacing to the boot will make the modem announce
 `EIMS: 1`" -- is not supported. It should be treated as unexplained rather than as a lead.
 
 ### What is reproducible, and where it stops
@@ -4994,7 +4994,7 @@ rather than deadlocked -- it is trying, and something it waits on does not compl
 
 ### The honest next step
 
-The gap is inside `volte_imsm_93`'"'"'s `imsmmd` state machine, between `imsmmd.c:2653`
+The gap is inside `volte_imsm_93`'s `imsmmd` state machine, between `imsmmd.c:2653`
 (`DATA_CALL_INFO_IND`) and `imsmmd.c:2509` (`ACT_DATA_CALL_CNF`). Answering it needs that
 binary, which is not in this repository; the only copies on hand are the RIL-side
 `dis_*` dumps in `build/`. Extracting `/vendor/bin/volte_imsm_93` from the handset is the
@@ -5062,7 +5062,7 @@ that block is a table entry, not code. The real handler is found by line number,
 ### Device-side state, checked rather than assumed
 
 * `/dev/radio/pttyims` **exists**, alongside `pttycmd1..11`, `pttynoti`, `ptty2ims`,
-  `ptty3ims`, `atci1`. The PTY interface is being created, so IMSMMD'"'"'s data channel
+  `ptty3ims`, `atci1`. The PTY interface is being created, so IMSMMD's data channel
   setup is not the blocker.
 * `/dev/ccci_imsm` **exists**, as do `ccci_imsa`, `ccci_imsdc`, `ccci_imsem` and the rest
   of the ccci set. Note: `ls /dev/ccci_imsm` reports "cannot open" because `ls` is
@@ -5089,7 +5089,7 @@ stall turns out to be a missing peer rather than a logic gate.
 
 ### 13.48 The stall, located: `imsmmd.c:483 "unknown AP PDN state"`
 
-Reading the log for what IMSMMD'"'"'s *own* source file said, rather than what its
+Reading the log for what IMSMMD's *own* source file said, rather than what its
 neighbours said, produced the first concrete answer to the 13.46 question.
 
     grep imsmmd.c /tmp/logd.log
@@ -5161,7 +5161,7 @@ Either way it is a local state variable in the AP-side IMSMMD, not a missing dev
     [F] : *Reg[0..5] = unknown --> Disconnect , cause = 7, owner = 0
           (module/volte//volte_stack/src/reg/reg.c:3426)
 
-is `volte_stack`'"'"'s registration state machine, which is downstream of this -- it is
+is `volte_stack`'s registration state machine, which is downstream of this -- it is
 disconnecting because it has no registration to hold, not the reverse. It should not be
 mistaken for the cause.
 
@@ -5232,4 +5232,89 @@ in a property and reading them back was a reasonable guess and is now excluded.
 There is also no function-name table: `imsmmd_pdn_act`, `imsmmd_fd=%d` and the
 `imsmmd_pdn_abort_cb` message are the only `imsmmd_`-prefixed strings, so no address can
 be recovered from a name.
+
+
+### 13.50 Three corrected REGISTERs, still silence -- and stock's own SIP as the reference
+
+The pivot to doing SIP ourselves needs a reference for what this carrier expects. The
+handset's own stock log turns out to contain complete SIP messages from the same
+`volte_stack`, and they are now the template. Before using them, the dump was checked
+against this device:
+
+    IMSI  310280213352775      present in the dump (3 hits)
+    IMEI  359401550025545      present in the dump (14 hits)
+    MSISDN 13632206146         present in the dump (172 hits)
+                                and returned by AT+CNUM on this handset
+
+So the dump is this phone, on this SIM. (The number 9049076345 that appears in earlier
+notes was the *destination* of a test call, not this handset's own number -- do not
+confuse them again.)
+
+### What stock actually sends
+
+From `device-dump/logcat-stock-mono.txt`, a PUBLISH over TCP from the same stack:
+
+    PUBLISH tel:+13632206146 SIP/2.0
+    Call-ID: a8tGsHaAAA@[2600:381:ad6c:34b7:9254:13c5:b0b1:5818]
+    CSeq: 1 PUBLISH
+    From: <tel:+13632206146>;tag=a8tGsHaBAA
+    To: <tel:+13632206146>
+    Via: SIP/2.0/TCP [2600:381:ad6c:34b7:9254:13c5:b0b1:5818]:5060;branch=...;rport
+    Max-Forwards: 70
+    Route: <sip:[2001:1890:1f8:21c5:0:0:1:2]:5060;transport=tcp;lr>
+    User-Agent: VoLTE/WFC UA
+    Contact: <sip:+13632206146@[2600:381:ad6c:34b7:9254:13c5:b0b1:5818]:5060;transport=TCP>;+sip.instance="<urn:gsma:imei:359401550025545>"
+    Proxy-Require: sec-agree
+    Require: sec-agree
+
+Four things in there contradicted what this project had been doing, and all four were
+wrong in our requests:
+
+1. **The IMPU is a `tel:` URI, not `sip:<imsi>@<domain>`.** The ISIM IMPI
+   (`310280213352775@private.att.net`) is the private identity for AKA, not the public
+   identity a registrar binds.
+2. **The UE binds local port 5060.** Via and Contact both say 5060. Every attempt here
+   used an ephemeral source port.
+3. **`Require` and `Proxy-Require: sec-agree` accompany `Security-Client`** (RFC 3329).
+   We had been offering Security-Client with no option tag agreeing to it.
+4. **Contact carries `+sip.instance="<urn:gsma:imei:...>"`.**
+
+### What was tried, and the result
+
+    v301  + Require/Proxy-Require sec-agree, Allow, Supported      913 bytes -> 0, no close
+    v302  + tel: IMPU from AT+CNUM, +sip.instance, local port 5060 920 bytes -> 0, no close
+
+Both are strict improvements -- each matches stock's own message -- and neither produced
+a byte in reply. The complete record now stands at:
+
+    470 bytes  sip: IMPU, no Security-Client             -> 0 received
+    751 bytes  + Security-Client (2 offers)              -> 0 received
+    913 bytes  + sec-agree / Allow / Supported           -> 0 received
+    920 bytes  + tel: IMPU / +sip.instance / port 5060    -> 0 received
+      9 bytes  9 bytes of NOTSIP garbage                 -> 0 received
+
+`v302`'s `reg` also confirmed it bound 5060 without falling back (`bind ok`, no "5060 busy"
+note), so the port hypothesis is genuinely tested rather than assumed.
+
+### The honest state of the question
+
+Request content is now well covered: identity, security offer, port, and instance ID all
+match stock. Garbage is ignored as well as a plausible REGISTER. So the anchor is not
+discriminating between good and bad requests -- it is not answering *any* plaintext SIP
+from this stack.
+
+That leaves one untested discriminator, and it is about the measurement rather than the
+request: **`pcs` reports `connect=0`, and that number has never been validated.** If a
+connection to an unused port on the same host also reports success, then the IMS PDN is
+black-holing SYNs (some NEMO/firewall paths answer nothing at all and the connect result
+is meaningless), and every "the P-CSCF answers on its signalling port" conclusion in these
+notes is unfounded. That is a small change -- connect to a port nothing should listen on
+and compare -- and it should be done before any further request tuning.
+
+### What is worth keeping regardless
+
+The changes in v301/v302 are not wasted even though they did not produce a reply: they are
+what a correct UE sends, and any Rust SIP implementation should carry them. The header
+template above is the reference to build against, taken from the same device rather than
+from a specification.
 

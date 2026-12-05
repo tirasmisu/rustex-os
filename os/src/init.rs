@@ -14648,6 +14648,109 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         out2(tty, log, b"reg: no IMSI (no /tmp/ims-imsi, AT+CIMI unanswered)\n");
         return;
     }
+
+    // --- the public identity, as a tel URI -----------------------------------
+    //
+    // Stock does NOT register with `sip:<imsi>@<domain>`. Its captured SIP
+    // (device-dump/logcat-stock-mono.txt) uses the MSISDN throughout:
+    //
+    //     From: <tel:+13632206146>;tag=a8tGsHaBAA
+    //     To:   <tel:+13632206146>
+    //     Contact: <sip:+13632206146@[2600:381:...]:5060;transport=TCP>
+    //
+    // The ISIM IMPI (310280213352775@private.att.net) is the *private* identity
+    // used for AKA, not the IMPU this registrar is asked to bind. Registering a
+    // sip: URI the core has no record of is one more way to be dropped silently,
+    // which is all this anchor has ever done to us.
+    //
+    // The number comes from the SIM: AT+CNUM returns
+    //     +CNUM: "13632206146","13632206146",129,0,4
+    // and IMEI/IMSI here match the stock dump exactly, so this is the right SIM.
+    let mut msisdn = [0u8; 20];
+    let mut mlen = 0usize;
+    {
+        let mut f = [0u8; 40];
+        let fk = read_file_bytes(b"/tmp/ims-msisdn\0", &mut f);
+        let mut k = 0usize;
+        while k < fk && f[k].is_ascii_digit() {
+            msisdn[mlen] = f[k];
+            mlen += 1;
+            k += 1;
+        }
+        if mlen < 7 {
+            mlen = 0;
+            let mut rep = [0u8; 320];
+            if let Some(n) = at_once(log, -1, b"AT+CNUM", &mut rep) {
+                // The first quoted field is the alpha, the second the number.
+                if let Some(q1) = find_bytes(&rep[..n], b"\"") {
+                    if let Some(q2) = find_bytes(&rep[q1 + 1..n], b"\"") {
+                        let s = q1 + 1 + q2 + 1;
+                        let mut d = s;
+                        while d < n && (rep[d] == b'"' || rep[d] == b',') {
+                            d += 1;
+                        }
+                        while d < n && rep[d].is_ascii_digit() && mlen < msisdn.len() {
+                            msisdn[mlen] = rep[d];
+                            mlen += 1;
+                            d += 1;
+                        }
+                        if mlen < 7 {
+                            mlen = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mlen < 7 {
+        out2(tty, log, b"reg: no MSISDN for the tel: IMPU -- run at AT+CNUM first\n");
+        return;
+    }
+
+    // IMEI, for Contact's +sip.instance. Stock sends
+    //   ;+sip.instance="<urn:gsma:imei:359401550025545>"
+    // and 359401550025545 is this handset's IMEI (same value in the stock dump).
+    // Optional: omitted rather than faked if unreadable.
+    let mut imei = [0u8; 20];
+    let mut ieln = 0usize;
+    {
+        let mut f = [0u8; 40];
+        let fk = read_file_bytes(b"/tmp/ims-imei\0", &mut f);
+        let mut k = 0usize;
+        while k < fk && f[k].is_ascii_digit() && ieln < imei.len() {
+            imei[ieln] = f[k];
+            ieln += 1;
+            k += 1;
+        }
+        if ieln < 14 {
+            ieln = 0;
+            let mut rep = [0u8; 320];
+            if let Some(n) = at_once(log, -1, b"AT+CGSN", &mut rep) {
+                // The IMEI is the longest digit run in the reply.
+                let mut i = 0usize;
+                let mut best = 0usize;
+                let mut best_at = 0usize;
+                while i < n {
+                    if rep[i].is_ascii_digit() {
+                        let s = i;
+                        while i < n && rep[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                        if i - s > best {
+                            best = i - s;
+                            best_at = s;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                if best >= 14 && best <= imei.len() {
+                    imei[..best].copy_from_slice(&rep[best_at..best_at + best]);
+                    ieln = best;
+                }
+            }
+        }
+    }
     // ims.mnc<MNC>.mcc<MCC>.gprs -- 3-digit MNC, which is what 310410 needs.
     //
     // It is derived from the IMSI by default, but that is only a guess at the home
@@ -14746,14 +14849,32 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         if e > 0 && ipv6_parse_text(&f[..e], &mut mine) {
             let mut ba = [0u8; 28];
             ba[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
-            // port 0: let the kernel choose the source port, as a client should.
             ba[8..24].copy_from_slice(&mine);
+            // Source port 5060 first, ephemeral only if that is taken.
+            //
+            // Stock's own SIP, captured in device-dump/logcat-stock-mono.txt, runs
+            // from `[2600:381:ad6c:34b7:...]:5060` -- its Via and Contact both say
+            // 5060, so the UE's SIP socket really is bound there. Every attempt in
+            // this project used an ephemeral port, and every one was answered with
+            // silence. A P-CSCF that correlates the registration with the port it
+            // saw in Contact is entitled to ignore a request whose Contact port it
+            // cannot reach, so match stock before concluding anything else.
+            ba[2..4].copy_from_slice(&5060u16.to_be_bytes());
             bound = sys3(SYS_BIND, fd as usize, ba.as_ptr() as usize, 28) >= 0;
+            let mut which = 5060u16;
+            if !bound {
+                ba[2..4].copy_from_slice(&0u16.to_be_bytes());
+                bound = sys3(SYS_BIND, fd as usize, ba.as_ptr() as usize, 28) >= 0;
+                which = 0;
+            }
             let mut mt = [0u8; 52];
             let mtn = ipv6_to_text(&mine, &mut mt);
             out2(tty, log, b"reg: bind ");
             out2(tty, log, if bound { b"ok " } else { b"failed " });
             out2(tty, log, &mt[..mtn]);
+            if which == 0 {
+                out2(tty, log, b" (5060 busy, ephemeral source port)");
+            }
             out2(tty, log, b"\n");
         }
     }
@@ -14829,27 +14950,47 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         p(b" SIP/2.0\r\nVia: SIP/2.0/TCP [");
         p(&met[..metn]);
         p(b"]:5060;branch=z9hG4bK-vx1-r0;rport\r\nMax-Forwards: 70\r\n");
-        p(b"From: <sip:");
-        p(&imsi[..ilen]);
-        p(b"@");
-        p(&dom[..dl]);
-        p(b">;tag=vx-tag-1\r\nTo: <sip:");
-        p(&imsi[..ilen]);
-        p(b"@");
-        p(&dom[..dl]);
+        // From/To/Contact carry the tel: IMPU stock uses, "+" prefixed exactly as
+        // its own messages do. See the msisdn block above for why this is the IMPU
+        // and the ISIM IMPI is not.
+        p(b"From: <tel:+");
+        p(&msisdn[..mlen]);
+        p(b">;tag=vx-tag-1\r\nTo: <tel:+");
+        p(&msisdn[..mlen]);
         p(b">\r\nCall-ID: vx-");
         p(&imsi[..ilen]);
         p(b"-1@");
         p(&met[..metn]);
-        p(b"\r\nCSeq: 1 REGISTER\r\nContact: <sip:");
-        p(&imsi[..ilen]);
+        p(b"\r\nCSeq: 1 REGISTER\r\nContact: <sip:+");
+        p(&msisdn[..mlen]);
         p(b"@[");
         p(&met[..metn]);
-        p(b"]:5060;transport=tcp>\r\n");
+        p(b"]:5060;transport=TCP>");
+        if ieln >= 14 {
+            p(b";+sip.instance=\"<urn:gsma:imei:");
+            p(&imei[..ieln]);
+            p(b">\"");
+        }
+        p(b"\r\n");
         p(b"Security-Client: ipsec-3gpp; alg=hmac-md5-96; ealg=null; prot=esp; mod=trans; \
 spi-c=0f3a11c1; spi-s=52b7e004; port-c=50000; port-s=50001\r\n");
         p(b"Security-Client: ipsec-3gpp; alg=hmac-sha-1-96; ealg=aes-cbc; prot=esp; mod=trans; \
 spi-c=0f3a11c3; spi-s=52b7e006; port-c=50002; port-s=50003\r\n");
+        // `sec-agree` is not decoration.
+        //
+        // RFC 3329 s2.2 and TS 24.229 require that a UE offering Security-Client
+        // also name the sec-agree option tag in Require and Proxy-Require. Without
+        // it the offer is unbalanced: the request claims a security mechanism but
+        // does not ask the registrar to honour it, and an anchor is entitled to
+        // ignore the whole negotiation. That is consistent with what this anchor
+        // does to us -- it reads the request and answers nothing at all, where
+        // stock's balanced REGISTER gets a 401 in 129 ms. This was missing from
+        // every earlier attempt, including the 751-byte one.
+        p(b"Require: sec-agree\r\nProxy-Require: sec-agree\r\n");
+        // Allow/Supported are what a real UE sends and cost nothing to include; a
+        // registrar that validates them before replying will now have them.
+        p(b"Allow: INVITE, ACK, CANCEL, BYE, PRACK, UPDATE, REFER, MESSAGE, OPTIONS\r\n");
+        p(b"Supported: path, sec-agree, 100rel, timer\r\n");
         p(b"Expires: 600000\r\nContent-Length: 0\r\n\r\n");
     }
 
