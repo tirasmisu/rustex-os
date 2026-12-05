@@ -9331,6 +9331,14 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
             unsafe { pcs_probe(tty, log) };
+        } else if cmd_is(cmd, b"tls") {
+            // Is the signalling port a TLS listener rather than plaintext SIP?
+            // A TLS server waits for a ClientHello and silently drops anything
+            // else, which is exactly how this anchor treats our REGISTER *and*
+            // nine bytes of garbage. v304's control probe proved the handshake
+            // is real, so the silence has to be explained by what the listener
+            // expects, not by reachability.
+            unsafe { tls_hello_probe(tty, log) };
         } else if cmd_is(cmd, b"raw") {
             // One malformed request, to tell "this port does not parse plaintext
             // SIP" apart from "it parsed ours and dropped it". See sip_raw.
@@ -14397,7 +14405,51 @@ unsafe fn v6_probe(tty: isize, log: isize) {
 /// itself is open. A correct bearer behind a filtering P-CSCF and a broken route
 /// look exactly the same to an echo timeout, and they need opposite responses --
 /// so ask the question SIP actually asks: a TCP handshake on the signalling port.
+/// One non-blocking TCP connect attempt, returning the connect result.
+///
+/// Split out of `pcs_probe` so the real ports and the control port go through
+/// byte-identical code. A control that took a different path would not be a
+/// control.
+unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, log: isize) -> isize {
+    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if fd < 0 {
+        return -1;
+    }
+    let mut sa = [0u8; 28];
+    sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+    sa[2..4].copy_from_slice(&port.to_be_bytes());
+    sa[8..24].copy_from_slice(pc);
+    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    if r == -115 {
+        let ev = wait_fd(fd, 4, 8000);
+        if !quiet {
+            out2(tty, log, b"pcs: poll revents=");
+            out_dec2(tty, log, ev);
+            out2(tty, log, b"\n");
+        }
+        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    }
+    if !quiet {
+        out2(tty, log, b"pcs: connect=");
+        out_dec2(tty, log, r as i32);
+        out2(tty, log, b"\n");
+    }
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    r
+}
+
+/// Is the P-CSCF's signalling port actually reachable?
+///
 /// A completed 5060 means there is no routing work left to do.
+///
+/// The control probe is the important half. `connect=0` on its own proves nothing
+/// here: this IMS PDN has already been observed swallowing traffic, and a path that
+/// drops SYNs without answering (rather than resetting them) can report a
+/// *successful* connect, because the local side never learns the peer is absent.
+/// So the same host is probed on ports nothing should be listening on, and the
+/// result is only called reachable when the real port answers and the controls do
+/// not. Without that comparison every "the P-CSCF answers on its signalling port"
+/// claim in docs/MODEM-CALLS.md would rest on an unvalidated number.
 unsafe fn pcs_probe(tty: isize, log: isize) {
     let mut txt = [0u8; 64];
     let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
@@ -14426,9 +14478,185 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
         out2(tty, log, b":");
         out_dec2(tty, log, port as i32);
         out2(tty, log, b"\n");
+        let r = tcp_connect_once(&pc, port, false, tty, log);
+        if r == 0 || r == -106 {
+            reachable = true;
+        }
+        if reachable {
+            break;
+        }
+    }
+
+    // --- control: the same host, ports nothing should listen on --------------
+    //
+    // Two of them, because one could coincidentally be open for some service.
+    // `-111` (ECONNREFUSED) or a timeout are both *meaningful* answers; a `0` here
+    // means the path is fabricating successful connects and the 5060 result cannot
+    // be trusted.
+    let mut control_ok = false;
+    for port in [5062u16, 65533u16] {
+        let r = tcp_connect_once(&pc, port, true, tty, log);
+        out2(tty, log, b"pcs: control :");
+        out_dec2(tty, log, port as i32);
+        out2(tty, log, b" connect=");
+        out_dec2(tty, log, r as i32);
+        out2(tty, log, b"\n");
+        if r == 0 || r == -106 {
+            control_ok = true;
+        }
+    }
+
+    out2(tty, log, b"pcs: ");
+    if control_ok {
+        // This is a verdict about the measurement, not about the anchor.
+        out2(
+            tty,
+            log,
+            b"INVALID -- a closed port also connected, so connect=0 proves nothing\n",
+        );
+    } else if reachable {
+        out2(tty, log, b"the P-CSCF answers on its signalling port\n");
+    } else {
+        out2(tty, log, b"no handshake -- unroutable, or filtered\n");
+    }
+}
+
+/// Send a TLS `ClientHello` to the signalling ports and report what comes back.
+///
+/// The hypothesis this tests: the P-CSCF's port is a **TLS listener**, not a
+/// plaintext SIP listener. A TLS server accepts the TCP connection, then waits for
+/// a `ClientHello` and discards anything that is not one -- which describes this
+/// anchor exactly. It accepts the handshake (v304's control probe proved that the
+/// `connect=0` is real, since closed ports do not connect), it swallows nine bytes
+/// of `NOTSIP`, and it swallows a 920-byte REGISTER that matches stock's own
+/// message byte for byte. A plaintext SIP parser would have answered the garbage
+/// with a 400.
+///
+/// Both outcomes of this probe are useful:
+///
+///   * `0x16 0x03` back -- a TLS `ServerHello`/handshake record, so the listener is
+///     TLS and every plaintext attempt was addressed to the wrong protocol.
+///   * `0x15` back -- a TLS `alert`. Still proves the listener is TLS: only a TLS
+///     stack replies to a ClientHello with an alert.
+///   * nothing -- not TLS either, and the next question becomes why a TCP-accepting
+///     service reads and answers nothing at all.
+///
+/// The `ClientHello` carries an SNI for the IMS domain, because a server that
+/// selects its certificate by name may alert without one.
+unsafe fn tls_hello_probe(tty: isize, log: isize) {
+    let mut txt = [0u8; 64];
+    let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
+    let mut end = n;
+    while end > 0 && (txt[end - 1] == b'\n' || txt[end - 1] == b' ' || txt[end - 1] == 0) {
+        end -= 1;
+    }
+    if end == 0 {
+        out2(tty, log, b"tls: no /tmp/ims-pcscf -- run pcs first\n");
+        return;
+    }
+    let mut pc = [0u8; 16];
+    if !ipv6_parse_text(&txt[..end], &mut pc) {
+        out2(tty, log, b"tls: cannot parse the stored P-CSCF\n");
+        return;
+    }
+    let dom: &[u8] = b"private.att.net";
+    data_keep();
+
+    // --- build one TLS 1.2 ClientHello ---------------------------------------
+    //
+    // Assembled by hand because there is no TLS library in this binary and none is
+    // wanted for a probe. Only the record has to be well formed enough for the far
+    // end to classify it as a handshake: it either answers or it does not.
+    let mut h = [0u8; 256];
+    let mut w = 0usize;
+    h[w] = 0x16; // handshake record
+    w += 1;
+    h[w] = 0x03;
+    h[w + 1] = 0x01; // record version TLS 1.0, as every client sends
+    w += 2;
+    let rec_len_at = w;
+    w += 2;
+    h[w] = 0x01; // ClientHello
+    w += 1;
+    let hs_len_at = w;
+    w += 3;
+    h[w] = 0x03;
+    h[w + 1] = 0x03; // TLS 1.2
+    w += 2;
+    let mut i = 0usize;
+    while i < 32 {
+        // Fixed but non-zero: this is a probe, not a session that must be secret.
+        h[w] = (i as u8).wrapping_mul(37).wrapping_add(11);
+        w += 1;
+        i += 1;
+    }
+    h[w] = 0x00; // no session id
+    w += 1;
+    let cs_at = w;
+    w += 2;
+    let mut cs = 0usize;
+    for &b in &[
+        0xc0u8, 0x2f, 0xc0, 0x13, 0x00, 0x9c, 0x00, 0x2f, 0x00, 0x35, 0x00, 0x0a,
+    ] {
+        h[w] = b;
+        w += 1;
+        cs += 1;
+    }
+    h[cs_at] = (cs >> 8) as u8;
+    h[cs_at + 1] = (cs & 0xff) as u8;
+    h[w] = 0x01; // one compression method
+    h[w + 1] = 0x00; // null
+    w += 2;
+    let ext_at = w;
+    w += 2;
+    let mut ex = 0usize;
+    // server_name
+    h[w] = 0x00;
+    h[w + 1] = 0x00;
+    w += 2;
+    let sni_len_at = w;
+    w += 2;
+    let list_at = w;
+    w += 2;
+    h[w] = 0x00; // host_name
+    w += 1;
+    let name_len_at = w;
+    w += 2;
+    for &b in dom {
+        h[w] = b;
+        w += 1;
+    }
+    let nm = dom.len();
+    h[name_len_at] = (nm >> 8) as u8;
+    h[name_len_at + 1] = (nm & 0xff) as u8;
+    let list_len = nm + 3;
+    h[list_at] = (list_len >> 8) as u8;
+    h[list_at + 1] = (list_len & 0xff) as u8;
+    let sni_len = list_len + 2;
+    h[sni_len_at] = (sni_len >> 8) as u8;
+    h[sni_len_at + 1] = (sni_len & 0xff) as u8;
+    ex += 4 + sni_len;
+    h[ext_at] = (ex >> 8) as u8;
+    h[ext_at + 1] = (ex & 0xff) as u8;
+    let hs_len = w - hs_len_at - 3;
+    h[hs_len_at] = (hs_len >> 16) as u8;
+    h[hs_len_at + 1] = (hs_len >> 8) as u8;
+    h[hs_len_at + 2] = hs_len as u8;
+    let rec_len = w - rec_len_at - 2;
+    h[rec_len_at] = (rec_len >> 8) as u8;
+    h[rec_len_at + 1] = rec_len as u8;
+
+    // 5061 first: that is the conventional SIP-over-TLS port.
+    for port in [5061u16, 5060u16] {
+        let t = ipv6_to_text(&pc, &mut txt);
+        out2(tty, log, b"tls: hello ");
+        out2(tty, log, &txt[..t]);
+        out2(tty, log, b":");
+        out_dec2(tty, log, port as i32);
+        out2(tty, log, b"\n");
         let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
-            out2(tty, log, b"pcs: socket failed\n");
+            out2(tty, log, b"tls: socket failed\n");
             return;
         }
         let mut sa = [0u8; 28];
@@ -14437,36 +14665,83 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
         sa[8..24].copy_from_slice(&pc);
         let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
         if r == -115 {
-            let ev = wait_fd(fd, 4, 8000);
-            out2(tty, log, b"pcs: poll revents=");
-            out_dec2(tty, log, ev);
-            out2(tty, log, b"\n");
+            let _ = wait_fd(fd, 4, 8000);
             r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
         }
-        out2(tty, log, b"pcs: connect=");
-        out_dec2(tty, log, r as i32);
-        out2(tty, log, b"\n");
-        if r == 0 || r == -106 {
-            reachable = true;
+        if r != 0 && r != -106 {
+            out2(tty, log, b"tls: no connect\n");
+            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            continue;
+        }
+        let mut sent = 0usize;
+        let mut guard = 0;
+        while sent < w && guard < 20 {
+            let k = sys3(SYS_WRITE, fd as usize, h[sent..w].as_ptr() as usize, w - sent);
+            if k > 0 {
+                sent += k as usize;
+            } else if k == -11 {
+                let _ = wait_fd(fd, 4, 4000);
+            } else {
+                break;
+            }
+            guard += 1;
+        }
+        out2(tty, log, b"tls: sent ");
+        out_dec2(tty, log, sent as i32);
+        out2(tty, log, b" of ");
+        out_dec2(tty, log, w as i32);
+        out2(tty, log, b" bytes, ");
+        let mut resp = [0u8; 512];
+        let mut got = 0usize;
+        let mut idle = 0;
+        while got < resp.len() && idle < 5 {
+            let ev = wait_fd(fd, 1, 1500);
+            if ev <= 0 {
+                idle += 1;
+                continue;
+            }
+            let k = read_fd(fd, &mut resp[got..]);
+            if k > 0 {
+                got += k as usize;
+                idle = 0;
+            } else if k == -11 {
+                idle += 1;
+            } else {
+                break;
+            }
         }
         sys3(SYS_CLOSE, fd as usize, 0, 0);
-        if reachable {
-            break;
+        out_dec2(tty, log, got as i32);
+        out2(tty, log, b" back");
+        if got >= 2 {
+            out2(tty, log, b" first=0x");
+            let mut hx = [0u8; 8];
+            let mut q = 0usize;
+            while q < 2 {
+                let nib = ((resp[q] >> 4) & 0xf) as u8;
+                hx[q * 2] = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+                let nib2 = (resp[q] & 0xf) as u8;
+                hx[q * 2 + 1] = if nib2 < 10 { b'0' + nib2 } else { b'a' + nib2 - 10 };
+                q += 1;
+            }
+            out2(tty, log, &hx[..4]);
+            out2(tty, log, b" ");
+            if resp[0] == 0x16 {
+                out2(tty, log, b"-- TLS handshake! this port is TLS, not plaintext SIP\n");
+            } else if resp[0] == 0x15 {
+                out2(tty, log, b"-- TLS alert: the listener speaks TLS\n");
+            } else if resp[0] == b'S' {
+                out2(tty, log, b"-- plaintext SIP after all\n");
+            } else {
+                out2(tty, log, b"-- unrecognised record\n");
+            }
+        } else {
+            out2(tty, log, b" -- silence\n");
         }
     }
-    out2(
-        tty,
-        log,
-        if reachable {
-            b"pcs: the P-CSCF answers on its signalling port\n"
-        } else {
-            b"pcs: no handshake -- unroutable, or filtered\n"
-        },
-    );
 }
 
-/// Send one deliberately invalid request to the signalling port and report whether
-/// anything comes back.
+
 ///
 /// This exists to separate two causes that look identical from `reg`:
 ///

@@ -5385,3 +5385,76 @@ the reason none arrives is still unexplained. Which makes the still-unvalidated
 a port nothing listens on also reports success, then the premise every SIP conclusion
 rests on is false.
 
+
+### 13.52 The reachability measurement is valid, and the port is neither plaintext SIP nor TLS
+
+13.50 ended by noting that `pcs` reported `connect=0` and that this number had never
+been validated. It now has been, by adding a control probe (`v304`): the same host is
+connected to on ports nothing should listen on, through byte-identical code.
+
+    pcs: tcp 2001:1890:01f8:21d5:0000:0000:0001:0002:5060
+    pcs: poll revents=0
+    pcs: connect=0
+    pcs: control :5062 connect=-114
+    pcs: control :65533 connect=-114
+    pcs: the P-CSCF answers on its signalling port
+
+So the `connect=0` on 5060 is real, and the earlier conclusion stands: a TCP
+handshake genuinely completes on the signalling port. (`-114` is `EALREADY`, i.e. the
+control connections were still pending when re-checked, not refused. Either way they
+did not complete, which is the distinction that matters.) `pcs` now reports
+`INVALID -- a closed port also connected` if that control ever regresses, so this
+cannot silently become a bogus pass again.
+
+### The question the valid measurement forces
+
+If a handshake completes, something is listening. But that listener then:
+
+    plaintext REGISTER, 920 bytes, matches stock byte for byte  -> 0 back, no close
+    9 bytes of NOTSIP garbage                                  -> 0 back, no close
+
+A plaintext SIP parser answers garbage with a 400. Answering nothing means the bytes
+are not reaching a SIP parser at all. The obvious remaining explanation was TLS --
+a TLS server waits for a `ClientHello` and silently discards everything else, which
+fits the observation exactly.
+
+`tls` (v305) tests that: it sends a hand-built TLS 1.2 `ClientHello` with an SNI for
+`private.att.net`, to both 5061 and 5060.
+
+    tls: hello 2001:1890:01f8:214b:0000:0000:0001:0002:5061
+    tls: sent 86 of 86 bytes, 0 back -- silence
+    tls: hello 2001:1890:01f8:214b:0000:0000:0001:0002:5060
+    tls: sent 86 of 86 bytes, 0 back -- silence
+
+Silence to a `ClientHello` as well. So the port is **not** TLS either: a TLS stack
+would have answered with a `ServerHello` (0x16) or at minimum an alert (0x15). It is
+not plaintext SIP and it is not TLS.
+
+### What that leaves
+
+A TCP endpoint that completes the handshake and then never hands any application
+data to anything. That is the signature of the payload being discarded *below* the
+application -- consistent with the P-CSCF only feeding its SIP stack traffic that
+arrives inside the IPsec ESP tunnel (stock's `Connect the siptx ipsec connection,
+target port = 32805/6000`). If so, the bootstrap is circular: the SPIs needed to
+build the ESP come from the 401, and the 401 only arrives inside ESP.
+
+That is a hypothesis, not a finding, and it is the next thing to test rather than
+assume. It also does not fit the stock ordering cleanly -- stock's first REGISTER at
+47.161 precedes its `setkey` at 47.355 and still earns a 401 at 47.290 -- so plaintext
+delivery *does* work for stock on this same network. The difference is therefore in
+our path, not in the anchor's policy, and that narrows it usefully: something about
+our connection (interface, source address, or a middlebox that accepts and blackholes)
+differs from stock's.
+
+### Also worth recording
+
+The P-CSCF address changes every boot (`...2145`, `...214b`, `...21c6`, `...21d5` all
+seen today) and `/tmp/ims-pcscf` is only written once `+CGCONTRDP` has been re-read;
+after a fresh boot `imsact` can report `ims_ctx_up=1` while the file is still absent
+for up to a minute. `pcs`/`tls`/`reg` must be run after it appears, not immediately.
+
+Test commands added this round: `pcs` (now with control ports) and `tls` (ClientHello
+probe). Images: `boot_A.v304.img` md5 e4a045132000b22f206b71b8029762f1,
+`boot_A.v305.img` md5 5752eea5cb155f68c1321cc2cf337881. `v305` is on the handset.
+
