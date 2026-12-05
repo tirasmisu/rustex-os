@@ -4943,3 +4943,61 @@ over. The next question is therefore a single one -- what does IMSMMD wait for b
 `DATA_CALL_INFO_IND` and `CNF` -- and it is now the only thing standing between this
 project and a REGISTER attempt.
 
+
+### 13.46 A false lead, recorded so it is not chased again: `+EIMS: 1`
+
+While probing the `DATA_CALL_INFO_IND` -> `CNF` gap, one session did show
+
+    [I] < +EIMS: 1 (RIL_URC_READER)
+
+`EIMS` is the modem'"'"'s IMS-service indication, and stock receives it 7 ms after
+`AT+EIMSCFG`. It looked like the missing precondition, so it was tested properly rather
+than believed. It does not reproduce.
+
+Negative tests, all on v299 against a live modem, each followed by
+`grep EIMS: /tmp/logd.log`:
+
+    plain v299 boot, boot sequence only (EIMSPDN onoff, CIREG=2, EIMSESS=1,
+      EIMSRCS, EIMSCFG, back to back)                    -> 0 hits
+    AT+EIMSCFG=1,0,0,0,1,1 re-sent alone                 -> 0 hits
+    AT+EIMSGEO=0,1,0.0,0.0,0.000 then AT+EIMSCFG          -> 0 hits
+    full stock-ordered replay with stock spacing,
+      EIMSPDN onoff -> CIREG=2 -> EIMSESS=1 -> 18 s ->
+      EIMSGEO -> EIMSRCS -> EIMSCFG                      -> 0 hits
+
+The single hit came from a session in which rild had been killed and re-armed and the
+modem had churned through several activation attempts. There is no evidence that
+`EIMSGEO`, the spacing, or the ordering produces `EIMS: 1`, and no change was made to the
+boot on the strength of it.
+
+**Retraction, stated plainly:** the working hypothesis after that one observation --
+"adding `EIMSGEO` and stock'"'"'s 18-second spacing to the boot will make the modem announce
+`EIMS: 1`" -- is not supported. It should be treated as unexplained rather than as a lead.
+
+### What is reproducible, and where it stops
+
+Every boot on v299 lands in the same place, and this part is consistent:
+
+    IMCB -> IMSM : PDN_ACT_IND, transaction_id = 14 emer_ind:1
+    IMSM -> IMSMMD : AP_ID_D2CM_ACT_DATA_CALL_REQ
+    IMSMMD -> IMSM : AP_ID_D2CM_DATA_CALL_INFO_IND (imsmmd.c:2653)
+    --- stops here ---
+
+with `grep REJ_RSP /tmp/logd.log` at 0 hits, i.e. the `cause = 31` refusals of 13.16/13.22
+are genuinely gone and the request is now accepted and worked on instead.
+
+`AP_ID_D2CM_ACT_DATA_CALL_CNF` never appears, so IMCB waits, `+EIMSPDN: "notify"` is never
+emitted, `vendor.ims.eims.pdn.info` stays empty, and `+CIREG` stays `2,0,0`.
+
+`AP_ID_D2CM_RESET_RETRY_TMR_IND 124/124` recurs throughout, so IMSMMD is on a retry timer
+rather than deadlocked -- it is trying, and something it waits on does not complete.
+
+### The honest next step
+
+The gap is inside `volte_imsm_93`'"'"'s `imsmmd` state machine, between `imsmmd.c:2653`
+(`DATA_CALL_INFO_IND`) and `imsmmd.c:2509` (`ACT_DATA_CALL_CNF`). Answering it needs that
+binary, which is not in this repository; the only copies on hand are the RIL-side
+`dis_*` dumps in `build/`. Extracting `/vendor/bin/volte_imsm_93` from the handset is the
+prerequisite for the next real attempt, and it is now the blocking item rather than any
+open question about AT commands.
+
