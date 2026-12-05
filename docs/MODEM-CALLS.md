@@ -4463,3 +4463,128 @@ succeeds on a freshly booted handset. Everything measured after repeated rewriti
 has been inconsistent, and should be re-measured from a clean boot before being
 trusted.
 
+
+## 13.37 The console's 160-byte line limit was truncating AT commands
+
+This is a tooling bug that had been silently corrupting measurements, and it is worth
+recording before any of the results below.
+
+The console read loop kept its line in `[0u8; 160]` and, on overflow, reset the length
+with no message. Anything typed longer than 159 characters was cut in the middle and
+handed to the modem as a fragment. A cut AT command is answered with `ERROR` or with
+nothing, which is indistinguishable from a modem that refuses the command.
+
+**How it was measured.** A valid command plus padding plus a terminator `Z` answers
+`ERROR` if the `Z` arrived and a normal `+CSQ` reply if the line was cut before it:
+
+    at AT+CSQ + <pad> + Z
+
+    console=158  -> ERROR    (whole line arrived)
+    console=161  -> OK+CSQ   (truncated)
+
+So the limit was ours, not the baseband's. The buffer is now 576 bytes and overflow
+prints `line too long (max 575 chars), discarded`. Re-measured on v297:
+
+    line=160 -> ERROR (Z arrived)      line=350 -> ERROR (Z arrived)
+    line=200 -> ERROR (Z arrived)      line=400 -> ERROR (Z arrived)
+    line=250 -> ERROR (Z arrived)      line=500 -> ERROR (Z arrived)
+    line=296 -> ERROR (Z arrived)      line=600 -> console refused
+
+**Consequence, and a correction.** The old note that "every AT command longer than
+~128 bytes is lost at the mux" is wrong: a 500-byte line reaches the parser intact.
+With the buffer fixed, the full stock IMS attribute line was then written verbatim and
+answered **OK**:
+
+    AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;
+    carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;
+    bearer_bitmask=2147483647;inactive_timer=0"                      -> OK
+
+That is the first time this project has stored the complete stock profile. Earlier
+conclusions that the firmware "refuses `bearer_bitmask`" and that the profile has to
+stop at `max_conns=0` were artifacts of this truncation. `eapnset_profile` itself
+always used its own 320-byte buffer, so the APN bisect in 13.20 was not affected --
+but every hand-typed `at AT+EAPNSET=...` was.
+
+## 13.38 The IMS PDN comes up by plain CGDCONT/CGACT, with P-CSCFs and MTU
+
+`EAPNACT` was not needed to get a real IMS bearer. On v298, with rild stood down:
+
+    AT+CGDCONT=2,"IPV6","ims"     -> OK
+    AT+CGACT=1,2                  -> ERROR   (but the context activated anyway)
+
+`AT+CGACT?` then read `+CGACT: 0,1` and `+CGACT: 2,1`. The `ERROR` is reported while
+the activation still completes -- the modem returns it before the bearer finishes, so
+`ERROR` here must not be read as failure. Always confirm with `AT+CGACT?`.
+
+The context itself is a correct IMS context:
+
+    +CGCONTRDP: 2,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0",
+      "","32.1.24.144.1.248.33.29.0.0.0.0.0.1.0.2",
+      "32.1.24.144.1.248.32.117.0.0.0.0.0.1.0.2",1,,1430,,
+
+Read as bytes, the two dotted fields are the P-CSCFs that stock also receives:
+
+    2001:1890:01f8:211d:0000:0000:0001:0002
+    2001:1890:01f8:2075:0000:0000:0001:0002
+
+and the DNS field is `fc00:000a:000a::0400`, MTU 1430. So the APN, the DNS and the
+P-CSCF list all match stock exactly. **The IMS PDN is not the problem.**
+
+Its local address field is empty, and the modem's own view agrees:
+
+    AT+EPDN=2,"addr"
+      +EPDN: 2, "addr", 5, "254.128.0.0.0.0.0.0.0.0.0.16.139.16.91.1/64"
+
+which decodes to `fe80::0010:8b10:5b01/64` -- the link-local. cid 2 has no global
+IPv6 address, and `/proc/net/if_inet6` agrees (`ccmni2` carries only `fe80::`).
+
+## 13.39 Stock proves the IMS source prefix is 2600:0381::/32, not 2001:1890::/32
+
+This overturns the source-prefix theory that 13.33 rested on. Stock's own IMS data
+call, from `device-dump/logcat-stock-mono.txt` line 22413:
+
+    DataCallResponse: { cid=100 linkStatus=2 protocolType=1 ifname=ccmni0
+      addresses=[2600:381:ad6c:34b7:9254:13c5:b0b1:5818/64]
+      dnses=[/fc00:a:a::400]
+      gateways=[/::]
+      pcscf=[/2001:1890:1f8:21c5::1:2, /2001:1890:1f8:2229::1:3, /2001:1890:1f8:21a5::1:3]
+      mtu=0 }
+
+and its routes, from line 22424:
+
+    Routes: [ ::/0 -> :: ccmni0, 2600:381:ad6c:34b7::/64 -> :: ccmni0 ]
+
+Three things follow.
+
+1. Stock's IMS **source** address is in `2600:0381::/32`, the same space our internet
+   PDN gets (`2600:0381:ec7d:b002::/64`). `2001:1890::/32` is only ever the P-CSCF.
+   So "the carrier drops us because our source is not in the IMS prefix" cannot be
+   right -- stock sends SIP from exactly the kind of prefix we have.
+2. Stock's IMS DNS `fc00:a:a::400` is byte-for-byte the DNS our cid 2 reports. The
+   bearer is configured identically.
+3. The address is reported **by the modem** in the data-call response, i.e. it comes
+   from `+CGCONTRDP`/`+EPDN`, not from AP-side SLAAC. Router Solicitations confirm
+   this: `ra ccmni0` gets an RA (`2600:0381:ec7d:b002::/64`, gateway
+   `fe80::b12:2c40`) while `ra ccmni2` gets nothing at all, on the same driver and
+   with `accept_ra=2 forwarding=0 autoconf=1`. The IMS PGW does not answer RS; the
+   AP is supposed to be *told* the address.
+
+So the remaining gap is narrow and specific: make the modem receive and report an
+address for cid 2, the way it does for cid 0. It is not a SIP problem, not a routing
+problem, and not a P-CSCF discovery problem.
+
+## 13.40 `rt`: per-interface IPv6 routes, because Linux has one routing table
+
+Adding it because of a measured failure. `reg` bound to `ccmni1`'s real global address
+("bind ok") and then printed "connect failed": the P-CSCF is reached through the
+single default route, which points at whichever PDN came up first, so a socket sourced
+from another PDN has nowhere to send. Android hides this behind netd's per-network
+tables; this OS has no `ip` command, so the one route that matters has a command:
+
+    rt <iface> <v6addr> <prefixlen>        e.g. rt ccmni1 2001:1890:01f8:20cb:...:0000 64
+
+It reuses `if_add_route6` (the `in6_rtmsg` ioctl) and accepts only fully expanded
+addresses, which is the form every source in this OS writes (`/tmp/ims-pcscf`, the
+`+CGCONTRDP` dotted fields). A `::`-aware parser was deliberately not attempted: a
+half-implemented one turns a typo into a wrong route instead of an error.
+

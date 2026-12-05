@@ -285,3 +285,19 @@ the measurements that killed them, so they are not re-believed later.
 | `at AT+CSQ` | one raw AT exchange |
 | `log` / `dmesg` | boot transcript / kernel ring |
 | `ps` | processes |
+
+## 5.1 Correction: the IMS bearer needs an address, not a different source prefix
+
+Stock's IMS data call reports its own address as `2600:381:ad6c:34b7::/64` -- the SAME
+2600:0381::/32 space our internet PDN gets -- with the P-CSCF at `2001:1890:1f8:21c5::1:2`.
+So the earlier claim that the carrier drops our SIP because our source is outside the IMS
+prefix is wrong; stock sends SIP from exactly this kind of prefix. See MODEM-CALLS 13.39.
+
+The IMS PDN itself is proven correct and comes up with plain `CGDCONT`/`CGACT`: APN
+`ims.mnc410.mcc310.gprs`, DNS `fc00:a:a::400`, two P-CSCFs, MTU 1430 -- all matching
+stock. What is missing is only the global address: `ccmni2` carries `fe80::` alone,
+`+CGCONTRDP`'s local field is empty, and `+EPDN=2,"addr"` returns the link-local.
+The address is supposed to be reported by the modem (stock gets it in the data-call
+response), not discovered by AP-side SLAAC: `ra ccmni0` returns an RA, `ra ccmni2`
+returns nothing on the same driver with `accept_ra=2`. See MODEM-CALLS 13.38.
+

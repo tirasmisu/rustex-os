@@ -7834,13 +7834,25 @@ fn gadget_child(out: isize, log: isize) -> ! {
         // any script that just opens the port, gets the answer immediately.
         dump_log_to(tty);
 
-        // 160 bytes, not 64. The overflow path silently discards the line, and
-        // every interesting command here addresses a file under /mnt/vendor/...
-        // -- `cp /mnt/vendor/protect_f/md/MT00A001 /mnt/vendor/nvdata/md/MT00A001`
-        // is 71 bytes and used to vanish without a word, which reads exactly
-        // like a command that does not exist.
-        let mut line = [0u8; 160];
+        // 576 bytes, not 160. See the measurement in docs/MODEM-CALLS.md 13.37:
+        // a valid command followed by padding and a terminator `Z` proves whether
+        // the whole line arrived -- `ERROR` means `Z` did, a valid `+CSQ` reply
+        // means the line was cut before it.
+        //
+        //   console=158  -> ERROR   (arrived)
+        //   console=161  -> OK+CSQ  (truncated)
+        //
+        // So the limit WAS this buffer, and the baseband takes at least 155 bytes
+        // without complaint. That matters because the stock IMS APN attribute line
+        // (`type=ims;protocol=IPV4V6;...;inactive_timer=0`) is ~296 bytes: typed at
+        // a 160-byte console it was cut in the middle and the modem then rejected
+        // the fragment -- which reads exactly like "the firmware refuses this key".
+        // 576 covers that line plus the `at ` prefix, the terminator and headroom.
+        let mut line = [0u8; 576];
         let mut llen = 0usize;
+        // Whether the line currently being read has already been reported as too
+        // long, so one overlong paste produces one warning and not one per chunk.
+        let mut overlong = false;
         // Bring the baseband up here, at the earliest point user space exists.
         //
         // Every start tried so far happened ~70 s into boot, by hand. Stock's
@@ -7903,9 +7915,19 @@ fn gadget_child(out: isize, log: isize) -> ! {
                             let cmd = &line[..llen];
                             handle_console(cmd, tty, out, log);
                             llen = 0;
-                        } else if llen >= line.len() {
-                            // Overlong line: discard rather than overflow.
+                            overlong = false;
+                        } else if llen >= line.len() - 1 {
+                            // Overlong line: discard rather than overflow, but SAY
+                            // SO. Silently dropping it made a truncated AT command
+                            // indistinguishable from a modem that refused it, and
+                            // that misreading cost several flashes.
                             llen = 0;
+                            if !overlong {
+                                overlong = true;
+                                say(out, log, "vortex-init: line too long (max ");
+                                put_dec(out, (line.len() - 1) as i32);
+                                say(out, log, " chars), discarded\n");
+                            }
                         }
                     }
                 }
@@ -8980,6 +9002,65 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
                 return;
             }
             charge_report(tty, log);
+        } else if starts_with(cmd, b"rt ") {
+            // `rt <iface> <v6addr> <prefixlen>` -- add an IPv6 route out of a named
+            // interface, e.g. the one route that an IMS PDN needs.
+            //
+            // Why this exists: Linux keeps ONE routing table and the modem brings up
+            // several PDNs as several netdevs, so the single default route points at
+            // whichever PDN came up first. A socket *bound* to the IMS bearer's own
+            // global address is therefore still routed out of the internet PDN, and
+            // the P-CSCF -- which admits only traffic arriving on the IMS bearer --
+            // drops it silently. Android hides all of this behind netd's per-network
+            // tables; there is no `ip` command in this OS, so the one route that
+            // matters gets its own command.
+            //
+            // Measured before this existed: `reg` bound to ccmni1's real global
+            // address printed "bind ok" and then "connect failed", because nothing
+            // pointed 2001:1890::/32 at ccmni1.
+            let rest = &cmd[3..];
+            let mut pos = 0usize;
+            let ifn = next_word(rest, &mut pos);
+            let addr = next_word(rest, &mut pos);
+            let plenw = next_word(rest, &mut pos);
+            let mut plen = 0u16;
+            let mut okplen = !plenw.is_empty();
+            for &b in plenw {
+                if b.is_ascii_digit() {
+                    plen = plen.saturating_mul(10).saturating_add((b - b'0') as u16);
+                } else {
+                    okplen = false;
+                }
+            }
+            write_fd(tty, b"rt: ");
+            match (parse_v6_full(addr), okplen) {
+                (Some(dst), true) if plen <= 128 => {
+                    let idx = if_index(ifn);
+                    if idx < 0 {
+                        write_fd(tty, b"no such interface ");
+                        write_fd(tty, ifn);
+                        write_fd(tty, b"\n");
+                    } else {
+                        let r = if_add_route6(idx, &dst, plen);
+                        write_fd(tty, b"dev=");
+                        write_fd(tty, ifn);
+                        write_fd(tty, b" idx=");
+                        put_dec(tty, idx as i32);
+                        write_fd(tty, b" rc=");
+                        put_dec(tty, r as i32);
+                        if r == 0 {
+                            write_fd(tty, b" route added\n");
+                        } else {
+                            // EEXIST is the common benign case: the route is already
+                            // there, which is success for every purpose here.
+                            write_fd(tty, b" failed\n");
+                        }
+                    }
+                }
+                _ => {
+                    write_fd(tty, b"usage: rt <iface> <v6addr> <prefixlen>\n");
+                }
+            }
         } else if cmd_is(cmd, b"ra") || starts_with(cmd, b"ra ") {
             // Ask the bearer for a Router Advertisement and install what it names.
             // This is the step that turns the IMS link-local into an address the
@@ -14957,6 +15038,51 @@ fn has_default_route6(name: &[u8]) -> bool {
         }
     }
     false
+}
+
+/// Parse an IPv6 address written in **fully expanded** form: eight colon-separated
+/// groups of 1-4 hex digits, no `::` compression.
+///
+/// Deliberately not a general parser. Everything this OS reads an IPv6 address from
+/// -- `/tmp/ims-pcscf`, the P-CSCF and local fields of `+CGCONTRDP` -- reports the
+/// expanded form, so a strict parser is enough and a half-implemented `::` rule
+/// would turn a typo into a wrong route instead of an error message.
+fn parse_v6_full(s: &[u8]) -> Option<[u8; 16]> {
+    let mut out = [0u8; 16];
+    let mut i = 0usize;
+    let mut gi = 0usize;
+    while gi < 8 {
+        let mut v: u32 = 0;
+        let mut n = 0usize;
+        while i < s.len() && n < 4 {
+            let c = s[i];
+            let d = match c {
+                b'0'..=b'9' => (c - b'0') as u32,
+                b'a'..=b'f' => (c - b'a' + 10) as u32,
+                b'A'..=b'F' => (c - b'A' + 10) as u32,
+                _ => break,
+            };
+            v = v * 16 + d;
+            i += 1;
+            n += 1;
+        }
+        if n == 0 {
+            return None;
+        }
+        out[gi * 2] = (v >> 8) as u8;
+        out[gi * 2 + 1] = (v & 0xff) as u8;
+        gi += 1;
+        if gi < 8 {
+            if i >= s.len() || s[i] != b':' {
+                return None;
+            }
+            i += 1;
+        }
+    }
+    if i != s.len() {
+        return None;
+    }
+    Some(out)
 }
 
 /// `struct in6_rtmsg`, the ioctl form of "add this IPv6 route".
