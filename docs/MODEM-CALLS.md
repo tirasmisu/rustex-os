@@ -4331,3 +4331,70 @@ vendor RIL receives some other way and configures itself. Until that is resolved
 `reg` cannot present the address the P-CSCF expects, and the silence in 13.33
 follows.
 
+## 13.35 The vendor IMS chain is wired and waiting; the IMS PDN's netdev is not
+
+Two measurements close the remaining uncertainty about which route is alive.
+
+### The vendor chain has live peers
+
+`/proc/net/unix` on the handset:
+
+```
+/dev/socket/volte_imsa1   00000002 LISTEN inode 2735    00000003 CONNECTED inode 2770
+/dev/socket/volte_stack   00000002 LISTEN inode 2747    00000003 CONNECTED inodes 871, 11347
+/dev/socket/volte_ua      00000002 LISTEN inode 2751    00000003 CONNECTED inode 2783
+```
+
+Type `0002` is LISTEN and type `0003` is CONNECTED. `volte_stack` has **two**
+connected peers, so this is not a socket that exists with nobody on it: the
+`volte_imcb -> volte_ua -> volte_stack` path is established and idle, waiting for the
+modem's in-band P-CSCF message (`msg_id 10051`, carrying `pcscf_number`).
+
+This settles the "who takes volte_ua's single client slot" question that has been open
+since the IMS daemons were first started: nobody needs to, because the child processes
+started with them already hold the sockets. It also means the vendor route needs
+**exactly one** input to work -- the modem's `+EIMSPDN: "notify"` -- and requires no
+AP-side plumbing at all.
+
+### The IMS PDN's netdev never gets an address
+
+Stock's IMS PDN is reported as `ifname=ccmni0` and holds a SLAAC /64
+(`2600:381:ad6c:34b7::/64`); its `setkey` policy is keyed to that /128. Ours lands on
+`ccmni2`, `ccmni3` or `ccmni4` depending on activation order, and measured repeatedly:
+
+```
+ccmni2   link-local fe80::118a:...   only
+ccmni4   link-local                  only, ra: RS=8, "no Router Advertisement in 12 s"
+ccmni0   global 2600:0381:...        RA answered
+```
+
+Only the *default* bearer's netdev is ever given a global by SLAAC. So the reason
+stock can send SIP and we cannot is not a header, a domain or a credential: stock's
+IMS bearer is the netdev the address is on.
+
+### What that means for `reg`
+
+`pcs` succeeds from `ccmni0`'s global (13.29), so the route to the anchor is fine for
+TCP. But SIP is refused -- silence even for malformed bytes (13.33) -- and the one
+remaining difference from stock is that our packets carry a source address from a
+different bearer's prefix than the IMS PDN the P-CSCF belongs to.
+
+So the honest statement of the blocker is now precise, and it is not the one this
+project has been chasing:
+
+* it is **not** P-CSCF discovery (we have two addresses per activation);
+* it is **not** the SIP message (a 9-byte `NOTSIP` is treated identically);
+* it is **not** the vendor sockets (they are connected and idle);
+* it **is** that the IMS PDN's netdev gets no global address, so the only address we
+  can bind cannot belong to the bearer the anchor handed out.
+
+Two ways forward, and they are now mutually exclusive in cost:
+
+1. **Make the IMS PDN the netdev that receives addressing.** Stock achieves this with
+   its PDN on cid 0. Testing this means controlling which cid the IMS bearer is
+   activated on, which the trailing argument of `EAPNACT` has not yet been shown to do
+   (it has returned 2, 3 and 4 across activations with the same argument).
+2. **Make the modem announce the PDN** so the vendor stack does the registration from
+   whatever addressing the modem chooses. This is one input, and everything downstream
+   of it is proven wired.
+
