@@ -5086,3 +5086,82 @@ That is an Android-framework-shaped daemon: it expects the property service, net
 routing, and local-socket peers. Those imports are the surface to keep in mind if the
 stall turns out to be a missing peer rather than a logic gate.
 
+
+### 13.48 The stall, located: `imsmmd.c:483 "unknown AP PDN state"`
+
+Reading the log for what IMSMMD'"'"'s *own* source file said, rather than what its
+neighbours said, produced the first concrete answer to the 13.46 question.
+
+    grep imsmmd.c /tmp/logd.log
+
+ends this way, in order:
+
+    CNF QUERY_SIM_INFO[0] USIM_QUERY_IMSI   len=18 (imsmmd.c:1868)
+    CNF QUERY_SIM_INFO[0] USIM_QUERY_MSISDN len=11 (imsmmd.c:1958)
+    CNF QUERY_SIM_INFO[0] USIM_QUERY_GID    len=2  (imsmmd.c:1982)
+    CNF QUERY_SIM_INFO[0] USIM_QUERY_GID    len=2  (imsmmd.c:2006)
+    XXX AP_ID_D2CM_RESET_RETRY_TMR_IND 124/124    (imsmmd.c:2627)
+    XXX AP_ID_ATP_IMSM_MTU_SIZE_IND    16/16      (imsmmd.c:2828)
+    XXX AP_ID_D2CM_RESET_RETRY_TMR_IND 124/124    (imsmmd.c:2627)
+    XXX AP_ID_D2CM_DATA_CALL_INFO_IND  164/164    (imsmmd.c:2653)
+    unknown AP PDN state                          (imsmmd.c:483)
+
+So the SIM queries all succeed (IMSI, MSISDN, GID read fine -- the SIM path is not the
+problem), the bearer request is received and answered, and then the *very next* thing
+IMSMMD does is fail to classify a PDN state. That is the end of the chain, and it is
+immediately after INFO_IND rather than a second later.
+
+### The code at that log
+
+Located by line number (`movw r3, #0x1e3` -> 483) at `0x1a42c`. The relevant block:
+
+    0x1a3c8  sub   sb, r0, #1        ; sb = state - 1
+    0x1a3d0  bl    0x1de0            ; allocate 0x20 bytes
+    0x1a3d8  cmp   sb, #6
+    0x1a3dc  bhi   0x1a428           ; UNSIGNED > 6  -> "unknown AP PDN state"
+    0x1a3e4  add   r1, pc, #0x10     ; jump-table base = 0x1a3fc
+    0x1a3f0  ldr   r0, [r0, r1]      ; offset = table[state-1]
+    0x1a3f8  add   pc, r0, r1        ; dispatch
+
+The comparison is **unsigned**, and the index is `state - 1`. That matters: state 0
+becomes `0xFFFFFFFF`, which is `> 6`, so an unset state takes the unknown path too.
+
+The 7-entry table at `0x1a3fc` decodes as:
+
+    state 1 -> 0x1a418        state 5 -> 0x1a45c
+    state 2 -> 0x1a428  <-- ALSO the "unknown AP PDN state" logger
+    state 3 -> 0x1a44c        state 6 -> 0x1a4ec
+    state 4 -> 0x1a52c        state 7 -> 0x1a4f8
+
+So the states it understands are 1, 3, 4, 5, 6, 7. State 2 is deliberately routed into
+the same handler as out-of-range, and 0 is unreachable-by-design. Confirmed by string
+address arithmetic rather than guessed: the log pulls its tag from 0x21100, its message
+from 0x28633 ("unknown AP PDN state (%s:%d)"), and its file from 0x28150
+("module/mdagent/volte_imsm_93/src/imsmmd.c").
+
+Each valid case composes `0xC36F7 | (r7 << 24)` into the freshly allocated block and
+returns a small code (2, 4, ...). The 0xC3xxx values are the same family as the
+`0xC3501`-derived values seen in the INFO_IND and retry-timer paths, so these are message
+descriptors being built, not state being stored.
+
+### What this narrows it to
+
+The AP PDN state has no usable value at the moment the data call handshake completes.
+Two candidates remain, and they are now distinguishable rather than a fog:
+
+1. **The state was never set** (0), i.e. whatever step is supposed to record
+   "PDN activating/active" on the AP side did not run before this point.
+2. **The state is 2**, a value this build treats as invalid.
+
+Either way it is a local state variable in the AP-side IMSMMD, not a missing device node
+(13.47 checked those) and not a rejected request (13.45 proved those are gone).
+
+### Also present, and separate
+
+    [F] : *Reg[0..5] = unknown --> Disconnect , cause = 7, owner = 0
+          (module/volte//volte_stack/src/reg/reg.c:3426)
+
+is `volte_stack`'"'"'s registration state machine, which is downstream of this -- it is
+disconnecting because it has no registration to hold, not the reverse. It should not be
+mistaken for the cause.
+
