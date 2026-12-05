@@ -13021,6 +13021,24 @@ unsafe fn ra_stage(tty: isize, log: isize, name: &[u8]) -> bool {
         let rtn = ipv6_to_text(&pio.router, &mut rt);
         ra_trace(tty, log, b" gw=");
         out2(tty, log, &rt[..rtn]);
+        // Remember the router. `def_w` is -17 (EEXIST) whenever the internet
+        // bearer already holds ::/0, so the default route cannot carry the IMS
+        // bearer's traffic; `ensure_pcscf_route` installs a single /128 for the
+        // P-CSCF through this gateway instead. Without persisting it here the
+        // router address is known only for the length of this advertisement.
+        {
+            let mut gf = [0u8; 48];
+            let mut gk = 0usize;
+            let mut gi = 0usize;
+            while gi < rtn {
+                gf[gk] = rt[gi];
+                gk += 1;
+                gi += 1;
+            }
+            gf[gk] = b'\n';
+            gk += 1;
+            write_file_create(b"/tmp/ims-gw6\0", &gf[..gk]);
+        }
     } else {
         ra_trace(tty, log, b" gw=?");
     }
@@ -14469,7 +14487,10 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
     // Repair the path first: reporting "dead" because the netdev was restaged
     // would measure the test, not the network.
     data_keep();
-    // 5060 is SIP over TCP, 5061 SIP over TLS. Either answer proves reachability.
+    // And make sure the P-CSCF is routed out of the IMS bearer rather than the
+    // internet default. Idempotent (EEXIST on a repeat), so calling it here means
+    // a hand-run session cannot measure the wrong PDN by accident.
+    let _ = ensure_pcscf_route(log);
     let mut reachable = false;
     for port in [5060u16, 5061u16] {
         let t = ipv6_to_text(&pc, &mut txt);
@@ -14561,6 +14582,7 @@ unsafe fn tls_hello_probe(tty: isize, log: isize) {
     }
     let dom: &[u8] = b"private.att.net";
     data_keep();
+    let _ = ensure_pcscf_route(log);
 
     // --- build one TLS 1.2 ClientHello ---------------------------------------
     //
@@ -15102,6 +15124,9 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
 
     // --- connect, then learn our own source address --------------------------
     data_keep();
+    // Route the anchor out of its own bearer before connecting. This is the fix
+    // for 13.52: without it the P-CSCF is reached over the internet PDN.
+    let _ = ensure_pcscf_route(log);
     let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if fd < 0 {
         out2(tty, log, b"reg: socket failed\n");
@@ -15735,7 +15760,108 @@ fn if_add_route6(index: isize, dst: &[u8; 16], prefix: u16) -> isize {
     r
 }
 
-/// Build one `AT+EPDN` variant: `AT+EPDN=<aid>,"addr"` or `AT+EPDN=<aid>,"ifst",20`.
+/// `struct in6_rtmsg` for a route to `dst/prefix` through `gw` on `index`.
+///
+/// This is the form that matters for IMS. `if_add_route6_via` only ever installs
+/// `::/0`, and once the internet bearer has claimed the default route that write
+/// returns EEXIST (-17) -- which is exactly what `ra ccmni1` reports:
+///
+///     ra: prefix=2600:0381:ad87:b2f1::/64 M=0 O=0
+///     ra: addr_w=-17 rt_w=-17 def_w=-17 gw=fe80::213:440
+///
+/// So the IMS bearer's router was discovered and then had nowhere to put its
+/// default route, leaving the P-CSCF (`2001:1890:1f8:214b::1:2`) matched only by
+/// the `ccmni0` default. Every SIP packet therefore left through the *internet*
+/// PDN -- with an IMS source address on some paths -- which is why a TCP handshake
+/// can complete while nothing above it ever answers. The fix is not to fight for
+/// `::/0`; it is a specific route for the P-CSCF out of the bearer that owns it.
+fn if_add_route6_gw(index: isize, dst: &[u8; 16], prefix: u16, gw: &[u8; 16]) -> isize {
+    let mut msg = [0u8; 72];
+    msg[0..16].copy_from_slice(dst); // rtmsg_dst
+    msg[32..48].copy_from_slice(gw); // rtmsg_gateway
+    msg[48..52].copy_from_slice(&RTN_UNICAST.to_le_bytes()); // rtmsg_type
+    msg[52..54].copy_from_slice(&prefix.to_le_bytes()); // rtmsg_dst_len
+    msg[56..60].copy_from_slice(&1024u32.to_le_bytes()); // rtmsg_metric
+    msg[64..68].copy_from_slice(&(RTF_UP | RTF_GATEWAY).to_le_bytes());
+    msg[68..72].copy_from_slice(&(index as i32).to_le_bytes());
+    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return -1;
+    }
+    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCADDRT6, msg.as_mut_ptr() as usize) };
+    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    r
+}
+
+/// Install a host route for the P-CSCF out of the IMS bearer.
+///
+/// Called once the P-CSCF is known. Reads the gateway the RA named from
+/// `/tmp/ims-gw6` and the interface from `/tmp/ims-iface`, and routes the single
+/// address, `/128`. A `/128` is deliberate: it changes nothing else on the phone,
+/// so a mistake here cannot disturb the default internet path the UI and the rest
+/// of the OS depend on.
+unsafe fn ensure_pcscf_route(log: isize) -> isize {
+    let mut pc = [0u8; 64];
+    let pn = read_file_bytes(b"/tmp/ims-pcscf\0", &mut pc);
+    let mut e = pn;
+    while e > 0 && (pc[e - 1] == b'\n' || pc[e - 1] == b'\r' || pc[e - 1] == 0 || pc[e - 1] == b' ') {
+        e -= 1;
+    }
+    if e == 0 {
+        return -1;
+    }
+    let mut dst = [0u8; 16];
+    if !ipv6_parse_text(&pc[..e], &mut dst) {
+        return -1;
+    }
+    let mut g = [0u8; 64];
+    let gn = read_file_bytes(b"/tmp/ims-gw6\0", &mut g);
+    let mut ge = gn;
+    while ge > 0
+        && (g[ge - 1] == b'\n' || g[ge - 1] == b'\r' || g[ge - 1] == 0 || g[ge - 1] == b' ')
+    {
+        ge -= 1;
+    }
+    if ge == 0 {
+        return -1;
+    }
+    let mut gw = [0u8; 16];
+    if !ipv6_parse_text(&g[..ge], &mut gw) {
+        return -1;
+    }
+    let mut f = [0u8; 32];
+    let fnb = read_file_bytes(b"/tmp/ims-iface\0", &mut f);
+    let mut fe = fnb;
+    while fe > 0
+        && (f[fe - 1] == b'\n' || f[fe - 1] == b'\r' || f[fe - 1] == 0 || f[fe - 1] == b' ')
+    {
+        fe -= 1;
+    }
+    if fe == 0 {
+        return -1;
+    }
+    let idx = if_index(&f[..fe]);
+    if idx < 0 {
+        return -1;
+    }
+    let r = if_add_route6_gw(idx, &dst, 128, &gw);
+    let mut t = [0u8; 52];
+    let tn = ipv6_to_text(&dst, &mut t);
+    let mut w = [0u8; 52];
+    let wn = ipv6_to_text(&gw, &mut w);
+    out2(log, log, b"route: pcscf ");
+    out2(log, log, &t[..tn]);
+    out2(log, log, b"/128 via ");
+    out2(log, log, &w[..wn]);
+    out2(log, log, b" dev ");
+    out2(log, log, &f[..fe]);
+    out2(log, log, b" rc=");
+    out_dec2(log, log, r as i32);
+    out2(log, log, b"\n");
+    r
+}
+
+
 ///
 /// The first parameter is the APN *aid* the RIL logs about ("for activatedAid%d"),
 /// not the cid -- v230/v231 sent aid 1 only, on the assumption it matched the cid,
@@ -17007,6 +17133,12 @@ fn ims_bringup(fd: isize, log: isize) {
                     let pn = ipv6_to_text(&pcscf, &mut p);
                     p[pn] = b'\n';
                     write_file_create(b"/tmp/ims-pcscf\0", &p[..pn + 1]);
+                    // And route it out of the bearer that owns it. Writing the
+                    // address without this leaves the anchor matched only by the
+                    // internet default route on the other PDN -- a TCP handshake
+                    // that completes while nothing above it ever answers, which is
+                    // precisely the behaviour measured in 13.50-13.52.
+                    let _ = ensure_pcscf_route(log);
                 }
             }
             if a_rc >= 0 || a_rc == -17 {

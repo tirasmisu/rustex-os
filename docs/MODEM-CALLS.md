@@ -5458,3 +5458,83 @@ Test commands added this round: `pcs` (now with control ports) and `tls` (Client
 probe). Images: `boot_A.v304.img` md5 e4a045132000b22f206b71b8029762f1,
 `boot_A.v305.img` md5 5752eea5cb155f68c1321cc2cf337881. `v305` is on the handset.
 
+
+### 13.53 ROOT CAUSE: the P-CSCF was never routed out of the IMS bearer
+
+13.52 ended with a TCP endpoint that completes a handshake and answers nothing to
+plaintext SIP or to a TLS ClientHello, while stock on the same network gets a 401 in
+129 ms. The answer was not in the message. It was in the routing table.
+
+`/proc/net/ipv6_route` on the IMS bearer session:
+
+    default via fe80::324:ae40 dev ccmni0      <-- the ONLY default route
+    2600:0381:ad87:b2f1::/64 dev ccmni1        <-- the IMS bearer's on-link prefix
+    fe80::/64 dev ccmni1
+
+The P-CSCF is `2001:1890:1f8:21d5::1:2` -- a completely different prefix from both.
+It matched no specific route, so it fell through to the **ccmni0 default**, i.e. the
+internet PDN. Every SIP packet was being sent to the IMS anchor out of the wrong
+bearer. Stock puts it on the IMS bearer.
+
+Why the IMS bearer had no default route of its own is visible in the RA trace:
+
+    ra: prefix=2600:0381:ad87:b2f1::/64 M=0 O=0
+    ra: addr_w=-17 rt_w=-17 def_w=-17 gw=fe80::213:440
+
+`-17` is EEXIST. The Router Advertisement *did* name an IMS router
+(`fe80::213:440`) and `if_add_route6_via` tried to install `::/0` through it, but
+ccmni0 already owned `::/0`, so the kernel refused. `if_add_route6_via` can only
+express `::/0` -- it has no way to say "this prefix, through this gateway" -- so the
+discovered IMS router was recorded in a log line and then discarded.
+
+That single limitation explains the whole 13.50-13.52 sequence:
+
+* the handshake succeeding is real -- on the internet PDN the anchor is reachable;
+* the silence afterwards is the anchor refusing to serve SIP on the wrong PDN;
+* the `pcs` control probe was right, because reachability was never the problem.
+
+### The fix (v306)
+
+* `if_add_route6_gw(index, dst, prefix, gw)` -- the `struct in6_rtmsg` form that
+  carries both a destination prefix and a gateway, which the existing helper could
+  not express.
+* `ensure_pcscf_route()` -- installs a **/128 host route** for the P-CSCF only,
+  through the IMS gateway, on the IMS bearer. A /128 on purpose: it cannot disturb
+  the default internet path the UI and the rest of the OS depend on.
+* The RA handler now persists the router to `/tmp/ims-gw6` instead of only logging
+  it.
+* `ensure_pcscf_route()` is called at P-CSCF discovery, and again from `pcs`, `tls`
+  and `reg`, so a hand-run console session repairs the route rather than silently
+  measuring the wrong PDN.
+
+### The new gate, and it is a different problem
+
+The fix assumes the IMS bearer has a router to route through. It often does not.
+In the v306 session the IMS bearer came up with **link-local only**:
+
+    fe80::122b:478::1  ccmni2   (no global address, no ::/0, no global prefix route)
+
+and five consecutive Router Solicitations went unanswered:
+
+    try 0..4: ra: no Router Advertisement in 12 s
+
+so `/tmp/ims-gw6` was never written and the /128 could not be installed. On an
+earlier boot the same bearer *did* deliver an RA and a global address, so this is
+intermittent provisioning, not a missing capability. Making the IMS PDN reliably
+deliver a global prefix and a router is now the gate in front of everything else.
+
+### Damage from over-probing, recorded so it is not repeated
+
+Repeated `imsact` runs deactivated the **default** bearer along with the stale IMS
+one. The phone then reported `+CGACT: 0,0` and `data` returned `-101`
+(ENETUNREACH) with no usable default route at all. `at AT+CGACT=1,0` could not help
+because rild owns the AT channel (`at: no reply`). A reboot restored it and `data`
+returned `HTTP/1.0 301 Moved Permanently -- path is up`.
+
+So: `imsact` is not idempotent under repetition. Treat one activation per boot as
+the rule; if the default bearer is found down, reboot rather than re-running it.
+
+Images: `boot_A.v304.img` e4a045132000b22f206b71b8029762f1,
+`v305.img` 5752eea5cb155f68c1321cc2cf337881, `v306.img` 939d38ce5c68731c3496e397b423259d.
+`v306` is on the handset.
+
