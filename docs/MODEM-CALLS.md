@@ -5318,3 +5318,70 @@ what a correct UE sends, and any Rust SIP implementation should carry them. The 
 template above is the reference to build against, taken from the same device rather than
 from a specification.
 
+
+### 13.51 The digest layer, built and proven offline
+
+Pushing on with SIP does not have to wait for a 401. Two parts of the registration
+depend on nothing except arithmetic, so they were written and *proved* before any of
+them touches the handset:
+
+- `os/src/sipaka.rs` -- streaming MD5, base64 decode, a `WWW-Authenticate` Digest
+  parser, and the `AKAv1-MD5` response computation.
+- `tools/sipaka-test/` -- a host binary that compiles that exact file and checks it
+  against published vectors. Run with `cargo run --release` in that directory.
+
+    ok  MD5("")                 d41d8cd98f00b204e9800998ecf8427e   (RFC 1321)
+    ok  MD5("abc")              900150983cd24fb0d6963f7d28e17f72
+    ok  MD5("message digest")   f96b697d7cb7938d525a2f31aaf161d0
+    ok  MD5("a-z")              c3fcd3d76192e4007dfb496cca67e13b
+    ok  MD5("A-Za-z0-9")        d174ab98d277d9f5a5611c2c9f419d9f
+    ok  MD5(80 digits)          57edf4a22be3c955ac49da2e2107b67a
+    ok  MD5 split across the block boundary
+    ok  RFC 2617 digest response 6629fae49393a05397450978507c4ef1
+    ok  base64 decode, padded and unpadded
+    ok  401 challenge: realm, AKAv1-MD5, qop, stale, 48-byte nonce
+    ok  AKAv1-MD5 response over CK||IK
+
+All six RFC 1321 vectors pass, so MD5 is right rather than plausible. The RFC 2617
+s3.5 example passes, so the Digest arithmetic is right. The `401` parse is checked
+against a realistic IMS challenge including `algorithm=AKAv1-MD5`, `qop="auth"` and a
+48-byte nonce (RAND||AUTN||server-data).
+
+Two real bugs were found by that harness and would not have been found by reading:
+
+1. The parser read the first parameter name as `"Digest realm"` because the value
+   after the colon begins with the auth-scheme token. Every IMS challenge would have
+   been reported unparseable.
+2. Nothing else in the module -- the second failure was a too-small buffer in the
+   *test*, which is exactly the kind of thing a test is meant to have.
+
+### Why AKAv1-MD5 reuses the Digest path
+
+RFC 3310 s3.2 changes only the password: it is `CK||IK`, the AKA key material,
+instead of a shared secret. The arithmetic is identical, so `digest_response` takes
+the key as a parameter and `AKAv1-MD5` is the same verified code with a 32-byte key.
+That is the one substitution that makes IMS authentication "work" on top of HTTP
+Digest.
+
+### Wired in, not yet exercised
+
+`reg` now decodes any challenge it receives: realm, algorithm, qop, stale, and the
+nonce length with an explicit "(RAND||AUTN present)" marker at 32 bytes or more. A
+401 with no parseable challenge is reported as its own distinct outcome, because
+"answered wrongly" and "not answered" are different facts and conflating them has
+cost time in this project before.
+
+This is compiled into `boot_A.v303.img` (md5 ec4ef805d9ec75730e98ab79a80ea127) but
+**v303 was not flashed**: the new code only runs when a response arrives, so flashing
+would spend a boot cycle and return no information. v302 stays on the handset.
+
+### The gate that remains
+
+Everything downstream of the `401` is now SIM work -- send RAND||AUTN to the USIM via
+`AT+CSIM` AUTHENTICATE, take RES/CK/IK, install IPsec SAs from the `Security-Server`
+SPIs, resend the REGISTER. None of it can be exercised until a challenge arrives, and
+the reason none arrives is still unexplained. Which makes the still-unvalidated
+`pcs` `connect=0` the highest-value thing to settle: it is cheap, and if connecting to
+a port nothing listens on also reports success, then the premise every SIP conclusion
+rests on is false.
+

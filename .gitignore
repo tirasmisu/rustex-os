@@ -78,3 +78,4 @@ logs/con.txt
 # A kernel image at the repo root is a build artifact, not source: the canonical
 # one lives in build/kernel.v196.img and is hash-pinned by tools/mk-v*.sh.
 zImage
+tools/sipaka-test/target/

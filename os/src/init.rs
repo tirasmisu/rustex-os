@@ -26,6 +26,11 @@
 
 use core::arch::asm;
 
+// SIP Digest + AKAv1-MD5. Proof of its arithmetic lives in tools/sipaka-test,
+// which compiles this same file against RFC 1321 and RFC 2617 vectors -- see the
+// module header for why it is separated out.
+mod sipaka;
+
 // ---------------------------------------------------------------- syscalls
 // ARM EABI: number in r7, arguments in r0-r6, result in r0, `svc 0`.
 
@@ -15074,6 +15079,56 @@ spi-c=0f3a11c3; spi-s=52b7e006; port-c=50002; port-s=50003\r\n");
     // Verbatim, line by line: the status line and WWW-Authenticate are the whole
     // point, and a summariser that drops a header would drop the answer.
     out2(tty, log, b"--- response ---\n");
+    // Decode the challenge as well as printing it raw. This is the handover point
+    // from "the anchor answered" to the AKA step: realm and nonce are what the
+    // Authorization header is built from, and the nonce is base64 of
+    // RAND||AUTN||server-data, i.e. the SIM's next input. tools/sipaka-test proves
+    // the arithmetic of both halves against published vectors, so if this prints a
+    // realm and a 48-byte nonce, everything after it is SIM work rather than
+    // guesswork.
+    {
+        let mut w = sipaka::WwwAuth::new();
+        if sipaka::parse_www_authenticate(&resp[..got], &mut w) {
+            out2(tty, log, b"reg: challenge realm=[");
+            out2(tty, log, &w.realm[..w.realm_len]);
+            out2(tty, log, b"] alg=");
+            out2(
+                tty,
+                log,
+                if w.akav1 {
+                    b"AKAv1-MD5"
+                } else {
+                    b"MD5 (not AKA -- unexpected for IMS)"
+                },
+            );
+            out2(tty, log, if w.qop_auth {
+                b" qop=auth"
+            } else {
+                b" qop=none"
+            });
+            if w.stale {
+                out2(tty, log, b" stale=true");
+            }
+            let mut nb = [0u8; 96];
+            let nn = sipaka::b64_decode(&w.nonce[..w.nonce_len], &mut nb);
+            out2(tty, log, b" nonce=");
+            out_dec2(tty, log, nn as i32);
+            out2(tty, log, b" bytes");
+            if nn >= 32 {
+                out2(tty, log, b" (RAND||AUTN present)");
+            }
+            out2(tty, log, b"\n");
+        } else if find_bytes(&resp[..got], b" 401").is_some() {
+            // Distinguished on purpose: a 401 with no usable Digest challenge is a
+            // different problem from not being answered at all, and conflating them
+            // is how a session gets lost.
+            out2(
+                tty,
+                log,
+                b"reg: 401 without a parseable Digest challenge -- realm/nonce missing\n",
+            );
+        }
+    }
     let mut a = 0usize;
     while a < got {
         let mut e = a;
