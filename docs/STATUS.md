@@ -160,8 +160,27 @@ Each of these was suspected and then ruled out by measurement:
 | `volte_ua` single client slot | **not on the REG path** — IMCB owns it, and stock registered with that arrangement |
 | rild must run for REGISTER | **false** — it is not on the SIP path |
 
-### 3.3 The root cause that hid all of this
+### 3.3 Why "rewrite the IMS stack to save battery" is not an argument
 
+Measured on v285, full `power` output:
+
+```
+cpu over 2 s: volte_md_status=0% volte_imcb=0% volte_stack=0% volte_ua=0%
+              volte_imsm_93=0% mtkfusionrild=down gsm0710muxd=0%
+```
+
+Every process read 0 %. One tick is 0.5 % of a core at this window
+(`USER_HZ=100`, 2000 ms), so each is individually **under 0.5 %**, against a
+whole-SoC idle of **0.4 %**.
+
+Replacing the five closed IMS daemons with our own Rust SIP stack therefore
+cannot reduce idle CPU by more than a fraction of one percent. The decision
+between "drive the vendor stack" and "own the REGISTER" has to rest on
+**whether it can work** and how much closed code stays in the tree — not on
+power. See `POWER.md` for the real levers (suspend, the display loop, radio
+wakeups).
+
+### 3.4 The root cause that hid all of this
 rild was starting **concurrently** with the forked radio sequence and taking the
 AT channel. One mux channel has one read queue, so every reply went to rild:
 
@@ -232,7 +251,7 @@ the measurements that killed them, so they are not re-believed later.
 | `pcs` | is the P-CSCF reachable on 5060/5061? |
 | `rild` | is rild running, and who owns the AT channel? |
 | `pdnkeep` | is the bearer being kept alive, and is it up? |
-| `power` | battery, charge switch, per-daemon CPU |
+| `power` | battery, charge switch, per-daemon CPU over 2 s (USER_HZ=100) |
 | `charge show` | charger state and the fast-charge switch, read back |
 | `boot-steps` | the breadcrumb trail of the boot, in order |
 | `at AT+CSQ` | one raw AT exchange |

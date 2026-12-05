@@ -594,3 +594,55 @@ a smaller battery. It must not be used to normalise anything.
 Build: `build/boot_A.v222.img`, md5 `558803bcffd85badb13959fd23a1c8f1`,
 25 165 824 bytes, `tools/check-bootimg.py` PASS, `/vortex` still
 `f514945adeb2622c7135d82876236d8d` (byte-identical to v219-v221).
+
+## Measured: the vendor IMS stack costs nothing at idle (v285)
+
+Asked whether replacing the closed IMS stack would help battery or CPU, the
+`power` command was run on a booted handset. This is the whole output, not a
+truncated sample:
+
+```
+power:
+  battery 4404000 uV 16300 uA  100%  Charging
+  charge switch usb_unlimited=1 (800 mA)  discharging=0
+  cpu over 2 s: volte_md_status=0% volte_imcb=0% volte_stack=0% volte_ua=0%
+                volte_imsm_93=0% mtkfusionrild=down gsm0710muxd=0%
+```
+
+**Every process in the modem and IMS chain read 0 %.**
+
+The window is what matters. `proc_cpu_ticks` is in USER_HZ (100 on 32-bit ARM),
+and the sample window is ~2000 ms, i.e. 200 ticks:
+
+```
+pct = ticks * 100 * 1000 / (USER_HZ * dt) = ticks * 0.5
+```
+
+so **one tick is 0.5 % of a core**, and `0 %` means *less than one tick*. Every
+daemon in that list is individually under 0.5 % of a core at idle, and the five
+of them plus the mux are below that together.
+
+### What that settles
+
+Replacing `volte_stack` / `volte_ua` / `volte_imcb` / `volte_md_status` /
+`volte_imsm_93` with our own Rust SIP stack cannot reduce idle CPU by more than
+a fraction of one percent. Against a whole-SoC idle of **0.4 %** (measured in
+v114), the entire chain is already noise.
+
+So battery and CPU are **not** arguments for or against rewriting the IMS stack.
+The decision has to rest on something else: whether it can work at all, and how
+much closed code you want in the tree.
+
+The real power levers on this phone, in measured order:
+
+1. **Suspend** -- still off, still hangs this SoC (`docs/POWER.md`). A closed
+   phone runs a 0.4 % loop instead of sleeping. This dwarfs everything below it.
+2. **The display loop** -- already fixed twice: the backdrop animated at 33 fps
+   forever (56.6 % of a core) and the whole screen was repainted once a second
+   for a clock with no seconds. 15.9 % -> 0.4 %.
+3. **Radio wakeups** -- keepalive/registration-refresh intervals decide how often
+   LTE leaves DRX. Not measured. This is the only place a different IMS
+   implementation could plausibly matter, and it is second-order next to 1 and 2.
+
+`mtkfusionrild=down` in the same sample is the bearer keeper holding the AT
+channel, which is expected and is why rild is deferred (see `STATUS.md` 3.3).
