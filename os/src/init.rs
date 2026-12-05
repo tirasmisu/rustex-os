@@ -16265,6 +16265,36 @@ fn ims_bringup(fd: isize, log: isize) {
         // behaviour described above)
         //
         // if staged { ra_stage(-1, log, &ifname[..iflen]); }
+        //
+        // Forked, so PID 1 cannot be taken down by it (the v246 failure mode). This
+        // is the one moment the Router Advertisement is worth asking for: the gateway
+        // answered an RS within seconds of a manual bearer activation more than once
+        // in this session, and a clean boot then produced
+        //
+        //     ra: no Router Advertisement in 12 s
+        //
+        // four times in a row hours later. The advertisement is a property of bearer
+        // setup, not of the link, so asking at any later moment can simply be too
+        // late. Several bounded attempts, because losing the race once should not
+        // cost the whole boot the only address a SIP client can bind.
+        //
+        // Why it matters at all: `reg` must source its packets from the address the
+        // P-CSCF gave us. Measured, that is the difference between stock's REGISTER
+        // earning a 401 in 129 ms and ours being discarded without a reply (13.33).
+        {
+            let mut nm = ifname;
+            let nml = iflen;
+            let _ = fork_child(move || {
+                unsafe { sys3(27 /* SYS_ALARM */, 90, 0, 0) };
+                for attempt in 0..5 {
+                    if ra_stage(-1, log, &nm[..nml]) {
+                        break;
+                    }
+                    let _ = attempt;
+                    sleep_ms(4_000);
+                }
+            });
+        }
         let _ = &ifname[..iflen];
         sleep_ms(700);
         modem_at_logged(fd, log, lf, b"AT+CGACT?");
