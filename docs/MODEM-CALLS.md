@@ -4398,3 +4398,68 @@ Two ways forward, and they are now mutually exclusive in cost:
    whatever addressing the modem chooses. This is one input, and everything downstream
    of it is proven wired.
 
+## 13.36 The fourth argument of EAPNACT is significant, and the APN table drifts
+
+Testing whether `EAPNACT` can be told which cid to use turned up a real signal and a
+warning about state.
+
+### The trailing argument changes the modem's verdict
+
+Same command, same bearer state, only the last field varied:
+
+```
+AT+EAPNACT=1,"ims","ims",0   ->  +CME ERROR: 5874
+AT+EAPNACT=1,"ims","ims",1   ->  +CME ERROR: 5841
+AT+EAPNACT=1,"ims","ims",2   ->  +CME ERROR: 5841
+AT+EAPNACT=1,"ims","ims",3   ->  +CME ERROR: 5841
+AT+EAPNACT=1,"ims","ims",4   ->  +CME ERROR: 5841
+```
+
+`5874` for `0` and `5841` for everything else is not a coincidence: the modem
+validates the field against something that differs between "0" and "non-zero". It is
+*not* proven to be the cid -- passing the cid where the `ims` profile actually lived
+(4) did not help -- so the honest statement is that the field is semantically load
+bearing and its meaning is still unknown. That rules out the previous assumption that
+it was an unused constant, which every build so far has sent as `0`.
+
+### The APN table drifts between activations
+
+```
+AT+CGDCONT?  ->  0,"IPV4V6","ereseller"   3,"IPV4V6","ereseller"   4,"IPV4V6","ims"
+```
+
+The `ims` profile is not at a stable index. It was cid 2 earlier in this session and
+has migrated to `4`, and the modem reports `1,1` in its trailing fields for it. Earlier
+builds assumed cid 2 and derived the netdev name as `ccmni2` from it; that assumption
+is wrong once the table has been rewritten a few times.
+
+### Repeated rewriting degrades the modem's state
+
+After several lock/write/unlock cycles the error set changed again:
+
+```
+AT+EAPNLOCK=1   -> OK
+AT+EAPNSET=...  -> OK
+AT+EAPNLOCK=0   -> OK          (5843 if already unlocked)
+AT+EAPNACT=1,"ims","ims",0  -> +CME ERROR: 3843     (new)
+AT+CGACT?       -> nothing active for ims, default still on cid 3
+```
+
+`3843` had not appeared before this session. The conclusion is practical rather than
+theoretical: **the modem's EAPN state is persistent and is not idempotent under
+repeated mutation.** Any experiment that rewrites profiles should be followed by a
+clean boot before the next conclusion is drawn, or the results measure the leftover
+state rather than the hypothesis.
+
+That is worth stating because it has almost certainly corrupted conclusions in earlier
+sessions: a `5873` measured on a freshly booted handset and a `5873` measured after a
+dozen profile rewrites may not mean the same thing.
+
+### What this leaves
+
+The one clean, repeatable result in this whole area remains the sequence in 13.27:
+lock, write both profiles in semicolon form, unlock, and `EAPNACT=1,"ims","ims",0`
+succeeds on a freshly booted handset. Everything measured after repeated rewriting
+has been inconsistent, and should be re-measured from a clean boot before being
+trusted.
+
