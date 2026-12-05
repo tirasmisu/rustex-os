@@ -7753,12 +7753,38 @@ fn gadget_child(out: isize, log: isize) -> ! {
             sys3(SYS_EXIT, 0, 0, 0);
         }
         // devtmpfs is off, so the tty shows up in sysfs and nowhere else.
-        ensure_ttygs0();
-        let tty = open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK, 0);
-        if tty < 0 {
-            say(out, log, "vortex-init: ttyGS0 unavailable\n");
-            sleep_ms(120_000);
-            sys3(SYS_EXIT, 0, 0, 0);
+        //
+        // RETRY FOREVER, NOT ONCE. This used to be a single open() followed by a
+        // 120 s sleep and SYS_EXIT, and that is precisely how a v287 boot came up
+        // with a working UI and a completely silent console: the UDC was bound (the
+        // host enumerated VID_0525/PID_A4A7 the whole time) but /dev/ttyGS0 was not
+        // ready at this instant, so the only process that serves the console logged
+        // one line and killed itself. The phone then looked alive from Windows and
+        // answered zero bytes for the rest of the boot, with no way to read the
+        // modem transcript it had just written. An unrecoverable one-shot on the
+        // only channel of inspection is never worth the milliseconds it saves.
+        //
+        // `ensure_ttygs0` is re-run every attempt because it is what mknods the node
+        // from `/sys/class/tty/ttyGS0/dev`, and that sysfs entry is itself what
+        // appears when the acm function finishes binding -- so a failure now is a
+        // "not yet", not an "impossible".
+        let mut tty = -1isize;
+        let mut tries = 0u32;
+        while tty < 0 {
+            ensure_ttygs0();
+            tty = open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK, 0);
+            if tty >= 0 {
+                break;
+            }
+            tries += 1;
+            if tries <= 3 || tries % 15 == 0 {
+                say(out, log, "vortex-init: ttyGS0 not ready, retrying (");
+                put_dec(log, tries as i32);
+                say(out, log, ")\n");
+            }
+            // Slow enough to stay a rounding error on idle power, frequent enough
+            // that a console is back within seconds of the gadget becoming usable.
+            sleep_ms(2_000);
         }
         say(out, log, "vortex-init: console on ttyGS0\n");
 
@@ -7824,6 +7850,10 @@ fn gadget_child(out: isize, log: isize) -> ! {
         } else {
             say(-1, log, "vortex-init: note: no request socket (UI cannot dial)\n");
         }
+        // How many consecutive fatal read errors the tty has produced. A gadget
+        // rebind destroys the old tty and every later read fails forever, so the
+        // loop has to be able to replace its descriptor instead of serving a corpse.
+        let mut dead_reads = 0u32;
         loop {
             // Prove this process is still running. PID 1 watches this file: the
             // console is also the signal publisher, so a wedge here silently
@@ -7849,7 +7879,34 @@ fn gadget_child(out: isize, log: isize) -> ! {
                         }
                     }
                 }
-                _ => {}
+                r => {
+                    // ENODEV/EIO/EINVAL/EBADF on the console tty mean this
+                    // descriptor is gone for good -- a gadget rebind replaces the
+                    // tty and leaves the old file dead. EAGAIN (-11) is just "no
+                    // keystroke yet" and must not be treated as a failure.
+                    if r == -19 || r == -5 || r == -22 || r == -9 {
+                        dead_reads += 1;
+                        if dead_reads >= 3 {
+                            dead_reads = 0;
+                            sys3(SYS_CLOSE, tty as usize, 0, 0);
+                            let mut t = -1isize;
+                            for _ in 0..30 {
+                                ensure_ttygs0();
+                                t = open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK, 0);
+                                if t >= 0 {
+                                    break;
+                                }
+                                sleep_ms(1_000);
+                            }
+                            if t >= 0 {
+                                tty = t;
+                                say(-1, log, "vortex-init: console tty reopened\n");
+                            }
+                        }
+                    } else {
+                        dead_reads = 0;
+                    }
+                }
             }
 
             // Reap a bring-up that `mdboot` started, so an experiment's result
