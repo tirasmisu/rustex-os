@@ -4033,3 +4033,51 @@ corrupted address (`2001:0db8:10f8:22e0::1:2`). Harmless here -- it still parsed
 still failed to connect -- but any console use of `w` on a file that is read back as
 a fixed-width value has to account for it. Not yet fixed: it is a diagnostic
 command, and the readers validate their input.
+
+### 13.30 `ipadd` is accepted, `ipupdate` is not, and the notify still never comes
+
+Following 13.28, every `AT+EIF` sub-command was measured live on the handset with
+the IMS PDN up on cid 3 (`+CGACT: 3,1`, `ccmni3` present with no address):
+
+```
+AT+EIFCONFIG=3                                       -> OK
+AT+EIF=100, "ipadd",    3, "<addr>", 64              -> OK       (accepted)
+AT+EIF=100, "ipadd",    3, "<addr>"                  -> OK       (accepted)
+AT+EIF=100, "ifst",     "ccmni3", 1                  -> 65535
+AT+EIF=100, "ipupdate", 3, "<addr>"                  -> 65535
+AT+EIF=100, "ipupdate", 2, "<addr>"                  -> 5636
+```
+
+`<addr>` was tried in both encodings the firmware uses -- the colon form
+(`fd00:a:a::4:0`) and the decimal-byte form the modem itself prints
+(`252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0`) -- and as the bearer's own link-local.
+
+Three things are now established:
+
+* **the second `%d` is the cid.** cid 3 and cid 2 give *different* errors
+  (65535 vs 5636), so the field is validated against the live bearer rather than
+  being an address type. Stock's bearer was cid 2, which is why its dump shows 2.
+* **`ipadd` parses and is accepted.** The 13.28 syntax was not the problem.
+* **`ipupdate` is refused even with the cid correct**, and `ipadd` does not
+  configure the kernel interface: `/proc/net/if_inet6` still shows no address for
+  `ccmni3` after `ipadd` returned OK. So `ipadd` is a report to the modem, not an
+  ifconfig.
+
+No `+EIMSPDN: "notify"`, no `+EIMSPDIS`, and `+CIREG: 2,0,0` throughout.
+
+#### The conclusion this forces
+
+The modem's IMS-attach announcement cannot be provoked by any AT command measured
+so far, and that is the input the vendor stack needs. But it is **no longer the only
+route to registration**: 13.29 proves the P-CSCF answers a TCP handshake from this
+OS on 5060. So the two paths are now:
+
+* **A - make the vendor stack register.** It already implements AKA and IPsec, which
+  is the expensive part. It is blocked only on the modem's notify, which we cannot
+  trigger.
+* **B - send REGISTER ourselves.** Transport is proven; the remaining work is IMPI /
+  IMPU derivation and AKA (USIM APDUs over the existing AT `CSIM`/`CRSM` path), plus
+  IPsec if the carrier demands it.
+
+The honest reading is that B is entirely under our control, while A depends on a
+baseband behaviour we have failed to produce after many measured attempts.
