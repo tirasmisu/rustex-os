@@ -7749,13 +7749,38 @@ fn gadget_child(out: isize, log: isize) -> ! {
         // First line proves the fork got this far. Its absence in the ring was
         // the reason a whole cycle looked like "the gadget silently did nothing".
         say(out, log, "vortex-init: gadget child entered\n");
+        // Heartbeat before ANYTHING that can block.
+        //
+        // PID 1's wedge watchdog only acts when it has seen a beat at least once
+        // (`beat > 0`), because a child that has not reached its loop yet must not
+        // be killed for being slow. The consequence, which this line fixes, is that
+        // a hang *before* the loop was invisible: no beat ever appeared, so no
+        // watchdog fired, so nothing respawned it and the console stayed dead for
+        // the rest of the boot while the UI kept running. setup_gadget, insmod,
+        // start_logd_sink, dump_log_to and md_boot_auto_once all run before the
+        // loop, and any of them blocking produced exactly that silent console.
+        write_num_file(CONSOLE_BEAT, now_ms() as i64);
         let bound = setup_gadget(out, log);
         // Always report, success or failure: a silent success still needs the
         // UDC name and ttyGS0 state to prove the host should now see a port.
         gadget_report(out, log);
+        // DO NOT GIVE UP WHEN THE BIND FAILS.
+        //
+        // This used to be `if !bound { sleep 120 s; SYS_EXIT }`, and a failed bind
+        // is not the same thing as an unusable console. The commonest way to get
+        // here is that the UDC is ALREADY bound -- the gadget survived an earlier
+        // child, or the host re-enumerated -- and writing the UDC then fails with
+        // -EBUSY while `/dev/ttyGS0` exists and is perfectly serviceable. Exiting
+        // on that turns a healthy console into no console, and because PID 1's
+        // respawn loop restarts this child, the result is a livelock: bind fails,
+        // two minutes of silence, exit, respawn, repeat. From the host that is
+        // indistinguishable from a brick -- the port is there and answers nothing.
+        //
+        // So the bind result is reported and then ignored: the loop below decides.
+        // If the tty never appears, this child spins instead of dying, which is
+        // strictly better than disappearing from the only channel of inspection.
         if !bound {
-            sleep_ms(120_000);
-            sys3(SYS_EXIT, 0, 0, 0);
+            say(out, log, "vortex-init: gadget bind failed; serving ttyGS0 anyway\n");
         }
         // devtmpfs is off, so the tty shows up in sysfs and nowhere else.
         //
