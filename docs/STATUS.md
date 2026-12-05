@@ -98,15 +98,34 @@ read back, over both address families, on a bearer this OS activated itself.
 
 ### 2.1 IMS registration (SIP REGISTER)
 
-`v6` reports the discovered P-CSCF, but it does not answer an ICMPv6 echo:
+**The transport is proven.** On the handset, with the IMS PDN on cid 3 and the
+advertised P-CSCF `2001:1890:01f8:22e0::1:2` in `/tmp/ims-pcscf`:
 
 ```
-v6: pcscf 2001:1890:01f8:208a::1:1 echo=0
+pcs
+pcs: tcp 2001:1890:01f8:22e0:0000:0000:0001:0002:5060
+pcs: connect=0
+pcs: the P-CSCF answers on its signalling port
 ```
 
-`echo=0` is **not** a reachability verdict — carrier P-CSCFs routinely drop
-ICMPv6 while SIP/5060 is open. The `pcs` console command (v286) settles it with a
-TCP handshake on 5060/5061, which is the question SIP actually asks.
+Checked against an unroutable control (`2001:db8::1`), which returns
+`connect=-114` and "no handshake" — so the positive result is a real TCP handshake,
+not a probe that always says yes (13.29).
+
+Registration itself has not been sent. `+CIREG` is still `2,0,0`.
+
+Earlier `v6: pcscf ... echo=0` was **not** a reachability verdict: carrier P-CSCFs
+drop ICMPv6 while admitting SIP.
+
+### 2.2 The modem never announces the IMS PDN
+
+The one thing between us and registration. `EAPNACT` now succeeds on its own
+(`+CGEV: ME PDN ACT`, both P-CSCFs), but the modem emits no
+`+EIMSPDN: "notify"`, so `== pcscf discovery requests answered: 0 ==`.
+
+The missing trigger exists and is known — stock sends
+`AT+EIF=%d, "ipupdate", %d, "<addr>"` 7 ms before its notify — but every encoding
+tried so far answers `+CME ERROR: 5636` (13.28). That is the current gate.
 
 ### 2.2 VoLTE voice call
 

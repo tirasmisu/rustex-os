@@ -3971,3 +3971,65 @@ forever. It now retries indefinitely, and the console loop replaces its descript
 on ENODEV/EIO/EINVAL/EBADF so a gadget rebind cannot leave it serving a corpse.
 Measured: the console answers \r and prints a status line every 10 s, and the whole
 modem transcript below was read off the handset after this change.
+
+### 13.29 The P-CSCF is reachable: SIP transport works from this OS
+
+Measured on the handset with the IMS PDN live (cid 3, `+CGEV: ME PDN ACT 3`) and the
+advertised P-CSCF `2001:1890:01f8:22e0::1:2` delivered to `/tmp/ims-pcscf`:
+
+```
+pcs
+pcs: tcp 2001:1890:01f8:22e0:0000:0000:0001:0002:5060
+pcs: poll revents=0
+pcs: connect=0
+pcs: the P-CSCF answers on its signalling port
+```
+
+That is the first proof in this project that the carrier's signalling plane is
+reachable from our own userspace. It is TCP on 5060, not an ICMP echo, which is why
+every earlier `pcscf ... echo=0` result was misleading: the carriers filter ICMPv6
+to the IMS anchors while admitting SIP.
+
+#### The control that makes it trustworthy
+
+`poll revents=0` in that output is a timeout, so a `connect` result of 0 could have
+been wishful. The same probe against an address that cannot answer:
+
+```
+w /tmp/ims-pcscf 2001:db8::1
+pcs
+pcs: tcp ...:5060
+pcs: poll revents=0
+pcs: connect=-114
+pcs: tcp ...:5061
+pcs: poll revents=0
+pcs: connect=-114
+pcs: no handshake -- unroutable, or filtered
+```
+
+`-114` is `EALREADY`: the connect is still in flight, i.e. not connected. So the
+probe reports success only when the handshake really completes, and the positive
+result above stands.
+
+The real value was restored to `/tmp/ims-pcscf` immediately after the control.
+
+#### Why this matters for the architecture choice
+
+The open question was which route to IMS registration is viable:
+
+* drive the vendor stack (`volte_imcb` -> `volte_stack`), or
+* own the REGISTER in Rust.
+
+The earlier measurement already showed the vendor daemons cost **0 % at idle**
+(3.3), so power was never the differentiator. This result settles the other half:
+the transport we would need for our own REGISTER works. Both routes are open, and
+the choice can now be made on cleanliness rather than on what is possible.
+
+#### Also found: `w` does not truncate
+
+`w <path> <text>` opens for write without `O_TRUNC`, so writing a shorter value over
+`/tmp/ims-pcscf` left the tail of the old value in place and the reader produced a
+corrupted address (`2001:0db8:10f8:22e0::1:2`). Harmless here -- it still parsed and
+still failed to connect -- but any console use of `w` on a file that is read back as
+a fixed-width value has to account for it. Not yet fixed: it is a diagnostic
+command, and the readers validate their input.
