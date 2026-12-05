@@ -4796,3 +4796,71 @@ PDN and starts its own REGISTER now that `+CGEV: ME PDN ACT 2` and `+CIREG: 2,..
 real. That is testable on the next boot by watching the daemon logs, and it is the first
 time this question has been askable with the modem on the right side.
 
+
+## 13.44 The vendor stack is alive but starved of one property
+
+Checked on v299 with the IMS PDN up through EAPNACT.
+
+All five daemons are running and stable: `volte_md_status` 381, `volte_imcb` 382,
+`volte_stack` 384, `volte_ua` 385, `volte_imsm_93` 387. Their per-daemon files in
+`/tmp` are empty and the logd sink is silent, because they log through Android logd and
+have nothing to say: they are idle, not failing.
+
+### Where the P-CSCF is supposed to come from
+
+`libmtk-ril.so` disassembly (`build/dis_handleImsBearerNotify.txt`) shows
+`handleImsBearerNotify` parsing `+EIMSPDN` and, for the `notify` and `init` forms,
+writing an Android property:
+
+    vendor.ims.eims.pdn.info        ; format "%s_%d_%d," -> type_slotid_interfaceID
+    rfx_property_get / rfx_property_set, buffer 0x5c = 92 bytes, comma-appended
+
+and for the bearer's own activation logging
+
+    activate pdn type is %s, slotid is %d, interfaceID is %d
+
+`pcscf discovery tranid=%d, em_ind=%d, method = %d, ifaceId=%s` is the discovery side,
+reached via `RFX_MSG_EVENT_DATA_PCSCF_ADDRESS_DISCOVERY` and
+`RmcDcCommonReqHandler::updatePcscfAddress`.
+
+So the intended chain is: modem emits `+EIMSPDN: "notify", ...` -> RIL writes
+`vendor.ims.eims.pdn.info` -> IMCB learns an IMS PDN exists -> P-CSCF discovery on that
+interface. **Nothing else sets that property.**
+
+Measured on v299:
+
+    prop vendor.ims.eims.pdn.info   ->  []      (empty)
+
+which is the direct evidence that the `notify` URC has never arrived -- not that the RIL
+failed to parse it.
+
+### The property alone is not sufficient (measured)
+
+Writing it by hand and watching the modem for the discovery handshake:
+
+    propw vendor.ims.eims.pdn.info ims_1_1,     -> ok, property reads back
+    atwatch 22                                   -> no +EIMSPDIS URC, only +CGCONTRDP/+EPDN
+
+So IMCB does not act on the property by itself; either it needs the interfaceID of a real
+IME PDN, or it reads the property only while handling the notification that sets it. The
+value was cleared again afterwards (the property store is in-memory, so a reboot clears
+it regardless).
+
+### What is actually left
+
+The chain is now failing at exactly one point, and it is a single missing URC:
+
+    modem:  +EIMSPDN: "notify", ...      <- never emitted
+    RIL:    vendor.ims.eims.pdn.info     <- therefore never set
+    IMCB:   no IMS PDN known             <- therefore no P-CSCF discovery
+    stack:  no attempt                   <- therefore +CIREG stays 2,0,0
+
+Everything upstream of that URC is now in place and verified: attach, default PDN, IMS
+PDN created by the modem's own activation, a global IPv6 on it, `+CIREG` reporting
+enabled, and a P-CSCF the modem will name on request.
+
+The next experiment is narrow: find the trigger for `+EIMSPDN: "notify"`. Stock received
+it after `AT+EAPNACT` plus `AT+EIMSPDN="confirm",1,0` plus the two `AT+EIMSPDIS=` answers
+-- all of which we now send in the right order except that our `confirm` goes out 1.5 s
+after activation rather than 341 ms, which is worth matching exactly next.
+
