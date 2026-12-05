@@ -4499,11 +4499,14 @@ answered **OK**:
     carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;
     bearer_bitmask=2147483647;inactive_timer=0"                      -> OK
 
-That is the first time this project has stored the complete stock profile. Earlier
-conclusions that the firmware "refuses `bearer_bitmask`" and that the profile has to
-stop at `max_conns=0` were artifacts of this truncation. `eapnset_profile` itself
-always used its own 320-byte buffer, so the APN bisect in 13.20 was not affected --
-but every hand-typed `at AT+EAPNSET=...` was.
+**Correction to my first reading of this.** The complete stock profile is not new on
+this project: the v285 transcript in 13.26 already shows it accepted (`full attribute
+string accepted for ims`) once the radio sequence had the channel to itself. What the
+console limit explains is the *inconsistent* results -- the same typed command
+succeeding or failing across sessions depending on where the cut fell -- and it
+retires the "~128-byte frame" theory, which was the stated reason `-m advanced` mux
+mode was tried. `eapnset_profile` itself always used its own 320-byte buffer, so the
+APN bisect in 13.20 was not affected; every hand-typed `at AT+EAPNSET=...` was.
 
 ## 13.38 The IMS PDN comes up by plain CGDCONT/CGACT, with P-CSCFs and MTU
 
@@ -4587,4 +4590,44 @@ It reuses `if_add_route6` (the `in6_rtmsg` ioctl) and accepts only fully expande
 addresses, which is the form every source in this OS writes (`/tmp/ims-pcscf`, the
 `+CGCONTRDP` dotted fields). A `::`-aware parser was deliberately not attempted: a
 half-implemented one turns a typo into a wrong route instead of an error.
+
+
+## 13.41 Every available path gives cid 2 a link-local and nothing else
+
+Measured on a clean v298 boot (`+CSQ: 10,99`, `+CREG: 0,1`, `+COPS: "AT&T"`, `+CGATT: 1`,
+rild stood down so the AT channel belonged to the console):
+
+| path | result | cid 2 address |
+|---|---|---|
+| `CGDCONT=2,"IPV6","ims"` + `CGACT=1,2` | `CGACT` ERROR, context still active | link-local |
+| `CGDCONT=2,"IPV4V6","ims"` + `CGACT=1,2` | `CGACT` **OK** | link-local |
+| cid 0 forced IPv4-only, IMS activated first | both active | link-local |
+| `EAPNACT=1,"ims","ims",0` on the clean boot | ERROR | none (context never created) |
+| `EAPNACT` args 1..4 | ERROR every time | none |
+
+`+EPDN=2,"addr"` returned a link-local on every attempt, and the interface identifier
+changed between re-creations (`fe80::0010:8b10:5b01`, then `fe80::0011:5716:8c01`),
+which confirms the context really is being rebuilt rather than left over.
+
+So the IMS PDN is not short of attempts: it is correct in every respect the network
+reports (APN, DNS `fc00:a:a::400`, two P-CSCFs, MTU 1430, MTU/bearer fields) and still
+receives no global address, while the *default* PDN on the same attach receives a
+`2600:0381:.../64` normally.
+
+### The one difference left, stated precisely
+
+Stock creates this PDN through the vendor RIL's `setupDataCall`, which reaches the
+modem as the `EAPNSET`/`EAPNACT` pair with a specific `DataProfile`:
+
+    DataProfile=2/2/0/ims///0/0/0/0/true/64/2/0/0/0/true/false
+
+and the address arrives back in the data-call response. `EAPNACT` is that path, and on
+this build it refuses every argument even though attach and registration are clean.
+13.27 records it succeeding on a fresh boot after **both** profiles are written in
+semicolon form; this session wrote only the `ims` profile before activating, so the
+next attempt should write the default/resellermht entries too before `EAPNACT`.
+
+Narrower question worth answering next: does `EAPNACT` need the default profile in the
+table to succeed, or is it failing for its own reason (the error is a bare `ERROR`, not
+a numbered `+CME`, so it does not name a cause).
 
