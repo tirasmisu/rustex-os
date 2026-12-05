@@ -5165,3 +5165,71 @@ is `volte_stack`'"'"'s registration state machine, which is downstream of this -
 disconnecting because it has no registration to hold, not the reverse. It should not be
 mistaken for the cause.
 
+
+### 13.49 Where the AP PDN state comes from, and why a patch is the wrong move
+
+13.48 left the state either "never set" (0) or "the value 2". The code settles it: **it is
+an unset array slot**, and the index is supplied by the caller.
+
+The function containing the failure starts at `0x1a38c`:
+
+    0x1a38c  push  {r4,r5,r6,r7,r8,sb,sl,fp,lr}
+    0x1a390  add   fp, sp, #0x1c
+    0x1a398  mov   r6, r0                  ; arg0 = message/context
+    0x1a3a4  mov   r4, r2                  ; arg2 = INDEX
+    0x1a3a8  mov   r7, r1                  ; arg1 = sim_id
+    0x1a3b8  mov   r1, #0x58                ; per-sim context stride = 88 bytes
+    0x1a3c0  smlabb r8, r7, r1, r0         ; r8 = &g_context + sim_id*0x58
+    0x1a3c4  ldr   r0, [r8, r4, lsl #2]!   ; r0 = g_context[sim_id].word[index]
+    0x1a3c8  sub   sb, r0, #1              ; state - 1
+    0x1a3d8  cmp   sb, #6
+    0x1a3dc  bhi   0x1a428                ; unsigned -> "unknown AP PDN state"
+
+So this is a generic accessor, `get_state(sim_id, index)`, reading a word array inside a
+per-SIM context block. An entry of **0** underflows to `0xFFFFFFFF`, which is `> 6`
+unsigned, which is exactly the log observed. "Never set" is therefore the answer; a
+legitimate value of 2 would have gone to the same handler as out-of-range, so both paths
+log identically, but the underflow case is the one that matches a fresh context.
+
+`tools/callers.py` finds the two callers: `0x1a334` and `0x1d798`. The one that fires is:
+
+    0x1d778  ldr   r0, [fp, #-0x40]    ; ilm message
+    0x1d77c  cmp   r0, #0
+    0x1d784  ldr   r3, [r0, #0xc]      ; 5th arg from message
+    0x1d788  mov   r1, r5              ; sim_id
+    0x1d78c  ldrb  r2, [r0, #8]        ; INDEX = message byte at offset 8
+    0x1d798  bl    0x1a38c
+
+**The index is `msg->byte[8]`, read out of the incoming ILM message.** So the state slot
+being queried is chosen by the peer that sent the message, and this IMSMMD has no record
+for that slot.
+
+### Why this is not something to patch
+
+The missing record is the AP-side PDN info that is normally created by
+`imsm_update_pdn_info` / `imsm_save_pdn_act_info` (both present as log strings, e.g.
+`imsm_update_pdn_info invalid, vaild = %d, cid = %d`), and neither ever appears in
+`/tmp/logd.log`. Those are driven by messages from peers.
+
+A binary patch would have to fabricate "a valid PDN record exists for this index", i.e.
+populate a per-SIM context the vendor daemon builds from an AP-side conversation we have
+not implemented. Patching the branch at `0x1a3dc` instead would only silence the log while
+leaving every downstream field of the record unset -- the caller goes on to consume
+`data->field` values, and `imsmmd.c:854` ("...CNF error: data is NULL") is already sitting
+there waiting for that case.
+
+So: the vendor IMS daemon is not one missing byte away from working. It is waiting on an
+AP-side state machine that nothing in this image implements.
+
+### Also ruled out this round
+
+The daemon does not read a property for PDN state. Its complete property surface is
+`ril.mux.report.case`, `ril.muxreport`, `vendor.ril.mux.report.case`,
+`vendor.ril.muxreport`, `ro.build.type`, `ro.crypto.state`, `ro.crypto.type`,
+`ro.vendor.md_prop_ver`, `vendor.service.nvram_init`. None is an IMS state. Caching results
+in a property and reading them back was a reasonable guess and is now excluded.
+
+There is also no function-name table: `imsmmd_pdn_act`, `imsmmd_fd=%d` and the
+`imsmmd_pdn_abort_cb` message are the only `imsmmd_`-prefixed strings, so no address can
+be recovered from a name.
+
