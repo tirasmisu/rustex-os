@@ -115,6 +115,8 @@ Start here, in this order:
 | `docs/CALLING.md` | The voice path. |
 | `docs/KERNEL-*.md`, `docs/LK-*.md` | Kernel and bootloader sources, port plan, config. |
 
+Full index, with reading order: **[`docs/README.md`](docs/README.md)**.
+
 `docs/MODEM-CALLS.md` is deliberately long and deliberately honest. It contains
 the disproven theories with the measurements that killed them, because the most
 expensive thing in this project has been re-believing a theory the hardware had

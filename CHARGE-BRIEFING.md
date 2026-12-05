@@ -1,4 +1,4 @@
-# VortexOS charge / boot briefing
+# Rustex OS charge / boot briefing
 
 Written 2026-11-20 for another assistant. Measurements below were taken on this phone. Do not replace them with generic MediaTek advice.
 
