@@ -4864,3 +4864,82 @@ it after `AT+EAPNACT` plus `AT+EIMSPDN="confirm",1,0` plus the two `AT+EIMSPDIS=
 -- all of which we now send in the right order except that our `confirm` goes out 1.5 s
 after activation rather than 341 ms, which is worth matching exactly next.
 
+
+## 13.45 `+EIMSPDN: "notify"` is not an AT response -- and the cause=31 loop is gone
+
+### What notify actually is
+
+Chased the trigger for `+EIMSPDN: "notify"` in the stock logcat, and it is not caused by
+any AT command. Stock, in order:
+
+    23:30:13.707  REG: Reg[0] voice: 0->1; sms: 0->1
+    23:30:13.709  IMCB -> IMSM : MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND, transaction_id = 14
+    23:30:13.709  IMSM -> IMSMMD : AP_ID_D2CM_ACT_DATA_CALL_REQ
+    23:30:14.560  IMSMMD -> IMSM : AP_ID_D2CM_ACT_DATA_CALL_CNF   pdn_count=1   (+851 ms)
+    23:30:14.561  imsm_save_pdn_act_info: aid(1) -> cid(1)
+    23:30:14.564  modem -> AP : +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10.0.10....
+    23:30:14.567  activate pdn type is ims, slotid is 0, interfaceID is 0
+    23:30:14.569  vendor.ims.eims.pdn.info = ims_0_0,
+    23:30:18.219  AT> AT+EAPNACT=1,"ims","ims",0          <- 3.6 s LATER
+
+So the direction is: **AP IMS stack -> IMSMMD -> modem -> notify -> RIL property**. The
+modem emits `notify` because the vendor stack's modem-side daemon asked it to activate the
+IMS PDN over the internal channel; `AT+EAPNACT` is a later, separate AT-level path. That
+is why no amount of AT command ordering could ever have produced it.
+
+The payload decodes as `fc00:a:a::400` (the IMS DNS, `252.0.0.10` = `fc00:000a`), and the
+property value is `ims_0_0,` -- slotid 0, interfaceID 0, not the numbers I guessed when
+writing it by hand in 13.44. That hand-written `ims_1_1,` was wrong as well as inert.
+
+### The measured change on v299: the rejection loop is gone
+
+This is the important result. The blocker recorded since v273 was:
+
+    IMCB -> IMSM : PDN_ACT_IND
+    IMSM -> IMSMMD : EIMSPDN_ACT
+    IMSMMD -> IMSM : PDN_ACT_RSP, pdn_count=0
+    IMSM -> IMCB : PDN_ACT_REJ_RSP, cause = 31      (48 hits in one session)
+
+On v299, with `EIMSRCS`/`EIMSCFG` now sent before activation, `/tmp/logd.log` reads:
+
+    IMCB -> IMSM : PDN_ACT_IND, transaction_id = 14
+    IMSM -> IMSMMD : AP_ID_D2CM_ACT_DATA_CALL_REQ
+    IMSMMD -> IMSM : AP_ID_D2CM_DATA_CALL_INFO_IND
+
+and, measured directly:
+
+    grep REJ_RSP   /tmp/logd.log  -> 0 hits
+    grep pdn_count /tmp/logd.log  -> 0 hits
+    grep notify    /tmp/logd.log  -> 0 hits
+
+**Zero rejections.** The `cause = 31` loop that defined this gate for dozens of builds
+does not happen any more. IMSMMD now accepts the activation request and starts work on it
+instead of refusing it outright.
+
+`transaction_id = 14` matches stock's exactly, which is a useful sign that the AP-side
+stack is driven by the same state machine, not a degenerate path.
+
+### The new, narrower state: the activation starts and stalls
+
+`AP_ID_D2CM_ACT_DATA_CALL_CNF` never arrives; the exchange stops after
+`AP_ID_D2CM_DATA_CALL_INFO_IND`, so IMCB is left waiting rather than refused. Stock reaches
+CNF in 851 ms. Also visible and new: `AP_ID_D2CM_EAPNLOCK_IND`, i.e. IMSMMD is now
+observing our APN lock/unlock traffic, which it was not doing before.
+
+Read as a status line, the chain is now:
+
+    attach                    OK
+    default PDN + global v6   OK
+    IMS PDN via EAPNACT       OK        (13.43)
+    IMS bearer global v6      OK        (13.42)
+    +CIREG reporting enabled  OK        (2,0,0)
+    IMCB -> IMSM request      OK        (txid 14)
+    IMSM -> IMSMMD request    OK        (no rejection)
+    IMSMMD completion (CNF)   MISSING   <- the only remaining step before notify
+    notify -> property        blocked by the line above
+
+`+CIREG` is still `2,0,0` for the same reason: no CNF, so the stack has no PDN to register
+over. The next question is therefore a single one -- what does IMSMMD wait for between
+`DATA_CALL_INFO_IND` and `CNF` -- and it is now the only thing standing between this
+project and a REGISTER attempt.
+
