@@ -4631,3 +4631,85 @@ Narrower question worth answering next: does `EAPNACT` need the default profile 
 table to succeed, or is it failing for its own reason (the error is a bare `ERROR`, not
 a numbered `+CME`, so it does not name a cause).
 
+
+## 13.42 The IMS bearer DOES get a global IPv6 address -- and SIP is still silent
+
+This corrects 13.41. `+EPDN` and `+CGCONTRDP` are **not** authoritative about the
+interface's IPv6 address: both kept reporting the link-local while the kernel had
+already formed a global from a Router Advertisement. Measured on ccmni2:
+
+    26000381c3461495000000108b117101 04 40 00 80   ccmni2
+    fe80000000000000000000108b117101 04 40 20 80   ccmni2
+
+i.e. `2600:0381:c346:1495:0000:0010:8b11:7101/64`, global and usable, at the same moment
+`AT+EPDN=2,"addr"` was still answering `fe80::`. So "the IMS bearer has no address" was
+never the whole truth; it was partly a read-too-early artifact. **`/proc/net/if_inet6`
+is the authoritative source; the modem's report lags.**
+
+Two other measured facts about assignment:
+
+* It is intermittent. On one v298 boot cid 0 itself came up IPv4-only
+  (`10.8.98.44`) with a link-local IPv6, and on another it had a global `/64`.
+* Both PDNs can share the same /64 (`c346:1495` appeared on ccmni0 and ccmni2 at
+  once), which matches stock, where the IMS PDN and the attach share a prefix.
+
+### With source and route both correct, the P-CSCF still says nothing
+
+Sequence, all on the same boot, with cid 2 on ccmni2 and a real global:
+
+    rt ccmni2 2001:1890::/32        -> rc=0
+    pcs                              -> connect=-114 (no handshake at all)
+    rt ccmni0 2001:1890::/32        -> rc=0
+    reg (bound to ccmni0's global)   -> bind ok, connect failed
+
+and in the earlier boot where the IMS prefix sat on ccmni0:
+
+    reg (bound to the IMS global)   -> bind ok, sent 751, received 0, no close
+    raw  (NOTSIP)                   -> received 0, open
+
+So the single most useful negative result of the session is this: **plaintext SIP gets
+no answer from the P-CSCF no matter which valid source we use, and neither does
+deliberate garbage.** A port that parsed SIP would answer `400` to `NOTSIP`. It does
+not. The remaining blocker is therefore the Gm surface itself -- IPsec ESP, or whatever
+this deployment puts on 5060 for UEs -- and it is not an addressing problem.
+
+### Multi-PDN routing is a live hazard, measured
+
+Activating the IMS PDN can move the **IPv4 default route onto the IMS interface**, which
+carries no IPv4 address. Measured after doing exactly that:
+
+    data: tcp 1.1.1.1:80 -> connect=-101 (ENETUNREACH), "path is dead"
+    /proc/net/route       -> default dev ccmni0, and 10.0.0.0/8 dev ccmni1
+
+and it does not recover by itself; a reboot restored both families end to end
+(`data` 301, `v6` 301 to `2606:4700:4700::1111`). Android's netd exists precisely to
+prevent this. Any automatic IMS bring-up in this OS must either install a per-PDN
+default route for the IMS table or keep the IMS context from touching the main table.
+**This is why IMS activation must not ship before routing policy does.**
+
+### The vendor APN table degrades, again
+
+On one boot `AT+EAPNSET` and `AT+EAPNACT` (all five arguments) answered `ERROR`
+including `AT+EAPNLOCK=1`, while `+CGATT: 1` and registration were clean. Afterwards
+`AT+CGDCONT?` returned a **duplicated, empty** cid 2 entry:
+
+    +CGDCONT: 2,"IPV4V6","ims","",,,,,,,,,,
+    +CGDCONT: 0,"IPV4V6","ereseller","",0,0,0,2,0,0,,0,1,0
+    +CGDCONT: 2,"IPV4V6","ims","",0,0,0,2,0,0,,0,1,0
+
+which is table corruption of the kind 13.36 warned about, and it survived a reboot.
+`CGDCONT`/`CGACT` remained the reliable path throughout; `EAPNACT` did not.
+
+### Where the next real attempt should go
+
+With addressing ruled out, the two remaining options are:
+
+1. **Vendor IMS stack (Path A).** `volte_stack` already implements AKA, IPsec and the
+   Gm registration; the five daemons are connected to each other over `/dev/socket/` and
+   idle. It needs a P-CSCF and a usable IMS interface. Now that the IMS bearer can hold
+   a global address, that precondition is at least reachable, which it was not before.
+2. **IPsec by hand.** Reproduce stock's `setkey` SAs/SPs from 13.32 and send ESP. Much
+   more work, and it still needs the AKA vector the modem computes.
+
+Path A is the better bet and is the one the user chose as fallback.
+
