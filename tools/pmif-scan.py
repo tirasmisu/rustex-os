@@ -177,6 +177,16 @@ def main():
             print(f"  +{off:#04x}  {val:#010x}")
         print(f"  -> {nonzero} non-trivial value(s) in the first 0x60 bytes")
 
+        # The transaction path looks for INIT_DONE in a status word at +0xC28.
+        # On this SoC that word's bit 15 is clear, so every read returns error 7
+        # and never reaches the PMIC. Dump the rest of the wrapper so the real
+        # WACS/INIT_DONE registers are visible.
+        print("\n== rest of the wrapper (nonzero only) ==")
+        for off in range(0x60, 0xE00, 4):
+            val = peek32(mtk, args.base + off)
+            if val not in (None, 0, 0xFFFFFFFF):
+                print(f"  +{off:#05x}  {val:#010x}")
+
         # INIT_DONE is bit 0 of the SWINF status word on this family. Try the
         # legacy offset layout and the newer one so the answer is not a guess.
         print("\n== pwrap transaction (battery-adjacent PMIC regs) ==")
@@ -190,6 +200,9 @@ def main():
                 status, value = (res if isinstance(res, tuple) else (0, res))
             except Exception as exc:  # noqa: BLE001
                 print(f"  0x{reg:04X}  error {str(exc)[:60]}")
+                continue
+            if not isinstance(res, tuple):
+                print(f"  0x{reg:04X}  error {res} (no transaction)")
                 continue
             if status == 0 and value is not None:
                 ok += 1

@@ -1,0 +1,81 @@
+fsdwatch 14
+fsdwatch: triggering the modem, sampling ccci_fsd
+  t+1ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 0=/dev/console 1=/tmp/vortex-init.log 2=/tmp/vortex-init.log 3=/dev/console 4=/tmp/vortex-init.log 5=/dev/pmsg0 6=/dev/kmsg 7=/dev/ttyGS0 8=socket:[105] 9=socket:[1216] 10=/dev/ccci_md1_sta 11=/dev/ccci_fs 12=/sys/power/wake_lock 13=/sys/power/wake_unlock 
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 101, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 101, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 111, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 111, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+  t+1018ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 0=/dev/console 1=/tmp/vortex-init.log 2=/tmp/vortex-init.log 3=/dev/console 4=/tmp/vortex-init.log 5=/dev/pmsg0 6=/dev/kmsg 7=/dev/ttyGS0 8=socket:[105] 9=socket:[1216] 10=/dev/ccci_md1_sta 11=/dev/ccci_fs 12=/sys/power/wake_lock 13=/sys/power/wake_unlock 
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 121, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 121, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[?] 1): md event_type == MD_STA_EV_RESET_REQUEST
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 131, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 131, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[?] 0): [ccci_status_thread_handle] md status is: MD_STA_EV_STOP, exit.
+  t+1779ms fds: 
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+  t+2034ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 141, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 141, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 151, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 151, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+  t+3055ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 161, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[F] CH: Try to open stream socket failed, retry! name = volte_stack, times = 161, error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:226)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+
+[F] CH: Can't open stream socket , error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:234)
+
+[F] CH: @@@ ASSER @@@: Can't open stream socket (module/volte//volte_core/src/os/api_channel.c:236) (module/volte//volte_core/src/os/api_channel.c:236)
+
+[F] CH: Can't open stream socket , error = No such file or directory (module/volte//volte_core/src/os/api_channel.c:234)
+
+[F] CH: @@@ ASSER @@@: Can't open stream socket (module/volte//volte_core/src/os/api_channel.c:236) (module/volte//volte_core/src/os/api_channel.c:236)
+
+[D] M: service.nvram_init =  (module/mdagent/volte_imsm_93/src/volte_imsm.c:282)
+  t+4075ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+5093ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+6116ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+7138ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+8160ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+9182ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+10203ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+11225ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+12245ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+  t+13274ms syscall: 0 0xb 0xb6dec000 0xd94 0x0 0xb 0x20 0xbecafbb0 0xb6988adc | fds: 
+fsdwatch: done
+VX 22s cap=50 V=4146 I=0 cc=1473000 t=250 Charging
+VX 32s cap=50 V=4156 I=0 cc=1473000 t=250 Charging
+VX 42s cap=50 V=4160 I=0 cc=1473000 t=250 Charging
+VX 52s cap=50 V=3988 I=0 cc=1473000 t=250 Charging
+VX 62s cap=50 V=4028 I=0 cc=1473000 t=250 Charging

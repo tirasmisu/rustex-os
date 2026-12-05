@@ -1,0 +1,26 @@
+mdboot
+mdboot: bring-up running in background, console free
+  ports: fs=9 at=-1 mdlog=-1 mon=10 ipc=11 ccb=-1/-1/-1
+  state: wait-hs2
+  do_md_rst -> 0
+  boot: md1:1 | md2:n/a | md3:n/a | md4:n/a | md5:n/a
+VX 102s cap=50 V=3989 I=0 cc=1473000 t=250 Charging
+  after reset: gated
+  get_md_type skipped after reset
+  boot data: sbp=7 mdl=983040
+  set_boot_data -> 0
+  do_start_md -> 0
+  mdlog after start: 12
+  [0s] md1 -> gated
+  [0s] md1 -> wait-hs2
+VX 112s cap=50 V=3998 I=0 cc=1473000 t=250 Charging
+VX 122s cap=50 V=3990 I=0 cc=1473000 t=250 Charging
+VX 132s cap=50 V=3981 I=0 cc=1473000 t=250 Charging
+VX 143s cap=50 V=3977 I=0 cc=1473000 t=250 Charging
+  md bytes drained: 0
+  final: wait-hs2
+  ccb: cannot open
+  at port after boot: 13
+mdboot: bring-up finished
+VX 159s cap=50 V=4033 I=0 cc=1473000 t=250 Charging
+VX 169s cap=50 V=4035 I=0 cc=1473000 t=250 Charging

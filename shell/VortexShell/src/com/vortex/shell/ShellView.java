@@ -12,6 +12,7 @@ import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.UserManager;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -145,7 +146,8 @@ public class ShellView extends View {
         invalidate();
     }
 
-    public void onPermissionsChanged() {
+    /** Drop everything loaded so far and fetch it again (permissions, unlock). */
+    public void reloadData() {
         loadedContacts = false;
         loadedThreads = false;
         loadedRecents = false;
@@ -174,6 +176,18 @@ public class ShellView extends View {
     /** Reload whatever the current screen needs, off the UI thread. */
     private void refreshData() {
         final Context ctx = getContext().getApplicationContext();
+
+        // The shell is direct-boot aware so it can be Home before the user's
+        // storage is unlocked. Contacts and the call log live in that storage:
+        // querying now returns nothing, and caching that empty answer would
+        // stick until the next permission change. MainActivity reloads on
+        // ACTION_USER_UNLOCKED instead.
+        UserManager um = ctx.getSystemService(UserManager.class);
+        if (um != null && !um.isUserUnlocked()) {
+            invalidate();
+            return;
+        }
+
         final boolean wantContacts = !loadedContacts && has(Manifest.permission.READ_CONTACTS);
         final boolean wantThreads = !loadedThreads && has(Manifest.permission.READ_SMS);
         final boolean wantRecents = !loadedRecents && has(Manifest.permission.READ_CALL_LOG);

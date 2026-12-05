@@ -1,0 +1,28 @@
+tail /sys/kernel/ccci/md_chn
+20100101-00:43:53.983364 [    4.479709] (0)[332:ccci_mdinit]md0: port ccci_ioctl0 close close by ccci_mdinit rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:43:53.985093 [    4.481438] (0)[332:ccci_mdinit]md0: critical user check: 0x0
+20100101-00:43:57.653241 [    8.149586] (0)[203:ccci_fsm1]md0:MD exception HIF 0
+20100101-00:43:57.688212 [    8.184557] (0)[203:ccci_fsm1]md0:MD exception HIF 2
+20100101-00:43:57.688956 [    8.185302] (0)[203:ccci_fsm1]md0:MD exception HIF 3
+20100101-00:43:57.999747 [    8.496093] (0)[332:init]md0: port ttyC0 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:43:58.505 [    8.496851] (0)[332:init]md0: critical user check: 0x5
+20100101-00:43:58.1848 [    8.498193] (0)[332:init]md0: port ttyC1 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:43:58.2632 [    8.498978] (0)[332:init]md0: critical user check: 0x1
+20100101-00:43:58.6496 [    8.502841] (0)[332:init]md0: port ccci_ipc_5 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:43:58.7252 [    8.503598] (0)[332:init]md0: critical user check: 0x1
+20100101-00:43:59.857906 [   10.354251]-(0)[323:vortex]md0: MD WDT IRQ
+20100101-00:43:59.858076 [   10.354421] (1)[203:ccci_fsm1]md0:MD exception HIF 5
+20100101-00:44:00.55785 [   10.552130] (2)[345:ccci_fsd]md0: port ccci_fs close close by ccci_fsd rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:44:00.57301 [   10.553646] (2)[345:ccci_fsd]md0: critical user check: 0x0
+20100101-00:47:14.947553 [  205.443879] (2)[388:ccci_mdinit]md0: port ccci_ioctl0 close close by ccci_mdinit rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:47:14.948393 [  205.444719] (2)[388:ccci_mdinit]md0: critical user check: 0x1
+20100101-00:47:17.14530 [  207.510856] (0)[386:ccci_mdinit]md0: port ccci_ioctl0 close close by ccci_mdinit rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:47:17.16270 [  207.512596] (0)[386:ccci_mdinit]md0: critical user check: 0x1
+20100101-00:48:03.157893 [  253.654214] (1)[386:init]md0: port ccci_fs close close by init rx_len=0 empty=1, clear_cnt=1, drop=1, usagecnt=0
+20100101-00:48:03.158654 [  253.654975] (1)[386:init]md0: critical user check: 0x6
+20100101-00:48:03.159955 [  253.656277] (1)[386:init]md0: port ttyC0 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:48:03.160711 [  253.657033] (1)[386:init]md0: critical user check: 0x4
+20100101-00:48:03.162034 [  253.658355] (1)[386:init]md0: port ttyC1 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:48:03.162792 [  253.659114] (1)[386:init]md0: critical user check: 0x0
+20100101-00:48:03.167318 [  253.663639] (1)[386:init]md0: port ccci_ipc_5 close close by init rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20100101-00:48:03.169096 [  253.665417] (1)[386:init]md0: critical user check: 0x0

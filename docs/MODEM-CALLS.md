@@ -1,0 +1,3790 @@
+# Calls, port ownership and voice bearers (v141-v149)
+
+Five separate faults found while chasing "cellular stopped working", each of which
+looked like "the modem is gone". Recorded because every one produced a symptom
+pointing at the wrong layer.
+
+## 1. `CPAS: 4` is this modem's *idle* value
+
+Measured on a freshly booted phone with no call ever placed:
+
+```
+AT+CPAS  -> +CPAS: 4        (4 = "call in progress" per 27.007)
+AT+CLCC  -> OK              (no call listed)
+```
+
+So 4 does not mean a call. Two bugs came from trusting it:
+
+- The speech chain was switched on ~2 s after every dial, before the far end
+  rang, because the trigger was "CPAS == 4".
+- End-of-call detection waited for CPAS to return to 0, which never happens, so
+  a call child held the AT port for the full two-hour timeout.
+
+`AT+CLCC` is the authority. Its line is
+`+CLCC: <id>,<dir>,<stat>,<mode>,<mpty>[,...]`, so the state is the **third**
+field: 0 active, 1 held, 2 dialing, 3 alerting, 4 incoming, 5 waiting. No
+`+CLCC:` line at all means no call. `init` parses that (`Clcc` / `clcc_state`)
+and uses it for the answer, the end, and the hangup verification.
+
+Also: a `CFUN=4` + `CFUN=1` cycle does **not** clear CPAS 4 (sampled for 50 s).
+It is not a stuck state to repair, it is simply what this baseband reports.
+
+## 2. Two writers on one AT port fuse their commands
+
+The AT channel admits one opener, but "one opener" was not enforced against the
+background publisher. The wire evidence, straight from the log:
+
+```
+AT+CLCCATD904
+```
+
+The publisher emitted `AT+CLCC` while the call child was mid-`ATD9049076345;`,
+so the modem received one garbage line and executed neither. The dial vanished
+with no error and no `OK`.
+
+The fix is a lease, not a lock:
+
+- `/tmp/call-active` exists for exactly as long as a call holds the port.
+- `dial_start` claims it **before** forking; a claim in the child leaves a window.
+- `preempt_modem_probe` waits for the probe to actually die, instead of queueing
+  SIGKILL and forking into a write that is still in flight.
+- The publisher skips the round if the lease exists, and PID 1 clears a stale
+  lease when no call child is running.
+- The console `at` command refuses during a call instead of returning an empty
+  reply (the call child reads every line, so `at` loses its own answer).
+
+## 3. Bars appear 90 s late if publishing is gated on `modem-ready`
+
+Measured on a fresh boot:
+
+```
+t+30s   CEREG 0,1  CSQ 9      network registered
+t+120s  /tmp/modem-state      first publish (gate opened)
+```
+
+A phone with service drew no bars for a minute and a half, which reads as "it
+isn't connected to cellular". Publishing is no longer gated on `MODEM_READY`: the
+`warming` flag reports an unregistered, signal-less modem as unknown (`-1`), so
+the UI shows a muted `--` during bring-up instead of a red `NOSIG`. Bars now
+appear at ~50-70 s, and the intermediate state is honest.
+
+## 4. `mdreset` is not a safe repair
+
+`mdreset` stopped the baseband (`at: write errno 19`), and the `mdboot` that
+follows stalled at the familiar `wait-hs2`:
+
+```
+md1:3 (wait-hs2) ... md1:5
+```
+
+An AP reboot recovered it to `md1:4` in ~20 s. So do not reach for `mdreset` to
+clear a call state: it costs a full modem re-boot and can strand the baseband.
+A reboot is gentler and more reliable.
+
+## 5. Voice calls need IMS, and IMS is not up
+
+After a clean boot with the radio healthy:
+
+```
+AT+CREG?   -> +CREG: 0,1     CS registered
+AT+CGREG?  -> +CGREG: 0,1    PS registered
+AT+CFUN?   -> +CFUN: 1
+AT+CIREG?  -> +CIREG: 0,0,0  IMS NOT registered
+```
+
+and the dial behaves like this:
+
+```
+ATD1;            -> OK        (a local service code; needs no voice bearer)
+ATD9049076345;   -> (echo, no OK, no call, no error)
+```
+
+That pair is the signature of **no voice bearer**. This network is VoLTE-only, so
+a real number cannot be originated without IMS registration, while `ATD1;` still
+succeeds because it never leaves the modem.
+
+### The daemon chain now starts (v150)
+
+Only `volte_imsm_93` used to run. The other four are `oneshot` + `disabled` and
+each needs sockets **created by init** before it starts:
+
+| Service | Needs |
+|---|---|
+| `volte_imcb` | `volte_imsa1`, `volte_imsa2`, `volte_ut` |
+| `volte_stack` | `volte_stack` |
+| `volte_ua` | `volte_ua` |
+
+`start_ims_service` creates those Unix sockets in `/dev/socket`, moves the fds to
+10, 11, ... and passes them as `ANDROID_SOCKET_<name>`. Verified on the phone:
+
+```
+ps: volte_md_status  volte_imcb  volte_stack  volte_ua  volte_imsm_93
+/dev/socket: volte_imsa1 volte_imsa2 volte_ut volte_stack volte_ua
+```
+
+All five stay up. `CIREG` is still `0,0,0`, so two further prerequisites are
+missing:
+
+1. **`mtkfusionrild` exits before it can serve IMS.** It logged
+   `using old property service protocol ("ro.property_service.version" is not set)`
+   and then died:
+
+   ```
+   libc: Fatal signal 7 (SIGBUS), code 1 (BUS_ADRALN), fault addr 0xb613d372
+   vortex-init: daemon mtkfusionrild exited, status 7
+   ```
+
+   **The SIGBUS was a red herring.** Its backtrace is
+   `android::SharedBuffer::release()` inside `String16::~String16()`, called from
+   `__cxa_finalize` under `exit()` — it is the *static destructors* crashing on the
+   way out. The reason it calls `exit()` at all is that it could not read
+   `vendor.rild.libpath`, so it never `dlopen`s `mtk-ril.so`.
+
+   **The real cause: there was no property store.** bionic does not ask a socket
+   for a property value. `__system_property_get` walks a trie inside a read-only
+   mapping of `/dev/__properties__` and returns `""` when the mapping is absent.
+   Nothing on this system ever created that file, so *every* vendor daemon read `""`
+   for *every* property. `v150` created only the legacy `property_service` *socket*,
+   which is used for writes, not reads — that is why rild still exited.
+
+   `pa_start()` in `init.rs` now builds a real bionic property area (header +
+   `prop_bt` trie + `prop_info` records, magic `0x504f5250`, version `0xfc6ed0ab`),
+   seeds it from `/system/build.prop`, `/system/default.prop`, `/vendor/default.prop`,
+   `/vendor/build.prop`, maps `androidboot.*` from `/proc/cmdline` to `ro.boot.*`,
+   and publishes it to `/dev/__properties__`. `tools/_pa_check.py` mirrors the
+   builder and reads it back with a transliteration of bionic's `prop_area::find`;
+   it caught a real bug — the update path must mask with `& 0xffffff`, not
+   `& 0xfffffffe`, because the top byte holds the value length, so the wrong mask
+   OR-ed the old length into the new one and every updated value read truncated.
+
+2. **`AT+CGACT` reports inactive while an address exists.** Same trap as `CPAS`:
+   the query says one thing and the state is another.
+
+   ```
+   +CGDCONT: 0,"IPV4V6","ereseller","",0,0,0,2,0,0,,0,1,0
+   +CGACT: 0,0 ... 10,0        every context reports inactive
+   AT+CGACT=1,1  -> ERROR      ... yet the context has an address:
+   AT+CGPADDR=1  -> +CGPADDR: 1,"10.49.54.3","0.0.0.0.0.0.0.0.0.0.0.17.126.9.131.1"
+   ```
+
+   So a data bearer does come up on this MVNO APN; `CGACT` just never admits it.
+   Do not conclude "no data" from `AT+CGACT?` here -- check `AT+CGPADDR=<cid>`.
+   An `ims` context (`AT+CGDCONT=2,"IPV4V6","ims"`) is accepted and returns an
+   empty address, which is expected while IMS is not registered.
+
+   VoLTE still needs its own `ims` PDN *up*, and that is gated on rild, not on the
+   APN being writable.
+
+So the order of work is: get rild to survive, then IMS registration, then voice and
+RCS. The data bearer itself is already present.
+
+## Still open
+
+- **Incoming SMS**: `+CMTI` URCs are not parsed, so the UI never sees a message
+  arrive. `sms list` reads the store, which is enough to prove the path.
+- **rild survival**: the property area is the fix that was missing; verify on
+  v161+ that rild loads `mtk-ril.so` and stays resident, then that `CIREG` moves.
+
+### The property store works (v162) — the bug was the offset base
+
+Cellular came up on its own at boot with **no LD_PRELOAD shim** and no console
+commands: `+CFUN: 1`, `+CPIN: READY`, `+CSQ: 11,99`, `+CREG: 0,1`,
+`+COPS: 0,0,"AT&T...",7`, and `/sys/kernel/ccci/boot` = `md1:4`. Both vendor gates
+are satisfied by real values (`getprop` confirms
+`vendor.service.nvram_init = Ready` and `vendor.rild.libpath = mtk-ril.so`).
+
+Getting there took four bugs, and they are worth writing down because three of them
+looked identical from the outside — a daemon reading `""`:
+
+1. **Arena built before the console existed** (v151-v152): moved into a child; PID 1
+   waits with a bound. See the ordering rule below.
+2. **`/proc/cmdline` parse never advanced** (v154-v157): the token scan treated only
+   `' '` as a separator, so the trailing newline made `end == i` and the child spun
+   forever *after* publishing. The file was valid; the socket had no server. Fixed by
+   separating on all whitespace.
+3. **`pa_ready()` tested file size, not contents** (v158-v159): the create step
+   pre-sized the file, so PID 1's wait returned instantly and the modem daemons were
+   started against an all-zero area. A process that maps an invalid area never
+   re-checks — it reports every property as empty forever. `pa_ready()` now checks
+   the header magic and version, i.e. bionic's own `valid()`.
+4. **THE ONE THAT MATTERED — pointer fields were file-absolute** (v160): bionic's
+   `to_prop_obj(off)` returns `data_ + off`, so `left`, `right`, `children` and
+   `prop` must hold offsets from the start of the data region (file offset 128), not
+   from the start of the file. Ours were 128 too large, so every node bionic followed
+   landed on a stale name length and it reported the key as absent. Our own reader
+   used the same wrong base, so the arena read back perfectly — a format only its
+   author can read.
+
+   Proof, before and after: `run /system/bin/getprop` printed **zero** properties
+   (bionic) while `props`/`prop` on our console printed the whole store. After the
+   fix `getprop` lists every key. **A store that only our code can read is worth
+   nothing; `getprop` is the acceptance test**, because it is bionic reading the same
+   bytes the daemons read.
+
+5. **Serial left odd on update** (v162): bionic does `serial |= 1`, writes the value,
+   then stores `(len << 24) | ((serial + 1) & 0xffffff)` — the counter is incremented
+   *after* the dirty bit is set, so it advances by two and ends even. Ours advanced by
+   one and left every updated key permanently dirty. Bionic does not fail on that: it
+   `sched_yield()`s and spins in `ReadMutablePropertyValue`, so a key written through
+   the socket would hang every later reader.
+6. **`pa_fetch` copied the bytes but not `bytes_used`**: `propset` then allocated from
+   offset 20 and overwrote the trie it had just loaded, reporting success. Any write
+   path that starts from a fetched copy must adopt the allocator's high-water mark.
+
+`tools/_pa_check.py` is the guard for this class of bug, and it failed once in exactly
+the way it exists to prevent: its builder and its "bionic" reader both used absolute
+offsets, so it validated a self-consistent arena that no daemon could read. It now
+transliterates `prop_area::find` from `bionic/libc/system_properties/prop_area.cpp`
+with `to_prop_obj` semantics, and asserts the post-update serial is even. Run it before
+every flash that touches the arena.
+
+<!-- superseded by the v162 result above; kept for the ordering lesson -->
+- **Ordering rule, learned the hard way**: nothing that can hang may run before the
+  USB gadget child is spawned (`init.rs`, the `ENABLE_GADGET` block). v151 built the
+  property arena in PID 1 *before* the console existed, and the result was a phone
+  stuck on the boot logo with **no USB at all** — no fastboot, no preloader port, no
+  way in except a BROM power-cycle. All arena work now runs inside the forked
+  property-service child, and PID 1 waits a bounded 3 s for the published file.
+- **`AT+CGACT` is not trustworthy here**: check `AT+CGPADDR=<cid>` instead; a
+  bearer exists (`10.49.54.3`) even though `CGACT` reports inactive.
+- **Speech chain during a call**: verified to switch on and off with a live call
+  (`init: call audio on (earpiece + mic)` at answer, off after). Whether audio is
+  audible both ways has not been confirmed by ear.
+
+## 6. `at_put` writer: three shapes, one correct
+
+Same command channel, three attempts:
+
+1. Poll `POLLOUT` **and require it** before writing. A command longer than ~11
+   bytes went out truncated with no CR, so the modem echoed a fragment and never
+   executed it.
+2. Write first and retry without sleeping (`at_put_raw`'s shape). The channel
+   reports writable while still returning `EAGAIN`, so all 120 retries burned in
+   microseconds and `ATD` was never sent at all.
+3. **Correct:** poll as a hint, attempt the write either way, and sleep ~10 ms
+   when nothing moved so the retry budget spans real time. This matches
+   `at_io`'s writer, which delivered a 19-byte command (`+CME ERROR: unknown`,
+   i.e. fully received).
+
+Note that the echo in the log is not evidence of truncation: `print_at_reply`
+stops after 100 ms of quiet, so it prints only the first chunk (`ATD9049`) of a
+command that arrived in full. Test with a long *invalid* command and look for a
+real `ERROR`, not at the echo.
+
+## 7. v163-v168: why "it isn't calling", and the four links to VoLTE
+
+The report was "I don't hear any calling and it isn't calling either". Two
+independent faults, and only one of them was about voice.
+
+### 7.1 A wedged call child had taken the modem away for good
+
+`/tmp/call-active` existed with a newline in it and no call on the line. Four
+`init` children were still alive. `call_hold` only checks `/tmp/call-abort`
+*between* polls, so a child stuck inside a blocking modem read never sees
+`hangup`; it holds the single CCCI opener forever. Every consequence followed
+from that one stuck process:
+
+- `at <anything>` answered `a call is using the modem` (refused on the stale file)
+- the signal publisher correctly stood down, so the UI lost its bars
+- the call could not be placed either, because the port was held
+
+Fix (v163): a watchdog in PID 1's loop gives the child 6 s of grace after
+`call-abort`, then `SIGKILL`s it and clears both markers; `at` now clears a stale
+`call-active` when no call child exists instead of refusing. Verified: `+CREG:
+0,1`, `+CSQ: 11,99`, AT answering, no reboot needed.
+
+### 7.2 `ATD` is refused by the network, and VoLTE is the only way round it
+
+```
+AT+CIREG?        -> +CIREG: 0,0,0       IMS not registered
+ATD9049076345;   -> +CME ERROR: 100     network refuses the call
+AT+CGATT?        -> +CGATT: 1           PS attached
+AT+CGACT=1,<n>   -> +CME ERROR: 5745    no bearer comes up
+AT+CGCONTRDP     -> OK, no lines        so no P-CSCF anywhere
+```
+
+AT&T is LTE-only; there is no circuit-switched fallback. `ERROR: 100` is the
+network saying there is no CS domain to place the call in. So "no audio" is a red
+herring: the call is rejected before a voice bearer could exist. The earlier note
+that "ATD reaches the network" was a misreading of `CPAS: 4`, which this baseband
+reports when idle (see section 1).
+
+### 7.3 Four missing pieces between our init and rild
+
+Each was found by reading the failure, and each was a real omission:
+
+1. **`/dev/ptmx` and `devpts` did not exist.** Nothing creates them (no devtmpfs,
+   no ueventd). `gsm0710muxd` builds `/dev/gsmtty1..N` out of pseudo-terminals, so
+   with no ptmx it cannot create a single channel. Now created in
+   `ensure_dev_nodes`.
+2. **`init.svc.<name>` was never published.** Vendor daemons are not standalone:
+   they block until `init.svc.<name>` reads `running`. Measured:
+   `wait_for_property:failed, name:init.svc.vendor.gsm0710muxd,
+   desired_value:running, value:` — the mux then exited. `svc_prop` now publishes
+   these the way Android's init does. Result: four of the five IMS daemons now
+   stay alive (`volte_md_status`, `volte_stack`, `volte_ua`, `volte_imsm_93`),
+   where before only `volte_imsm_93` survived.
+3. **Publishing the arena without reading it first clobbers it.** `prop_put` +
+   `pa_publish` with a stale `PA[]` overwrote `vendor.service.nvram_init` with
+   empty, and `ccci_mdinit` went straight back into its retry loop. Every write
+   now does `pa_fetch` first; verified `vendor.service.nvram_init = [Ready]`
+   again afterwards.
+4. **The boot properties the vendor daemons consult were absent.** `strings` on
+   `gsm0710muxd` names them: `ro.boot.opt_sim_count`,
+   `ro.vendor.mtk_md1_support`, `persist.radio.multisim.config`,
+   `vendor.ril.mux.start`, `vendor.ril.mtk`, `vendor.ril.mux.ee.md1`,
+   `vendor.lackof.atci.channel`. `getSimCount()` returned **0** without them, so
+   the mux treated the board as having no SIM. `seed_modem_props` now sets them;
+   verified `getSimCount ro.boot.opt_sim_count = 1`.
+
+### 7.4 Where it still stops
+
+With all four in place the mux now opens the port and reaches:
+
+```
+start_muxer(): Configuring modem:
+poll_modem_ready(): gsm0710muxd: wait for modem boot up:
+```
+
+and never publishes a channel. Two self-inflicted bugs made this look worse than
+it was, both fixed: the wait was 800 ms (the mux polls for modem-ready, it does
+not answer on a timer) and the retry did not kill the previous instance, so every
+attempt after the first lost `ttyC0` to it (`open_serial_device: Device or
+resource busy (16)`).
+
+The phone is left on the known-good direct-AT path on purpose: starting the mux
+by default costs init its own AT port (`at` then fails `ENODEV`) and the mux still
+produces nothing, which would leave no modem path at all. It is behind the
+explicit `mux` console command until it publishes `gsmtty`.
+
+Open questions, in order: what `poll_modem_ready` is actually waiting for (it
+reads the `vendor.ril.*` properties above, but may also require `atcid` or a
+`+EIND` that never arrives); whether `AT+CGACT`'s `5745` is the "not trustworthy"
+case section 5 describes or a genuinely absent bearer; and therefore where the
+IMS P-CSCF is meant to come from.
+
+### 7.5 What the mux actually waits on, and the console hazard
+
+`strings /vendor/bin/gsm0710muxd` sits `poll_modem_ready` right next to
+`/sys/kernel/ccci/version`, and the daemon's own log lines spell out the protocol:
+it opens ttyC0, *configures* it, writes AT (including `+EIND`), and waits for
+`CMUX: READY` / `CHANNEL SETUP` before it will publish a channel. On this phone
+`/sys/kernel/ccci/version` reads `6` and `ccci/boot` reads `md1:4`, so the modem
+is up; what the mux is short of is a *reply*.
+
+That makes port ownership the prime suspect, and it is a real trap: the mux and
+init's signal publisher both want ttyC0, the AT channel supports one reader, and a
+publisher that opens it every 15 s will eat the handshake replies. The marker
+`/tmp/mux-hold` now suspends publishing while the mux runs.
+
+Giving the mux exclusive access got it further than any earlier attempt --
+`Opened serial port, fd=0`, `Configured serial device`, `Watchdog started`,
+`Configuring modem` -- but it still stops there and publishes nothing.
+
+**Hazard, unresolved:** every attempt to drive the mux from the console has cost
+the console. The port keeps echoing `\r\n` while nothing reads it, `/tmp/mux-hold`
+aside, and because the console loop runs in PID 1 the heartbeat that would respawn
+a wedged console cannot run either. Two shapes were tried -- inline, then in a
+child the parent waits on -- and both wedged it. The current shape removes every
+loop from PID 1's path (`mux` records intent, forks, and returns immediately), on
+the principle that PID 1 must never wait on anything it cannot abandon. Why the
+mux specifically triggers it is still unknown, and it needs a power cycle each
+time, so it must not be run casually on a phone in use.
+
+### 7.6 The handshake is stock's exact byte sequence, and it is a race
+
+Stock's own logcat settles what `poll_modem_ready` was waiting for. It is not
+`CMUX: READY`, and the mux does not send `+EIND` -- it *receives* it. From
+`logs/stock-logcat.txt`, in order:
+
+```
+RILMUXD : poll_modem_ready(): gsm0710muxd: wait for modem boot up
+RILMUXD : poll_modem_ready(): Read 13 bytes from serial device
+RILMUXD : +EIND: 64
+RILMUXD : poll_modem_ready(): Read 14 bytes from serial device
+RILMUXD : +EIND: 128
+RILMUXD : poll_modem_ready(): Received +EIND: 128
+RILMUXD : syslogdumpLv(): <sw  41 54 0d          <- writes "AT\r"
+RILMUXD : syslogdumpLv(): <sw  0d 0a 4f 4b 0d 0a  <- reads  "\r\nOK\r\n"
+RILMUXD : syslogdumpLv(): <sw  41 54 5a 0d       <- "ATZ\r"
+RILMUXD : syslogdumpLv(): <sw  41 54 45 30 0d    <- "ATE0\r"
+```
+
+Three things follow, and each one was a wrong assumption we had been coding
+against:
+
+1. **The trigger is the modem's boot URCs** (`+EIND: 64` then `+EIND: 128`), which
+   the modem emits *once*, when it finishes booting.
+2. **Whoever reads ttyC0 first consumes them.** They are not replayed. Our own
+   `at_io` deliberately flushes "stale URCs from boot" before each command -- that
+   flush is exactly this handshake being thrown away, which is why a mux started
+   after any AT traffic waits forever for a URC that has already been spent.
+   (Corrected in 7.10: it is the *flush* that destroys them, not the open. The
+   kernel log shows stock's mux opening the port 2.16 s after md1:4 and still
+   reading both URCs, so they are latched and no race exists.)
+3. **Stock starts the mux while the modem is still booting.** The log shows the
+   mux in `poll_modem_ready` before the modem comes up, so it is the reader that
+   happens to be holding the port when the URCs arrive. It is a race that stock
+   wins by ordering, not by asking the modem anything.
+   (Corrected in 7.10: `ttyC0` is opened exactly once in stock's whole CCCI dump,
+   at uptime 14.9135 s, i.e. *after* md_state reached 4 at 12.7497 s. Stock does
+   not start the mux before the modem at all.)
+
+So the fix has to be ordering: claim ttyC0 and start the mux *before* mdinit
+releases the modem, and keep every other AT user off the port until the mux either
+publishes gsmtty1 or is given up on. v173 did the first half (`spawn_early_mux`
+runs immediately before `ccci_mdinit`) and started paying for the second: the mux
+was reading ttyC0 for the whole settle window, so `AT+CFUN=1` failed with
+`cannot open /dev/ttyC0` and the radio never turned on at all. That is the same
+bargain as before and it is the wrong one -- a phone with a working mux and no
+service is still a phone with no service.
+
+Two further facts from that boot, both useful:
+
+- The mux no longer hangs. With exclusive access it now logs
+  `poll_modem_ready(): select timeout` and then
+  `start_muxer(): Wait +EIND: 128 timeout! Continue...`, i.e. it survives a missed
+  URC and moves on. Whatever still stops it from publishing gsmtty is *after* that
+  point, not the poll.
+- It runs as two processes (`gsm0710muxd` 357 and 361 in `ps`), both alive, and
+  neither had the port taken away from it.
+
+v174 therefore adds the missing half: if the mux has published no gsmtty by the
+time the radio must be turned on, init kills it, deletes `/tmp/mux-hold` and sends
+`CFUN=1` over raw ttyC0. The experiment can fail without costing the phone its
+service. A `kill <pid|name>` console command makes the same recovery testable
+without a reflash.
+
+### 7.7 It was never gsmtty: the mux publishes `/dev/radio/*`, and the missing path was the directory
+
+The open question in 7.6 is answered, and the answer invalidates the assumption
+every earlier build was testing.
+
+`gsm0710muxd` does not create `/dev/gsmtty1`. It allocates a PTY per channel and
+then **symlinks each one into `/dev/radio/`**. Stock's log says exactly that:
+
+```
+RILMUXD : 1242:setup_pty_interface(): symlink done,fd 5: /dev/pts/0->/dev/radio/pttycmd4
+RILMUXD : 1242:setup_pty_interface(): symlink done,fd 6: /dev/pts/1->/dev/radio/pttynoti
+RILMUXD : 1242:setup_pty_interface(): symlink done,fd 10: /dev/pts/5->/dev/radio/atci1
+...
+RILMUXD : ... /dev/radio/pttynwcmd     /dev/radio/pttynwurc
+```
+
+`/dev/gsmtty1` came from strings in the binary and was never a real node, so
+"`ls /dev | grep gsmtty`" answered "no" on *every* build, including the one where
+the mux had in fact established all thirteen channels. That is how a working mux
+looked broken for several cycles.
+
+The directory itself is stock `init.rc`'s `mkdir /dev/radio 0770 root radio`.
+Nothing in this OS created it, so each `symlink()` failed and the mux asserted on
+every channel -- the observed
+
+```
+logical_channel_establish(): ASSERT : ERROR_CODE=17   (x13)
+```
+
+That message is not about CMUX framing, the modem, or the URC race at all. It is
+an `ENOENT`-class failure of the publishing step. `+CMUX: (0)` confirms the modem
+supports basic-mode multiplexing, which was never the problem.
+
+v176 creates `/dev/radio` in `ensure_dev_nodes` and v177 keeps the mux alive
+instead of killing it. The result, measured on the phone:
+
+```
+ls /dev/radio -> atci1 pttycmd1 pttycmd2 ... pttycmd11 pttynoti pttynwcmd pttynwurc
+at AT          -> OK
+at AT+CSQ      -> +CSQ: 11, 99
+at AT+CREG?    -> +CREG: 0,1        (registered, home network)
+ps             -> gsm0710muxd 356, mtkfusionrild 376,
+                  volte_md_status 383, volte_imcb 384, volte_stack 385,
+                  volte_ua 386, volte_imsm_93 387
+at AT+CIREG?   -> +CIREG: 0,0,0     (IMS not registered yet)
+at AT+CGDCONT? -> cid 0 APN "ereseller"
+```
+
+So `at_port()` now prefers `/dev/radio/atci1`, `mux_channels_up()` tests that
+symlink (not gsmtty1), CFUN goes over the multiplexer, and the RIL plus all five
+VoLTE daemons start as a consequence. Voice over LTE is now limited by IMS
+registration, not by the mux.
+
+**Two method notes worth keeping:**
+
+- Pulling the binary needed `tools/_vxraw.py`, not `vxdump.py`. The console's line
+  discipline expands every `0x0A` to `0x0D 0x0A`, so a raw `dump` arrives corrupted
+  (readelf: "Section 1 has an out of range sh_link value"). The expansion is
+  exactly invertible and countable, so the puller validates each slice as
+  `len(wire) == n + newlines` and removes one `0x0D` before each `0x0A`.
+- `/dev/radio` is the same class of bug as `/dev/socket` and `/dev/pts`: a vendor
+  daemon fails on a path this OS never created, and the failure looks like a
+  protocol problem.
+
+**Still open:** IMS registration (`+CIREG: 0,0,0`). The stack is up, so the next
+step is a RIL client of our own -- with no Android Java side, nothing sends
+`RIL_REQUEST_SETUP_DATA_CALL` for the `ims` APN, which is what gives the stack its
+P-CSCF.
+
+## 7.8 Binder, servicemanager and the rild service line (v178-v180)
+
+`mtkfusionrild` got as far as `RIL_register()` and then aborted:
+
+```
+Opening '/dev/binder' failed: No such file or directory
+Binder driver '/dev/binder' could not be opened. Terminating.   -> SIGABRT
+```
+
+Five separate things had to be true, and each failure looked like a different
+problem. In order:
+
+### 1. There is no `/dev/binder` because the kernel uses binderfs
+
+`/proc/misc` has no `binder` line at all, even though the config has
+`CONFIG_ANDROID_BINDER_IPC=y`, because it also has
+`CONFIG_ANDROID_BINDERFS=y`. In that configuration `binder_init()` **skips the
+legacy misc devices** and registers a filesystem instead: the device nodes only
+exist inside a mount.
+
+```c
+/* 4.14 binder.c */
+if (!IS_ENABLED(CONFIG_ANDROID_BINDERFS)) {
+        /* only then are /dev/binder, /dev/hwbinder, /dev/vndbinder created */
+}
+ret = init_binderfs();
+```
+
+Measured fix, live, before any rebuild:
+
+```
+mkdir /dev/binderfs
+mount binder /dev/binderfs binder
+ls /dev/binderfs   -> vndbinder hwbinder binder binder-control
+```
+
+v178 does that in `ensure_dev_nodes` and symlinks `binder`, `hwbinder`,
+`vndbinder` into `/dev/`, because libbinder's path is hardcoded.
+
+### 2. servicemanager is required and aborts without selinuxfs
+
+`RIL_register()` calls `defaultServiceManager()`, which loops forever on
+"Waiting for service manager" until binder node 0 answers. `/system/bin/servicemanager`
+exists in the stock system image and works, but its first action is
+
+```
+Check failed: selinux_status_open(true) >= 0
+```
+
+which needs `/sys/fs/selinux/status`. The mount point already exists (the kernel
+creates it as a kset under `/sys/fs`), so `mount selinuxfs /sys/fs/selinux selinuxfs`
+is all it takes.
+
+That fix was believed complete because "no policy is loaded, so nothing is
+enforced". The second half of that is **wrong**, and it cost several builds: with
+no policy the kernel has no class definitions, and every `selinux_check_access()`
+fails *closed*. See 7.9 -- the mount was necessary but nowhere near sufficient.
+
+### 3. `vendor.ril.mux.start` is the mux's, not ours
+
+rild's gate (`main+686`) is
+
+```
+getprop("vendor.ril.mux.start") != "1"
+    -> "RILD is not started by muxd, TRM" -> exit(0) -> SIGBUS in its own
+       static destructors (String16::~String16), which is what the crash
+       backtrace was always showing
+```
+
+Seeding it once at the start of the modem bring-up is **not enough**: gsm0710muxd
+writes that key itself and leaves it at `"0"` between channel restarts, so the
+claim has to be made immediately before `execve`. Measured: set at the top of
+`start_modem`, rild re-read it as `"0"`; set directly before the exec and in the
+same console write as the launch, rild passed the gate.
+
+### 4. The RIL library comes from `-l`, not from a property
+
+`/vendor/etc/init/mtkrild.rc` is the specification, and it was never read:
+
+```
+service vendor.ril-daemon-mtk /vendor/bin/hw/mtkfusionrild -l libmtk-ril.so
+    socket sap_uim_socket1 stream 660 bluetooth bluetooth
+    socket rild-oem stream 660 radio system
+    socket volte_imsvt1 stream 660 root radio
+    socket rild-atci stream 660 root radio
+    oneshot
+on property:vendor.ril.mtk=1
+    start vendor.ril-daemon-mtk
+```
+
+Without `-l`, rild falls back to the bare name and dies with
+`dlopen failed: library "mtk-ril.so" not found`. `/vendor` is mounted read-only
+here, so stock's `/vendor/lib/mtk-ril.so` symlink cannot be created; the absolute
+path `/vendor/lib/libmtk-ril.so` is passed instead.
+
+### 5. Four sockets, handed over as `ANDROID_SOCKET_*`
+
+`android_get_control_socket()` reads `ANDROID_SOCKET_<name>=<fd>` from the
+environment and has no fallback, so init must create each listening socket and
+dup it into the child. v179 does this with the same path the IMS daemons already
+used. After it, on the phone:
+
+```
+ls /dev/socket -> rild-atci rild-oem sap_uim_socket1 volte_imsvt1
+                  volte_imsa1 volte_imsa2 volte_ut volte_stack volte_ua ...
+ps             -> gsm0710muxd, servicemanager, mtkfusionrild,
+                  volte_md_status, volte_imcb, volte_stack, volte_ua, volte_imsm_93
+```
+
+All eight alive at once -- the first time that has been true.
+
+### What rild says once it is actually running
+
+The RIL is now driving the modem over the multiplexed AT channel:
+
+```
+[I] > AT+CIREG=2            (RIL_CMD_READER_3)   enable IMS registration reports
+[I] < +CIREGU: 0            (RIL_URC_READER)     IMS not registered
+[I] < +ECSQ: 18,40,1,1,1,-44,-404,4096,14,66    real LTE signal
+[V] handleSignalStrength, lte_rsrp: 101 ...
+```
+
+`grep pcscf /tmp/logd.log` is the remaining blocker, and it repeats:
+
+```
+[D] service_table[0] = 0, pcscf not support
+    (module/mdagent/volte_imsm_93/src/imsm_handler.c:832)
+```
+
+### Where the P-CSCF comes from
+
+Not from a config file and not from a property: `libmtk-ril.so` discovers it from
+the network during a data call, then hands it to the IMS stack.
+
+```
+RFX_MSG_EVENT_DATA_PCSCF_ADDRESS_DISCOVERY
+handlePcscfAddressDiscovery
+```
+
+So the next requirement is a PDN on the `ims` APN. With no Android Java side,
+nothing sends `RIL_REQUEST_SETUP_DATA_CALL`, which is exactly why the stack has no
+P-CSCF to register with.
+
+### Boot-order note: hwservicemanager
+
+With the IMS stack up, the log still showed
+
+```
+Waited for hwservicemanager.ready for a second, waiting another...
+```
+
+repeating. v180 starts `/system/bin/hwservicemanager` after servicemanager and
+before rild, because the vendor HIDL HALs (including the MTK radio extensions)
+block on that property.
+
+That made the wait disappear but changed nothing else, which was the clue: the
+next section is what was actually wrong.
+
+## 7.9 No SELinux policy means every HIDL registration is refused (v181-v182)
+
+With servicemanager and hwservicemanager both started a full minute early, rild
+still refused to register anything:
+
+```
+[RilOemHook] registerService: starting IRadio slot1
+ServiceManagement: Service android.hardware.radio@1.5::IRadio/slot1 must be in
+                   VINTF manifest in order to register/get
+[RilOemHook] registerService IRadio status: -2147483648
+```
+
+The same for `IMtkRadioEx/mtkSlot1`, `IRadio/imsAospSlot1`, `IMtkRadioEx/imsSlot1`,
+`IRadioConfig/default`, `ISap/slot1`, `IRadioOp/slot1` -- every single one, with
+status `0x80000000`. And the IMS clients, which are the consumers of those
+services, spend the rest of their lives logging
+
+```
+radioService[0]->mRadioIndication == NULL
+mtkRadioExService[0]->mRadioIndicationMtk == NULL
+```
+
+### The message is not about the manifest
+
+`/vendor/etc/vintf/manifest.xml` was dumped off the phone and does declare all of
+them, `<transport>hwbinder</transport>` included:
+
+```xml
+<hal format="hidl">
+    <name>android.hardware.radio</name>
+    <transport>hwbinder</transport>
+    <version>1.2</version>
+    <interface>
+        <name>IRadio</name>
+        <instance>slot1</instance>
+        ...
+    </interface>
+    <fqname>@1.5::IRadio/slot1</fqname>
+</hal>
+```
+
+The string comes from the **client** side of libhidltransport
+(`getRawServiceInternal`), not from hwservicemanager. The client asks
+hwservicemanager `getTransport(fqname, instance)` first, gets `EMPTY`, and prints
+that advice. In AOSP the server side is:
+
+```cpp
+// system/hwservicemanager/AccessControl.cpp
+bool AccessControl::checkPermission(const CallingContext& source,
+                                    const char* perm, const char* interface) {
+    char* targetContext = nullptr;
+    if (selabel_lookup(mSeHandle, &targetContext, interface, 0) != 0) {
+        ALOGE("No match for interface %s in hwservice_contexts", interface);
+        return false;
+    }
+    return checkPermission(source, targetContext, perm, interface);
+}
+
+bool AccessControl::checkPermission(const CallingContext& source,
+                                    const char* targetContext,
+                                    const char* perm, const char* interface) {
+    if (!source.sidPresent) return false;
+    return (selinux_check_access(source.sid.c_str(), targetContext,
+                                 "hwservice_manager", perm, &ad) == 0);
+}
+```
+
+Every `add` and every `get` goes through `selinux_check_access`. **We never loaded
+a policy.** The kernel then has no class `hwservice_manager` in its policy database,
+so the check cannot be computed and returns an error, and an error is a denial.
+The log says so twice per attempt:
+
+```
+[W] Unknown class hwservice_manager        <- libselinux: no class in policy
+[?] Service ... must be in VINTF manifest  <- so getTransport() is EMPTY
+```
+
+The same hole is why servicemanager had logged `Could not self register
+servicemanager` at boot, and `Failed to register hwservicemanager with itself`.
+
+### The load is a hard deadlock on this kernel (v182-v184)
+
+The obvious fix -- load `/vendor/etc/selinux/precompiled_sepolicy`, then set
+`enforce=0` -- is right about *why* the checks fail, and dead as an implementation.
+Three attempts, three freezes:
+
+| build | how | outcome |
+|---|---|---|
+| v182 | load in the boot path, before the gadget | frozen on the boot logo, no USB at all |
+| v183 | same load in a child with a 20 s deadline | frozen identically |
+| v184 | load from the `selinux` console command | console went silent, phone frozen |
+
+v183 is the informative one. A deadline in the *caller* cannot rescue this, because
+the block is inside the kernel's policy loader, not in our loop: after the write,
+even a one-byte tty write never returns. The phone has to be power-cycled by hand.
+
+That is also why the "quiet printk first" mitigation did not save it -- the hang is
+not AVC flood, it is `security_load_policy` itself on this MTK 4.14 tree
+(`CONFIG_MTK_SELINUX_AEE_WARNING=y`). Nothing a userspace writer can do makes that
+blob loadable.
+
+`selinux` on the console is therefore **read-only** and reports the state that
+matters:
+
+```
+selinux: mounted yes, enforce=1 policyvers=-1 hwservice_manager class MISSING
+```
+
+`hwservice_manager class MISSING` is the whole diagnosis: libselinux cannot compute
+the decision, so every HIDL `add` and `get` is refused. With `enforce=0` and no
+policy it would read a different value, but the class still has to exist.
+
+### Where a daemon's own account of itself now lives
+
+Every vendor daemon's stdout and stderr used to go into the shared log, which is a
+fixed 4 KB mirror of the kernel ring. One chatty tag pushes a whole boot's evidence
+out of it -- measured once with an IMS agent reprinting a failed socket every few
+milliseconds until the modem sequence was buried behind 150 identical lines.
+
+Each daemon now gets `/tmp/<name>.log`, truncated on every start so it only ever
+holds the current attempt:
+
+```
+cat /tmp/gsm0710muxd.log     <- why the mux will not publish a channel
+cat /tmp/mtkfusionrild.log   <- why rild exited, or which registration was refused
+cat /tmp/volte_ua.log        <- the API_CHANNEL failure, in context
+```
+
+That matters for the mux most of all: it sits in `poll_modem_ready()` logging
+"wait for modem boot up", and the moment it fails it prints an `ERROR_CODE` that
+names the reason. Those lines were previously competing for 4 KB with the whole
+kernel ring.
+
+### What to do instead of the load
+
+The ACL check has to be removed rather than satisfied, and there are two honest
+routes:
+
+1. **Patch hwservicemanager to allow.** `AccessControl::checkPermission` returns
+   false when `!source.sidPresent` and on any `selabel_lookup` failure. Making the
+   non-SELinux path an allow, in the vendor binary we already ship, clears every
+   registration. Note that this is a *userspace* denial: it is libselinux inside
+   hwservicemanager, not the kernel, which is why it is patchable at all.
+2. **Do not use the ACL path.** Our own Rust HIDL client can talk to
+   hwservicemanager without libselinux, so `IRadio` can be consumed without being
+   registered -- but the same ACL also gates `get`, so the client side needs the
+   same treatment.
+
+Until one of those lands, no amount of retrying the load is worth another freeze.
+
+### The other half of "Permission denied" is NOT SELinux (corrected)
+
+The same log has a second failure that looked related:
+
+```
+[D] [ims_hif:0] posix_openpt error=Permission denied
+[F] API_CHANNEL: Try to open stream socket failed, retry! name = volte_ua, ...
+    error = Permission denied (volte_core/src/os/api_channel.c:226)
+```
+
+This section used to say the kernel LSM denied those because no policy was loaded.
+**That is wrong, and the kernel source says so outright.** In
+`security/selinux/ss/services.c`, `security_compute_av()` begins:
+
+```c
+	avd_init(state, avd);
+	xperms->len = 0;
+	if (!state->initialized)
+		goto allow;
+	...
+allow:
+	avd->allowed = 0xffffffff;
+	goto out;
+```
+
+With no policy loaded the kernel is in an **allow-all** state, so no LSM hook can
+produce an `EACCES` on `open`, `socket`, `connect` or `bind`. (`selinuxfs` being
+mounted changes nothing here; mounting a filesystem is not loading a policy.)
+
+So these two errors have to be explained by something else, and there are only
+three candidates left:
+
+| candidate | how it would show |
+|---|---|
+| DAC -- a node or socket owned by another uid | EACCES on a path, never on an abstract socket |
+| the file/socket does not exist | EACCES from `EACCES`-on-missing is impossible; it would be ENOENT |
+| the daemon runs as a non-root uid | `getuid` non-zero in that process |
+
+Because that ambiguity has now cost two wrong theories, it is measured instead of
+argued: the console command **`lms`** runs each suspect syscall in this kernel and
+prints the errno next to it.
+
+```
+lms: identity, DAC and SELinux, one syscall per line
+  getuid = 0
+  getgid = 0
+  policy = -2   <- ENOENT (no such file or device node)
+  selinuxfs = 3
+  open /dev/ptmx = 3
+    TIOCGPTN = 0
+    TIOCSPTLCK = 0
+  socket unix = 3
+    bind abstract = 0
+    listen = 0
+    connect abstract = 0
+  ...
+```
+
+Read it this way:
+
+- `policy = -2` proves the kernel LSM is allow-all, so nothing below it is SELinux.
+- `connect abstract` **cannot** be DAC -- no filesystem object is involved -- so a
+  non-zero result there is the only remaining SELinux-shaped answer, and a zero
+  result retires the theory completely.
+- `TIOCGPTN`/`TIOCSPTLCK` are `grantpt()`/`unlockpt()`, which is what
+  `gsm0710muxd` must do before it can hand a channel to rild. If these fail, the
+  mux cannot publish anything no matter what else is fixed, so this single line
+  outranks every other theory about the mux.
+
+One related bug was found and fixed while writing this: `devpts` was mounted with
+**no options**, so its instance master `/dev/pts/ptmx` is created `0000` and
+`grantpt()` gets `EACCES` even though `/dev/ptmx` is `0666`. It is now mounted
+`newinstance,ptmxmode=0666,mode=0620`.
+
+## 7.10 The boot URCs are latched, so §7.6's "race" is wrong (v190)
+
+§7.6 concluded that the `+EIND: 64` / `+EIND: 128` handshake is a race that stock
+wins by opening ttyC0 *before* the modem finishes booting. The kernel's own CCCI
+log says otherwise, and the number is unambiguous.
+
+Two facts from `logs/cccidump-stock-full.txt`, both with uptime timestamps:
+
+```
+[   12.749741]-(1)[203:ccci_fsm1][1]md_state change from 3 to 4     <- modem READY
+[   14.913526] (1)[832:gsm0710muxd][1]port ttyC0 open ... by gsm0710muxd
+```
+
+So the mux opens the port **2.16 s after** the modem is already ready — and the
+mux's log for that same boot shows it reading both URCs immediately:
+
+```
+poll_modem_ready(): gsm0710muxd: wait for modem boot up
+poll_modem_ready(): Read 13 bytes
++EIND: 64
+poll_modem_ready(): Read 14 bytes
++EIND: 128
+poll_modem_ready(): Received +EIND: 128
+```
+
+`ttyC0` appears exactly **once** in that whole dump. Nothing else opens the port
+before the mux, on stock, ever.
+
+What that means:
+
+1. **The URCs wait in the port buffer.** They are generated when the modem readies
+   and stay readable until someone reads them. They survived 2.16 s untouched.
+2. **Opening the port does not consume them.** Only *reading* does — and
+   specifically the `TCFLSH` that our `at_io` performs before every AT command.
+   That flush discards the latched handshake, and it runs on every 15 s publish
+   tick, so by the time the mux is started nothing is left to read.
+3. **There is no race to win.** Stock's ordering is "modem ready, then mux, and the
+   mux is the only opener". Our `spawn_early_mux`-before-`ccci_mdinit` arrangement
+   was solving a problem that does not exist, and it cost `CFUN=1` its port (7.6).
+
+The correction matters because it changes the fix from *"start the mux earlier"*
+(which breaks radio-on) to *"start the mux after md1:4 and keep every AT flush away
+from ttyC0 until it has read the handshake"* — which is stock's actual order and
+does not fight `CFUN`.
+
+### `eind [secs]` — settle it on the handset instead of by guessing
+
+The one thing the logs cannot distinguish is whether the modem emits the URCs at
+all on our builds. `eind` dumps raw bytes off `/dev/ttyC0` as hex plus printable and
+names the outcome:
+
+```
+eind 10
+eind: draining whatever the modem has already latched
+  < 0d0a+EIND: 64.0d0a.
+  < 0d0a+EIND: 128.0d0a.
+eind: saw +EIND: 64 then +EIND: 128. The gates are present, so
+      the mux lost them to another reader, not to the modem.
+```
+
+Four outcomes and what each one rules out:
+
+| Output | Meaning |
+|---|---|
+| both `64` and `128` | modem is fine; the mux/ordering loses them |
+| only `64` | read ended early, or the modem stops before registering |
+| neither, bytes present | read the hex: something else is on the port |
+| `NOTHING in N s` | the modem emits no boot URCs; no port ordering will help |
+
+It refuses to run while the mux holds the port (it prints the holder's pid), and it
+writes nothing to the modem — but **reading consumes**. The URCs are latched until
+someone reads or flushes them, so running `eind` on a healthy boot spends the
+handshake and a mux started afterwards will time out. There is no way to look
+without taking. Run it when the mux has *already* failed and released the port
+(that is the interesting case), and treat a non-empty read there as proof the modem
+emitted and the mux missed it.
+
+### What this does *not* prove
+
+The latched-URC evidence disproves §7.6's *mechanism* (that stock wins a race by
+opening first). It does **not** prove the ordering is the bug, because v173 already
+logged `Received +EIND: 128` and `start_muxer(): Starting mux mode` with the
+early-claim arrangement — so an early claim can also see the URCs. Two readings
+survive that pair of observations, and they are not distinguishable from logs:
+
+- the mux now *does* reach CMUX and fails later, at PTY setup or channel
+  establishment (v173 stopped at `ERROR_CODE=17` because `/dev/radio` did not
+  exist; it exists now, and `devpts` is mounted correctly as of v187);
+- or something in v174-v189 puts an AT flush on ttyC0 before the mux's poll window.
+
+So the next step is measurement, not restructuring: boot v191 and read
+`ls /dev/radio`, `cat /tmp/gsm0710muxd.log` and `eind 10`. The mux log names its own
+stage, and `eind` says whether the URCs are still there to be had.
+
+### A gate we were never satisfying: `ccci_mdinit` starts the mux, but only after `emdlogger1`
+
+The stock logcat shows `gsm0710muxd` is **not started by init** — `ccci_mdinit`
+starts it, as the third step of its own boot chain:
+
+```
+ccci_mdinit: service names: [init.svc.vendor.gsm0710muxd][init.svc.vendor.ril-daemon-mtk]
+                             [init.svc.emdlogger1][init.svc.vendor.ccci_fsd]
+ccci_mdinit: start_service init.svc.vendor.ccci_fsd, current state:running, returned:7
+ccci_mdinit: wait_for_property:success(init.svc.vendor.ccci_fsd=running), loop:600
+ccci_mdinit: start_service init.svc.emdlogger1, but returned 0, maybe has no this property
+ccci_mdinit: wait_for_property:success(init.svc.emdlogger1=running), loop:0
+ccci_mdinit: start_service init.svc.vendor.gsm0710muxd, but returned 0, ...
+ccci_mdinit: wait_for_property:success(init.svc.vendor.gsm0710muxd=running), loop:600
+```
+
+Three things in that transcript were all being got wrong here:
+
+1. **The prefixes are not uniform.** `init.svc.vendor.ccci_fsd` and
+   `init.svc.vendor.gsm0710muxd` have the `vendor.` segment; `init.svc.emdlogger1`
+   does **not**. Stock's property dump agrees: `[init.svc.emdlogger1]: [running]`,
+   and there is no `vendor.` form anywhere. `svc_prop` used to hardcode
+   `init.svc.vendor.`, so that name could never be produced.
+2. **`emdlogger1` was never started at all.** It is absent from every start path in
+   this init, and its property was never published, so mdinit's *second* gate could
+   only time out — 600 loops of budget spent on a daemon that was not running.
+3. **`ccci_fsd` was started but never announced.** We ran the binary and never set
+   `init.svc.vendor.ccci_fsd`, so mdinit's *first* gate had to wait out 600 loops
+   too (`loop:600` in stock is the one that actually waited; here it is the one that
+   would never be satisfied).
+
+Timing from the stock stamps puts emdlogger1 strictly between the modem and the mux,
+which is where it is now started:
+
+| Uptime | Event | Source |
+|---|---|---|
+| 12.7497 s | `md_state change from 3 to 4` (modem ready) | CCCI dump |
+| 12.935 s | emdlogger1 starts | `ro.boottime.emdlogger1` |
+| 14.9135 s | `port ttyC0 open ... by gsm0710muxd` | CCCI dump |
+
+v191 therefore: publishes `init.svc.vendor.ccci_fsd` when fsd is up, starts
+`emdlogger1` before the mux, and publishes `init.svc.emdlogger1` **only if the
+process is actually alive** — announcing "running" for a dead logger would trade a
+visible stall for an invisible lie, and mdinit would walk past the gate into a modem
+whose logger is gone. Its arguments are unknown (not recorded in any dump), so it is
+started bare; if it does not survive, the log says so and the property stays unset.
+
+This also explains why `spawn_early_mux` was ever necessary: with mdinit blocked on
+`emdlogger1` it never reached the step where it starts the mux, so something else
+had to. That workaround stays for now — removing it is a separate experiment, and
+the point of v191 is to let mdinit reach its own third step for the first time.
+
+### Two bugs in `eind` itself (v192), found by re-reading it
+
+Worth writing down because both would have produced a *confident wrong answer*, which
+for a diagnostic is worse than no output.
+
+**1. Split reads reported "the modem said nothing".** The first version searched each
+`read()` chunk in isolation for `+EIND: 64` / `+EIND: 128`. `"\r\n+EIND: 128\r\n"` is
+15 bytes and the port hands data over in arbitrary pieces, so a read ending at
+`"+EIND: "` followed by one starting `"128"` matched neither marker — and the tool
+then printed "got N byte(s) but neither +EIND", sending us to investigate the modem
+instead of the reader. The comment even described a `carry` buffer that was never
+written; the code did not match its own comment. Fixed by keeping a 16-byte tail and
+matching over `carry ++ chunk`. `tools/_eind_sim.py` reproduces the exact index
+arithmetic and pins seven cases, including one-byte-per-read and the negative case
+(only `64` present must not claim `128`).
+
+**2. `-1` is a claim too.** `eind` refuses to run while the mux holds the port, but the
+test was `held > 0`. `spawn_early_mux` writes **`-1` first**, before it knows the pid,
+precisely as a claim that no liveness check can dismiss. So `eind` would walk past an
+in-progress claim and steal ttyC0 from a mux one syscall from opening it — and then
+report `NOTHING in N s` about a modem that had emitted perfectly good URCs into a port
+we had just taken. The test is now `held != 0`, and the `-1` case prints `pending`.
+
+Both were caught without the phone, which is the only reason to say it here: the
+`eind` command exists to settle an argument about the modem, so it has to be more
+trustworthy than the guessing it replaces.
+
+### Why starting `emdlogger1` cannot make things worse
+
+It maps real hardware, so the obvious worry is that it scribbles on the wrong
+carveout. The stock CCCI dump names its remaps, and our kernel's CCB module uses the
+same physical addresses, so they land on the same memory:
+
+| `emdlogger1` remap (stock) | our `vx_ccb.c` |
+|---|---|
+| `remap addr:0x76000000 len:2097152` | `#define VX_CCB_PHYS 0x76000000UL` |
+| `remap control addr:0x62018000 len:4096` | control headers at `0x62018000` |
+
+And the failure mode is benign by construction: if any of those opens or remaps fail,
+the process exits, `proc_pid_named("emdlogger1")` finds nothing, and the property is
+left **unset** — mdinit then stalls at gate 2 exactly as it does today, with the mux
+still reaching the port through `spawn_early_mux`. So v192 either gets mdinit one step
+further or changes nothing; it does not remove the working fallback.
+
+### Two ordering hazards the `emdlogger1` change walked into (v193, v194)
+
+Both were created by inserting a new daemon into a sequence that had implicit
+invariants. Worth recording because neither would have produced a log line.
+
+**1. The property interposer is one-shot, and `emdlogger1` was eating it.**
+`PRELOAD_NEXT` is set immediately before the daemon chain and cleared by the *first*
+`start_bg` that sees it, because exactly one process needs the shim: `ccci_mdinit`,
+which blocks on `vendor.service.nvram_init`. Starting `emdlogger1` before mdinit
+therefore consumed the shim whenever `pa_ready()` was false, and mdinit would come up
+without it and never boot the modem — with the log blaming the modem. Fixed by saving
+and restoring the flag around the `emdlogger1` launch. Cost of missing this: the whole
+radio, silently.
+
+**2. `exists()` opens what it tests, and these are PTY slaves.**
+`mux_channels_up()` was `exists(MUX_AT) || exists(pttycmd1)`, and `start_mux` polls it
+every 200 ms during establishment, while `at_port()` consults it on every AT command.
+On this kernel (`drivers/tty/pty.c`), closing a slave whose count has dropped to ≤2 is
+not a no-op:
+
+```c
+static void pty_close(struct tty_struct *tty, struct file *filp)
+{
+	...
+	} else {
+		if (tty_io_error(tty)) return;
+		if (tty->count > 2) return;
+	}
+	set_bit(TTY_IO_ERROR, &tty->flags);              /* the slave */
+	...
+	set_bit(TTY_OTHER_CLOSED, &tty->link->flags);    /* the MASTER */
+```
+
+so an open-then-close of the slave marks the **master** `TTY_OTHER_CLOSED`. The master
+is exactly the end `gsm0710muxd` holds and reads, and it stays that way until the next
+subsequent slave open clears it (`pty_open` → `clear_bit(TTY_OTHER_CLOSED, &tty->link->flags)`).
+During mux establishment there is no such open — rild has not started — so the poll was
+making the mux's own channel end look hung up, on a 200 ms cycle, and any resulting
+failure is indistinguishable from "the mux is broken".
+
+`exists_noopen()` now answers with `access(path, F_OK)` (ARM `__NR_access` = 33,
+confirmed in this tree's `arch/arm/tools/syscall.tbl`), which walks the path without
+opening the node, and is used for `MUX_AT`, `pttycmd1` and `/dev/gsmtty1`. `exists()`
+keeps its open-based meaning for sysfs and regular files, where "and open" is the point.
+
+This is the first candidate found so far that could plausibly explain "the mux creates
+its 13 channels and then nothing works" without invoking the modem at all.
+
+## 7.11 v195: defects found by re-reading the boot chain, not by guessing
+
+No new modem behaviour in this image. Every item below is a defect that was already
+present in v194, found by checking the code against stock's own log rather than by
+changing an experiment. They share one shape: the bookkeeping around the radio could
+say something untrue, and every one of those lies reads on the handset as "the modem
+is broken".
+
+**1. A zombie is not a live process.** `pid_alive()` tested `/proc/<pid>` for
+existence and `radio_seq_dead()` tested `kill(pid, 0)`. Both answer "alive" for a child
+that has exited but not been reaped — the state every `fork_child` passes through.
+Three separate symptoms followed:
+
+- `/tmp/mux-hold` could keep the signal publisher off the AT port for the rest of the
+  boot → `PENDING`/no bars with a healthy modem;
+- `eind` refused the port and blamed the mux exactly when the mux had just died;
+- adoption of an already-on radio (`adopt_radio`) was skipped on the one boot it
+  exists for, because the dead sequence child still read as alive.
+
+`pid_alive()` now reads the state field of `/proc/<pid>/stat` (the first field after
+the **last** `)`, because `comm` is free text) and treats `Z` and `X` as gone.
+
+**2. `/tmp/mux-hold` must carry a real pid.** The manual `mux` console command wrote
+`"1"` — PID 1, which is always alive — so a mux started by hand that later died left a
+claim nothing could clear. Both writers now publish `-1` (a claim a liveness check
+cannot dismiss) and then the child's pid, and the child waits for its own pid to land
+before it may unlink the marker. That last part closes the `unlink`-then-`resurrect`
+race between child and parent, which would otherwise re-create the marker after the
+failure path had cleared it.
+
+**3. A failed mux must not claim to be running.** `start_mux` publishes
+`init.svc.vendor.gsm0710muxd=running` before each attempt because the daemon reads it
+as its first act. After three failures it stayed `running`, and `ccci_mdinit` — which
+waits on exactly that key, for 60 s — would sit in front of a service that does not
+exist. It now says `stopped`, which is what stock's init says.
+
+**4. Diagnostics named the wrong device.** `at_io` printed `cannot open /dev/ttyC0`
+whichever node it actually used, so an `EBUSY` or `ENOENT` on `/dev/radio/atci1`
+pointed at the wrong hardware; it now names `at_port()` **and** prints the errno.
+`start_mux`'s failure line named `/dev/gsmtty1`, a node that has never existed on this
+board.
+
+**5. The AT channel has exactly one owner, and it is rild once rild is up.** Stock's
+logcat settles this: every AT line in a working boot comes from one process — pid 894,
+tag `RIL_ATCI_READER`, "channel id = 5", i.e. `/dev/pts/5 -> /dev/radio/atci1` — and
+that process is rild. Stock's init never sends AT at all; signal strength reaches the
+framework as a RIL unsolicited response. Here init has been the AT user on every boot
+because rild never survived, which hid rather than disproved the conflict:
+
+- a pty has **one** read queue, so the publisher's `AT+CSQ` every 15 s takes bytes out
+  of rild's replies;
+- `at_io` flushes the queue before every write, which throws whole responses away.
+
+An AT session that times out is an IMS registration that never completes, so this is
+not cosmetic. v195 brings the radio up and measures it first, with init as the only
+reader, then starts rild; `start_modem` records the handover in `/tmp/rild-owns-at`, and
+every automatic probe stands down while that marker is backed by a live
+`mtkfusionrild`. Self-healing on purpose: if rild dies, the marker is cleared and init
+takes the channel back, rather than silencing the indicator forever.
+
+**6. A partial AT reply was parsed as a different grammar.** The read loop stopped at
+the first 100 ms gap after *any* bytes, so a two-field `+CREG: 0,1` split by the mux
+could arrive as `+CREG: 0` — byte-identical to the one-field URC form, which the parser
+decodes as *not registered*. That is a false no-signal caused by timing alone. The loop
+now leaves only on a complete line (buffer ends with `\n`); the 3 s outer bound is
+unchanged.
+
+**7. The properties the vendor daemons read were seeded after those daemons started.**
+`seed_modem_props` lived only inside `start_modem`, which runs after the radio settles —
+i.e. after `emdlogger1` and `gsm0710muxd` are already running. The two daemons those
+keys describe (`ro.boot.opt_sim_count`, `vendor.ril.mux.start`, …) were therefore the
+two that never saw them, and the comment claiming "every consumer starts after this
+point" was false in this exact sequence. It now runs at the start of the bring-up,
+before the mux is claimed. Worth noting for honesty: stock itself logs
+`getSimCount ro.boot.opt_sim_count = 0` and still publishes all 13 channels at 14.9 s,
+so 0 is survivable — this is about removing a difference, not about a proven gate.
+
+**8. A failed fork burned the boot.** `start_mux` waited 40 s × 3 for a process it had
+never created, and `md_boot_auto_once` left its one-shot `/tmp/.md-auto-started` marker
+behind on a failed fork, which made that boot permanently radio-less with a log that
+said only "fork failed". Both now report the errno and undo the marker. The radio
+sequence also retires `/tmp/.radio-pid` on exit, so "the sequence is gone" no longer
+depends on when PID 1 happens to reap it.
+
+### What v195 does not change
+
+The radio sequence's timing (11.8 s release, 60 s settle, one `CFUN=1`, eight 15 s
+polls) and the order in which the vendor daemons are started are untouched, with one
+exception that is a handover rather than a delay: rild now starts *after* the polls
+instead of before them. The mux claim, the `eind` probe, and the `stop`/`start` of
+`ccci_mdinit` are all as v194 left them.
+
+
+
+
+
+
+
+## 8. v196-v200: the mux works, and rild is now the owner of AT
+
+The goal of this stretch was voice. It did not reach voice, but it removed the
+"can this OS even run the modem stack" question, and it found the one thing that
+now stands between a registered phone and a usable one.
+
+### 8.1 What the handset actually reached (v196, measured)
+
+For the first time on this port all of the following were true at once:
+
+    ps         313 servicemanager   314 hwservicemanager
+               388 mtkfusionrild
+               399 volte_md_status  401 volte_stack  402 volte_ua  403 volte_imsm_93
+               334 ccci_fsd  335 ccci_rpcd  338 ccci_mdinit  340 gsm0710muxd
+    /dev/radio atci1 pttycmd1..11 pttynoti pttynwcmd pttynwurc    (all 13)
+    AT         AT+CFUN? -> +CFUN: 1   (clean reply over atci1)
+    URCs       +ECSQ: 20,37,1,1,1,-39,-407,4096,6,66
+               +CSCON: 1,7,3   +EIWLPL   +EWIFIPDNACT: 0
+    data       ccmni0 configured with an IPv6 address,
+               MSG_ID_WRAP_MAL_IMSM_DATA_CALL_IND
+
+The IMS daemons are not merely starting: `IMSMMD -> IMSM` traffic and a PDN
+activation on `ccmni0` mean the VoLTE stack is running an IMS data path.
+
+### 8.2 The gate: mRadioIndication == NULL
+
+Every URC then hits the same line:
+
+    radioService[0]->mRadioIndication == NULL
+    mtkRadioExService[4]->mRadioIndicationMwi == NULL
+    mtkRadioExService[28]->mRadioIndicationSmartRatSwitch == NULL
+
+`mRadioIndication` is set by a client calling `setResponseFunctions()` on the
+`IRadio` HIDL interface. Stock's client is the Java RILJ, which this userspace does
+not have, so rild parses every measurement correctly and has nowhere to deliver it.
+This is the blocker for signal, calls, SMS and IMS alike, and it is a HIDL client
+problem -- not an AT, mux or modem problem.
+
+### 8.3 The AT channel is single-reader, proven three ways
+
+1. `at_io` opened and closed `atci1` per command. Each close made the mux log
+   `Appl. dropped connection ... Set to be reopened` and rebuild the channel; the
+   radio sequence sent 25 commands, so 25 teardowns a boot, each discarding queued
+   URCs. v196 holds one descriptor for the whole sequence (`at_exchange`).
+2. With rild up, a console `at AT+CREG?` printed
+   `at: rild owns the AT channel; this exchange takes bytes out of its replies`
+   and got `no reply` -- while rild received the `OK`. The bytes were stolen, not
+   lost to a dead modem.
+3. `chat pttycmd11 AT+CSQ` (new in v197) returned `+CSQ: 13, 99`, and
+   `chat pttycmd11 AT+CREG?` returned `+CREG: 0,1`, before rild took the port.
+   After the handover the same channel answered nothing (v199: `-1 -1 -2`, the
+   "AT: SILENT" variant) and then answered with non-`+CSQ` bytes (v200: `-1 -1 -5`),
+   i.e. it becomes a URC tap rather than a command channel once rild configures the
+   modem.
+
+`ch pttynoti 12` was measured too: it carried `+EIND: 128`, the boot latch, and no
+measurements. The `pttycmd*` channels are the ones that speak AT.
+
+### 8.4 The publisher lesson, for the third time
+
+Publishing signal from init is only safe while init owns a channel. Two attempts
+to keep it working under rild both produced a wrong number rather than an error:
+
+* v198 reopened `pttycmd11` every 15 s and published `10 -1 -5` at t+100 s, then
+  `-1 -1 -5` at t+215 s: the reopen raced the mux's channel rebuild.
+* v199 held the descriptor (correct) and published `10 1 -5` at t+140 s -- CSQ 10,
+  registered, on a phone whose screen had been blank -- then `-1 -1 -2` at t+295 s
+  because the channel stopped being serviced after the handover.
+
+v200 therefore does not publish "silent" when the only reason for an unanswered
+probe is that rild holds the port. This is the same rule the file already applies
+to a failed open, and it exists because a wrong "no signal" is worse than a stale
+right answer: it was the original complaint that started this section.
+
+### 8.5 What is next, in order
+
+1. A minimal `IRadio` client: register `IRadioResponse`/`IRadioIndication` with
+   hwservicemanager, call `setResponseFunctions`, and log what arrives. That alone
+   turns `+ECSQ`/`+CREG` into signal and registration for the UI.
+2. Same client issues `dial`, `sendSms`, and the IMS requests, replacing the AT
+   paths in `init` rather than running beside them.
+3. The IMS registration itself: a P-CSCF arrives with the `ims` APN PDN. The
+   `+EWIFIPDNACT`/`ccmni0` activity says this is closer than it was.
+
+## 9. v204: the HIDL ACL gate was `deny_unknown`, and it is a kernel bug here
+
+Section 7.9 concluded that every HIDL `add` and `get` is refused because no SELinux
+policy is loaded, and that the policy cannot be loaded (v182-v184 froze inside
+`security_load_policy()`). That diagnosis was right about the layer and wrong about
+the mechanism. Nothing needed to be loaded.
+
+**What `deny_unknown` is.** selinuxfs exposes `deny_unknown` and `reject_unknown`,
+both `S_IRUGO` (`kernel/security/selinux/selinuxfs.c:1966-1967`), so neither can be
+written from userspace. `deny_unknown` reads `!security_get_allow_unknown()`, which
+returns `policydb.allow_unknown` -- zero, because no policydb exists. On this phone
+it read **1**.
+
+**Why that alone denies everything.** AOSP's `selinux_check_access`
+(`external/selinux/libselinux/src/checkAccess.c`) is:
+
+```c
+	sclass = string_to_security_class(class);
+	if (sclass == 0) {
+		rc = errno;
+		avc_log(SELINUX_ERROR, "Unknown class %s", class);
+		if (security_deny_unknown() == 0)
+			return 0;
+		errno = rc;
+		return -1;
+	}
+```
+
+With no policy, *no class name exists*, so `string_to_security_class()` fails for
+every one of them. The only thing standing between "unknown class" and "allow" is
+`security_deny_unknown()`, and it was answering 1. That single bit is why
+hwservicemanager's `AccessControl::checkPermission` denied every request.
+
+**It contradicts the kernel's own decision.** `security_compute_av()` and
+`security_compute_av_user()` in `ss/services.c` both begin:
+
+```c
+	if (!state->initialized)
+		goto allow;          /* avd->allowed = 0xffffffff */
+```
+
+So the kernel allows everything with no policy, while telling libselinux to deny
+anything it cannot name. The two have been disagreeing, and libselinux is what
+hwservicemanager consults.
+
+**The patch (v204).** `security_get_allow_unknown()` now returns 1 when
+`!state->initialized`. It is self-disabling -- loading a policy sets
+`state->initialized` and the real `allow_unknown` bit governs again -- and it cannot
+widen anything enforceable, because with no policy there is nothing to enforce
+with. `tools/_patch_allow_unknown.py` applies it; `tools/_mk_v204.sh` builds the
+image and refuses to pack a kernel byte-identical to the previous one.
+
+**Measured on the handset, v204:**
+
+```
+cat /sys/fs/selinux/deny_unknown     -> 0        (was 1)
+```
+
+and rild's behaviour changes shape: instead of being told a service "must be in
+VINTF manifest" and giving up, it now gets the real hwservicemanager answer and
+enters the lazy-HAL path for `android.system.suspend@1.0::ISystemSuspend/default`.
+
+**A trap in reading the log.** The "Unknown class" warning is logged *before* the
+`security_deny_unknown()` test, so it keeps printing after the fix while the call
+now returns 0. The warning is no longer evidence of a denial; only the caller's
+result is.
+
+**The next blocker, and it is narrower.** rild starts, then loops on
+`opening AT interface. retrying...: No such file or directory` and never reaches
+`registerService`, so no `IRadio` is published. The path it wants is not printed and
+`libmtk-ril.so` carries a candidate table (`/dev/ttyC0`, `/dev/ccci2_tty0`,
+`/dev/ecs_mux`, `/dev/emd_cfifo1`, ...), of which `/dev/ccci2_tty0` does not exist
+here. It also loops forever on `ISystemSuspend`, and that HAL is genuinely absent
+from `/vendor/bin/hw` (31 entries, no `android.system.suspend`), so that retry can
+never succeed. Whether it blocks the AT open or merely runs alongside it is the
+open question -- rild is not supervised by init, so killing it does not respawn it
+and the phone needs a reboot to get it back.
+
+## 10. v205: the AT channel was being torn down underneath rild
+
+The v204 note ended on the right question but the wrong suspect. The failing path
+is not a missing `/dev/ccci2_tty0`; rild never gets that far. It opens
+`/dev/radio/atci1`, and the channel is *removed and re-created* around it.
+
+**The mechanism, from gsm0710muxd's own log.** Every mux channel is a pty. Closing
+the last slave open on a pty is how the mux learns the application went away, so it
+tears the channel down and rebuilds it:
+
+```text
+[?] 485:pseudo_device_read(): Appl. dropped connection, device /dev/pts/10 shutting down. Set to be reopened:
+[I] 017:poll_thread(): Device read function returned error:
+[I] 050:poll_thread(): Device polling thread terminated:
+[?] 242:setup_pty_interface(): symlink done,fd 16: /dev/pts/10->/dev/radio/atci1:
+[D] 843:watchdog(): Restarted thread listening on /dev/pts/10:
+```
+
+Between "dropped connection" and "symlink done" the symlink does not exist, and an
+`open("/dev/radio/atci1")` in that window returns `ENOENT` -- exactly the error
+rild printed, nine times in a burst, before it exited.
+
+**And the trigger is our own code.** The radio bring-up child closes its AT session
+and calls `start_modem` on the next statement:
+
+```rust
+// Close the session before the handover: rild needs the channel,
+// and a mux channel admits one application connection.
+if session >= 0 { close(session); unlink(CONSOLE_WANT); }
+...
+if mux_up { start_modem(-1, log); }
+```
+
+So the mux begins its teardown in the same instant rild is exec'd. rild's first
+`open()` almost always lands in the gap. Stock never sees this because its mux is
+up for a minute before the framework starts rild; ours starts rild the moment the
+channel appears. The signal publisher's probes caused the same churn from the other
+side, which is why `rild` sometimes survived and sometimes died.
+
+**Why it stayed dead.** Stock's `mtkrild.rc` declares rild `oneshot`, and nothing in
+this OS restarted it: `kill mtkfusionrild` left the phone with no RIL for the rest
+of the boot. That is also why `ps` showed the VoLTE daemons but no rild -- the
+daemons retry, rild does not.
+
+### The fixes (v205)
+
+1. **Wait for the channel to settle.** `start_modem` now requires
+   `/dev/radio/atci1` to have been continuously present for 2 s (bounded at 15 s)
+   before exec'ing rild. This is what closes the actual race.
+2. **Record the handover before the start, not after.** The marker that keeps the
+   publisher off the port is written on the near side of `start_rild`, so no probe
+   can churn atci1 while rild is in `dlopen`.
+3. **Supervise rild.** PID 1 re-starts it if it is gone, at most 8 times with a 20 s
+   backoff, and only when `atci1` exists. The check is non-blocking: a 20 s settle
+   wait inside the main loop would stall the console and the UI's dial socket, which
+   is the freeze v200 already taught us about.
+4. **`start_ims_stack` is now actually re-entrant.** It claimed to be and forked all
+   five daemons unconditionally; nothing called it twice until the supervisor did,
+   and a rild restart would have doubled every IMS daemon.
+5. **`start_rild` restores the handover marker on every successful start.**
+   `rild_owns_at()` withdraws the marker when it finds rild dead -- that is what
+   hands the port back to the publisher -- so a restart must put it back, or the
+   publisher starts eating rild's replies.
+
+### New console commands
+
+```text
+rild          pid, desired, restarts, atci1 present/missing, owns_at
+rildrestart   arms the supervisor to start it on its next pass
+```
+
+`rild` exists because "is rild even running" cost several flash cycles: `ps` output
+shares the console with vendor log noise, and a missing `mtkfusionrild` line is easy
+to read as a formatting accident rather than a dead process. `rildrestart` writes
+`/tmp/rild-force` instead of touching the supervisor's counters, because the console
+runs in a forked child and a fork copies memory.
+
+### What to expect
+
+```text
+rild                      -> "rild: <pid> running, desired=1 restarts=0 atci1=present owns_at=1"
+cat /tmp/mtkfusionrild.log -> the ENOENT burst is gone; no restart, or one restart
+                             with a fresh log and a live pid afterwards
+```
+
+The `ISystemSuspend` retry is still expected on the way up and is not solved here.
+It is a bounded lazy-HAL lookup (`getService` gives up after a few attempts and
+returns null), so the question it was left as -- whether it blocks the AT open --
+should be answered by whether `registerService IRadio status: 0` appears after the
+AT channel opens.
+6. **The clients are stopped before the server is restarted.** The IMS daemons are
+   clients of rild and of the mux; while rild is gone they retry, and every retry
+   opens and closes a channel, which the mux answers by tearing down the pty and
+   re-creating the symlink. A restarting rild must not race that, so the supervisor
+   kills and reaps the five daemons first and `start_ims_stack` brings them back
+   once there is a server. The reap is not decoration: a killed child stays a
+   zombie, a zombie keeps its `comm`, and `proc_pid_named` would report the daemon
+   as alive -- which is exactly the test `start_ims_stack` uses to skip it.
+
+**What was measured, and what was not.** The console's greeting replays
+`/tmp/vortex-init.log`, which contains a dense burst of
+`Appl. dropped connection, device /dev/pts/10` / `symlink done, fd 16:
+/dev/pts/10->/dev/radio/atci1` pairs from the minutes when rild was retrying and
+closing the channel. That is the boot-time evidence for the teardown, not a live
+measurement: counting twice afterwards, before and after killing
+`volte_md_status`, both read two pairs per twelve seconds, so whether the retrying
+daemons keep churning the channel after boot could not be separated from the
+replayed log in the time available. Stopping the clients before a restart removes
+the question rather than answering it, which is the honest reason for fix 6.
+
+## 11. v207-v209: the real gate is `+CGATT: 0`, and stock's APN sequence
+
+Three numbers, all read unmasked on v207, name the whole cellular failure:
+
+    +CGATT: 0                       <- no PS attach
+    +CGACT: 0,0  1,0 ... 10,0       <- no bearer on any cid
+    +CIREG: 2,0,0                   <- IMS not registered
+
+`+CPIN: READY`, so the SIM is fine. `AT+CGATT=1` is accepted and attach still
+does not complete, so attach is not the thing to force. The chain is
+attach -> bearer -> IMS -> VoLTE, and every link was missing.
+
+**We were sending the tail of the sequence and none of the head.** Earlier
+attempts sent `AT+EIMSPDN="onoff",1` (accepted, `OK`), `AT+EIMSCFG` (`OK`,
+`+EIMS: 1`), `AT+CIREG=2` (`OK`, `+CIREGU: 0`) and `AT+EIMSPDN="confirm",1,0`
+(accepted, `AP_ID_ATP_IMSM_EIMSPDN_RSP`) -- and registered nothing, because the
+modem had no APN profile and no attach for a bearer to run over. Asking for an
+IMS bearer first is why `onoff` returned OK and `+CIREG` stayed `2,0,0`.
+
+**The head of the sequence is in the modem's own log**, not the AP's, and it is
+unmasked there. `logs/cccidump-stock-full.txt`, a stock boot:
+
+    [ 34.72] W: 14>AT+EAPNLOCK=1
+    [ 34.75] W: 31>AT+EAPNSET="ereseller",1,"",""
+    [ 34.75] W: 218>AT+EAPNSET="ereseller",2,"type=...
+    [ 34.77] W: 33>AT+EAPNSET="resellermht",1,...
+    [ 34.78] W: 25>AT+EAPNSET="ims",1,"",""
+    [ 34.78] W: 183>AT+EAPNSET="ims",2,"type=ims...
+    [ 34.79] W: 33>AT+EAPNSET="ereseller",101,...     (second slot)
+    [ 34.81] W: 27>AT+EAPNSET="ims",101,"",""
+    [ 34.83] W: 22>AT+EAPNSET="",1,"",""             (emergency)
+    [ 34.86] W: 25>AT+EAPNSET="sos",1,"",""
+    [ 34.86] W: 14>AT+EAPNLOCK=0
+    [ 34.87] W: 24>AT+EIAAPN="ereseller",0
+    [ 41.94] W: 27>AT+EAPNACT=1,"ims","ims",0         <- activates the IMS bearer
+
+The AP-side logcat shows the same window from the other side and adds the
+ordering: `AT+EIMSPDN="onoff",1` at 15.9 s, `AT+CGDCONT=?` at 15.8 s, the APN
+writes at 36 s, `AT+EIMSCFG=1,1,0,0,1,1` at 40.0 s, `AT+CGACT?` at 40.2 s,
+`AT+EIMSPDN="confirm",1,0` at 46.9 s, and registration (`+CIREGU: 1,f`) at 47.6 s.
+Stock never sends `AT+CGDCONT=` or `AT+CGACT=`; it uses the MTK-specific
+`AT+EAPNSET` / `AT+EIAAPN` / `AT+EAPNACT`.
+
+`AT+EIAAPN` and `AT+EAPNACT` are in `libmtk-ril.so` as format strings:
+
+    AT+EIAAPN="%s",%d,"%s","%s",%d,"%s","%s"
+    AT+EIAAPN="%s",%d
+    AT+EAPNACT=...
+
+**Why this was invisible for so long.** Everything read through rild is either
+redacted (`AT+CGDCONT?` -> `+CGDCONT:=***`, `AT+CEREG?` -> `+CEREG=***`) or
+consumed by rild's own reader threads, which is what produced the burst of
+`+CME ERROR: 100` from `RIL_CMD_READER_1/2/3` when `at` was used while rild was
+polling. The console was also saturated: rild emits a ~600-byte
+`handleSignalStrength` line every three seconds, and with no RIL client
+registered, one `mRadioIndication == NULL` per indication, so a typed command's
+own echo never appeared.
+
+**v208** fixes the instrument: vendor log traffic goes to `/tmp/logd.log` only,
+with AT replies (tag or body starting `"< "`) still echoed; `rildoff` / `rildon`
+hand the AT port over and back; and `rild`/`rildoff`/`rildon`/`rildrestart` are
+matched exactly instead of by prefix (`starts_with(cmd, b"rild")` had swallowed
+all three subcommands, so a "restart" armed nothing).
+
+**v209** moves the sequence into the boot. `ims_bringup()` runs inside the radio
+sequence at round 2 (t+30 s, CFUN=1 at t+12, stock's window is 34-42 s), before
+rild starts, so it is the only owner of the channel. It writes the APN profiles,
+binds the default APN, asks for attach, activates the IMS APN, enables IMS and
+`CIREG=2`, then polls `AT+CIREG?` six times.
+
+Every command and every reply goes to **`/tmp/modem-at.log`, unmasked**, because
+the exchange is read from the port by init itself rather than through rild. That
+file is the answer to "did the modem accept this", and it is the difference
+between the guessing of v207 and a boot that can be diagnosed after the fact.
+
+Still open: whether this firmware accepts `AT+EAPNSET` with the shortened
+attribute strings (`type=default,protocol=ipv4v6`); if it answers ERROR the
+transcript will say so on the first boot, and the profiles written by stock may
+already be in NVRAM, in which case `AT+EIAAPN` + `AT+EAPNACT` alone may suffice.
+
+## 12. v209-v211: attach was the gate, and VoLTE was never switched on
+
+**Attach is fixed, and it was the gate.** `ims_bringup()` in the radio sequence
+writes the APN profiles and binds them, and the measured result on v209 was:
+
+    AT+EAPNLOCK=1                                  -> OK
+    AT+EAPNSET="ereseller",1,"",""                 -> OK
+    AT+EAPNSET="ereseller",2,"type=default,..."    -> OK
+    AT+EAPNSET="ims",1,"",""                       -> OK
+    AT+EAPNSET="ims",2,"type=ims,..."              -> OK
+    AT+EAPNLOCK=0                                  -> OK
+    AT+EIAAPN="ereseller",0                        -> OK
+    AT+CGATT=1                                     -> OK
+    AT+CGATT?                                      -> +CGATT: 1     <-- ATTACHED
+    AT+EAPNACT=1,"ims","ims",0                     -> ERROR
+
+`+CGATT: 1` is the first time this project has ever been packet-switched
+attached. Everything before it -- every `EIMSPDN`, `EIMSCFG` and `CIREG` that
+returned OK and registered nothing -- was being sent to a modem that was not
+attached and had no APN profile.
+
+**`EAPNACT` was the only failure, and it was an ordering bug.** Stock's own
+timestamps have the IMS stack running before the bearer is requested:
+`EIMSPDN="onoff",1` at 15.9 s, `EIMSCFG` at 40.0 s, `EAPNACT` at 41.9 s. v209
+sent `EAPNACT` first. v210 reorders it and adds a standards fallback
+(`AT+CGDCONT=1,"IP","ims"` + `AT+CGACT=1,1`), because once the modem is attached a
+3GPP-defined context is the well-trodden route to the same PDN.
+
+**The part that was never sent at all: the VoLTE enable set.** Found in stock's AT
+transcript between 15.82 s and 16.00 s, and absent from every build before v211:
+
+    AT+ECFGSET="disable_cs_call","0"           CS fallback disabled -> VoLTE only
+    AT+EIAREG=1                                IMS attach/registration enabled
+    AT+ECFGSET="disable_sms", "0"
+    AT+ECFGSET="report_eimsreginfo_urc","1"    makes the modem report +EIMSREGURI
+    AT+ECFGSET="mtk_ct_volte_support","1"
+    AT+ECFGSET="disable_cs_ss","0"
+
+Two responses prove those are the switches that matter, both on stock:
+
+    [ 18.49] AT< +EIAREG: ME ATTACH "ereseller.mnc410.mcc310.gprs",IPV4V6,0
+    [ 47.08] AT< +EIMSREGURI=***
+
+MCC310/MNC410 is AT&T: the modem qualifies `ereseller` with the operator's
+PLMN itself, so the profile name we write does not need the suffix.
+`+EIMSREGURI` is the modem saying IMS registration completed, and it arrives with
+`service_table[0] = 0, pcscf not support` in the AP-side log -- that is, **the
+modem does the IMS registration without AP-supplied P-CSCF and without the AP
+stack doing SIP work**. That settles an earlier assumption in this document:
+`+CIREG` reaching `2,1,...` does not require us to write a SIP client, and it does
+not require the vendor `volte_*` daemons to work.
+
+v211 sends the whole set, in stock's order, still before rild starts and still
+with one owner of the AT channel. Order in `ims_bringup()`:
+ECFGSET/EIAREG -> EIMSPDN onoff -> EIMSESS -> EAPN* -> EIAAPN -> CGATT ->
+EIMSCFG -> CIREG=2 -> EAPNACT -> CGDCONT/CGACT fallback -> CGCONTRDP -> confirm ->
+six CIREG polls.
+
+**Two defects in the instrument itself, fixed on the way:**
+
+* `logd_emit` now prefixes every line of a multi-line reply. On the v209
+  transcript the `OK` answers to the four `EAPNSET` writes were invisible because
+  only the first line of a reply carried the `  < ` marker -- the tail looked like
+  unrelated console noise.
+* Killing rild does **not** hand the AT port to the console, which is what
+  `rildoff` was meant to do. Measured: after `rildoff` + `kill <rild>`, even a bare
+  `AT` gets no reply from `/dev/radio/atci1`, and `/dev/radio/pttycmd11` has been
+  unlinked (the mux tears the channel down when its application disconnects).
+  So the boot sequence stays the only reliable owner of the channel, and the
+  transcript it writes is the instrument. Do not plan a live AT session on a
+  channel rild has released.
+
+## 13. v219: IMS registration is done on the AP, and the APN mask was wrong
+
+Two corrections, both from offline evidence, neither measured on a handset yet.
+
+### 13.1 The modem does not register IMS by itself
+
+The comment at `init.rs:10033` claimed the modem registers and "does not need us to
+invent a SIP client to get `+CIREG` to 1". Stock's own logcat contradicts it, and
+this is why every previous attempt plateaued at `+CIREG: 2,0,0`:
+
+```
+23:29:53.475  VoLTE IMSM: service_table[0] = 0, pcscf not support
+23:30:18.510  VoLTE REG:  *Reg[0] = Connecting --> Unregistered
+23:30:18.725  VoLTE REG:  *Reg[0] = Registering --> Authenticating, cause = 30
+23:30:18.990  VoLTE REG:  *Reg[0] = Authenticating --> Registered, cause = 0
+23:30:18.997  VoLTE IMCB: reg_state:2, sip_cause:200 -> imc_set_ims_reg_state_req
+23:30:19.001  AT< +CIREGU: 1,7
+23:30:19.062  AT< +CIREG: 2,1,7
+```
+
+`cause = 30` is a 3GPP AKA challenge; `sip_cause:200` is a SIP response, and it
+appears **7 ms before** the modem reports registered. `volte_stack` (pid 831) does
+the SIP REGISTER, installs its own IPsec SAs with `setkey`, and `volte_imcb` tells
+the modem the outcome. `pcscf not support` is the modem saying it has no P-CSCF of
+its own. So `+CIREG` cannot reach 1 from AT alone, and the vendor IMS daemons are
+not optional -- they are the registration.
+
+They are therefore ON by default again (v219). They were disabled because
+`volte_ua` span 161 `connect()` EACCES failures on v207; the socket is created by
+`bind()` at 0755 under this process's umask, and connecting to an AF_UNIX stream
+socket needs *write* on the inode, so `service_socket` now chmods it 0666 as
+Android's `.rc` specifies. SELinux is not involved: no policy is loaded, so the
+LSM allows everything. Each daemon is also verified alive 1.2 s after start, since
+every one used to be announced `running` before its own fork.
+
+Outgoing calls are likewise AP-side: `volte_ua` holds
+`module/volte//volte_ua/src/call/acct.c:5376` (`VoLTE_Call_MO_INVITE...`). The
+vendor RIL's `handleAtciDialRequest` accepts only `ATDE...` (emergency), so there is
+no general-purpose AT dial in the vendor stack.
+
+### 13.2 `bearer_bitmask` was 1, and stock writes 2147483647
+
+Stock's AT dump records the byte count of each write, which makes the profile
+strings checkable offline. Rebuilding them from the templates in
+`libmtk-ril.so` gives:
+
+| profile | type | our length | stock's log |
+|---|---|---|---|
+| `ims` | ims | **183** | 183 |
+| `resellermht` | mms | **191** | 191 |
+| `ereseller` | default | 193 | 218 |
+
+With `bearer_bitmask=1` the same two profiles are 174 and 182, matching nothing in
+the log. `1` is GPRS -- a non-LTE profile -- and
+`RmcDcCommonReqHandler::adjustBearerBitmask` rewrites every relevant mask to
+`0x7fffffff`, so `2147483647` is the value the vendor stack actually sends. Checked
+by `tools/_apn_len.py` and `tools/_apn_len3.py`.
+
+`ereseller` remains 25 bytes short. Of the plausible field names exactly one is 25
+bytes, `;mvno_match_data="310410"`, and 310410 is this phone's own network
+(`+EOPS: 0,2,"310410",4096`). Not adopted: a bare `mvno_match_data` without
+`mvno_type` is meaningless and the field order is unknown. The modem parses these
+by key, so the field set written is still a valid profile.
+
+The table is also cleared first with a bare `AT+EAPNSET`, which is a *clear* and not
+a query (`"AT+EAPNSET clear apn table ERROR"`). The modem's table survives reboots,
+so stale profiles from earlier builds were still there for `EAPNACT` to trip over.
+
+### 13.3 v228: the key the modem refuses, and the bearer that finally came up
+
+The APN table write was never a mask problem. Bisecting the attribute list one key
+at a time *inside* the bring-up (the only time the AT channel is ours) gave:
+
+```
+type=default                                   OK
+type=default;protocol=IPV4V6                   OK
+type=default;...;authtype=0                    OK
+type=default;...;carrier_enabled=1             OK
+type=default;...;max_conns=0                   OK
+type=default;...;max_conns_time=0              ERROR   <- first refused key
+type=default;...;wait_time=0                   ERROR
+type=default;...;bearer_bitmask=1              ERROR
+```
+
+This firmware's `EAPNSET` parser refuses `max_conns_time`, and one refused key
+refuses the whole write, so the masks the byte-count analysis pointed at
+(`2147483647`, and `1`) were never even parsed -- v225 showed `ERROR` for both and
+that was read as "the mask is wrong" when the write had already failed four keys
+earlier. `bearer_bitmask` is unreachable on this firmware: the stock-shaped
+183-byte string cannot be written here at all. What the modem accepts is the
+shorter form ending at `max_conns=0`, and `eapnset_profile()` now writes that:
+`type`, `protocol`, `roaming_protocol`, `authtype`, `carrier_enabled`, `max_conns`.
+
+With a profile that actually wrote, the rest of the chain ran:
+
+```
+AT+EAPNLOCK=0                             OK
+AT+EIAAPN="ereseller",0                   OK
+AT+CGATT=1                                OK
+    attach poll -> +CGATT: 1              ATTACHED
+AT+CGDCONT?  0,"IPV4V6","ereseller" ...   1,"IPV4V6","ims" ...
+AT+EIMSCFG=1,0,0,0,1,1                    OK
+AT+CIREG=2                                OK
+AT+EAPNACT=1,"ims","ims",0                +CGEV: ME PDN ACT 1   OK
+AT+CGCONTRDP=1
+  +CGCONTRDP: 1,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10....",
+              "","32.1.24.144.1.248.33.210.0.0.0.0.0.1.0.2",
+              "32.1.24.144.1.248.34.23.0.0.0.0.0.1.0.3",1,,1430,,
+```
+
+`+CGACT: 1,1` confirms the bearer is active. The IPv6 fields are MTK's "16 decimal
+octets" form, not colons: `32.1.24.144.1.248.33.210.0.0.0.0.0.1.0.2` is
+`2001:1890:01f8:21d2::1:2`, an AT&T P-CSCF. Both P-CSCF fields are populated; the
+local-address and gateway fields are empty, which is the next thing to solve.
+
+State after v228: modem `md1:4`, registered (`+CREG: 0,1`, `+COPS: AT&T`),
+PS-attached, IMS PDN active on `ccmni0` (traffic counters moved), P-CSCF known.
+`+CIREG` is still `2,0,0` because registration is AP-side SIP, and `volte_stack`
+has not attempted a REGISTER: there is no IPv6 address on `ccmni0` yet
+(`/proc/net/if_inet6` empty) and the P-CSCF has not been handed to it.
+
+### 13.4 What is still missing before a call
+
+1. `ccmni0` has no address. `AT+CGCONTRDP=1` now returns the bearer with both
+   P-CSCF fields filled in and the *local address* field empty, so the SIP stack
+   still has nothing to bind and no route to the P-CSCF. The reply is in
+   `/tmp/modem-at.log` verbatim; the interface has to be programmed from it (or
+   from DHCPv6 on `ccmni0`) rather than guessed.
+2. `+EIMSPDIS` is answered, but the answer only confirms the AP is ready; it does
+   not carry the discovered address. How `volte_stack` learns the P-CSCF with no
+   Java IMS service present is still unknown (`volte_ua` accepts exactly one client,
+   which on stock is `com.mediatek.ims`).
+
+### 13.5 v229-v237: the bearer is on cid 2, the address is `EPDN`, and the data path is dead
+
+Four assumptions from 13.4 turned out to be wrong. All of them came from reading a
+single reply on a single boot, and each one cost a flash.
+
+**The IMS PDN is not always cid 1.** v228 and the boots around it put it on cid 1;
+v232 onward it is cid **2**. Every `AT+CGCONTRDP=1` and `AT+EPDN=1,...` after that
+returned `ERROR`, which reads exactly like "the modem has no bearer" and is why the
+address looked permanently absent. The cid must be taken from the activation reply:
+
+```
+> AT+EAPNACT=1,"ims","ims",0
+  < +CGEV: ME PDN ACT 2
+  < OK
+```
+
+`ims_bringup` now parses that line (falling back to the first `+CGACT: <cid>,1`) and
+uses it everywhere. `+CGDCONT?` confirms the mapping on the same boot:
+`+CGDCONT: 0,"IPV4V6","ereseller"` and `+CGDCONT: 2,"IPV4V6","ims"`.
+
+**The address query is `AT+EPDN=<cid>,"addr"`, not `CGCONTRDP` and not `"ifst"`.**
+`AT+EPDN` takes an aid/cid, not a cid-as-cid, which is why aid 1 was silent on a
+boot where the bearer was cid 2 -- and silence, not `ERROR`, is what a wrong-but-real
+argument produces. The reply:
+
+```
+> AT+EPDN=2,"addr"
+  < +EPDN: 2, "addr", 5, "254.128.0.0.0.0.0.0.0.0.0.16.17.47.206.1/64"
+```
+
+`254.128...` is `fe80::`, i.e. **link-local**. `+CGCONTRDP` stays empty in the local
+address field on every boot even when `EPDN` answers, so `CGCONTRDP` alone can never
+be used to stage the interface. `EPDN=<cid>,"ifst",20` -- what this build sent for
+six versions -- returns `ERROR` here; the format string exists in
+`libmtk-ril.so` (`AT+EPDN=%d,"ifst",%d`) but this firmware only implements `"addr"`.
+
+**The interface is `ccmni<cid>`, and staging needs raw ioctls.** cid 2 is `ccmni2`,
+not `ccmni0`. `/system/bin/ip` is `ip-wrapper-1.0`, a netd client, and netd is not
+running, so the interface is configured with `SIOCSIFADDR`/`SIOCSIFFLAGS`/
+`SIOCSIFMTU`/`SIOCADDRT` on `struct in6_ifreq`/`struct in6_rtmsg`. v235 measured the
+result:
+
+```
+staged ccmni2 idx=4 addr=fe80::10:112f:ce01/64 mtu=1430 up=1 mtu_w=1 addr_w=0 net_rt=0 def_rt=0
+```
+
+`addr_w=0` and both route writes returning 0 mean address, `::/0`, the on-link /64 and
+MTU 1430 are all in place, matching stock's own `SETUP_DATA_CALL` response
+(`::/0 -> :: ccmni0`, `2600:381:...::/64 -> ::`).
+
+**But nothing forwards.** With the link up and the link-local installed:
+
+```
+ccmni2:   0    0    0   ...   336    6    (RX 0 bytes / 0 packets, TX 336 bytes / 6 packets)
+```
+
+The kernel sent six Router Solicitations and received **zero** Router Advertisements,
+so the global `/64` that stock reports (`2600:381:e54d:3fb1:441a:...::672c/64`) never
+arrives, and neither does any other traffic. The bearer is active in signalling
+(`+CGACT: 2,1`, P-CSCF present) and has no data path.
+
+The data path is the thing stock gets at 23:29:54 and we have never seen once:
+
+```
+AT< +EIMSESS: 3,0            (immediately after AT+EIMSESS=1)
+AT< +EIMSESS: 3,1            (URC, 2.4 s later)
+AT< +EPDN: ...               (interface info)
+AT< +EIAREG: ME ATTACH "ereseller.mnc410.mcc310.gprs",IPV4V6,0
+```
+
+We send `AT+EIAREG=1` and it returns `OK`, and `AT+EIMSESS=1` answers `3,1` at once
+instead of `3,0` then a URC -- but no `+EIAREG` URC ever follows, no `+EPDN` URC
+arrives, and no `+EIMSPDN: "init"` (the ack to `AT+EIMSPDN="onoff",1`) or `"notify"`
+is ever emitted. Nine boots of transcripts contain **zero** unsolicited lines, while
+rild on the same port receives `+ECSQ`, `+CSCON` and `+STKPCI` continuously. So the
+modem's IMS/data subsystem is never started by what we do, and everything downstream
+of it (notify, `+EIMSPDIS`, the address) is unreachable.
+
+Two related measurements from the same boots:
+
+- `AT+EAPNACT=0,"ereseller","default",0` returns `ERROR` on every boot, before and
+  after the profile is written, so the default PDN cannot be activated explicitly
+  even though `+CGDCONT: 0,"IPV4V6","ereseller"` exists.
+- The complete stock attribute string is refused by this modem: it accepts
+  `...;carrier_enabled=1;max_conns=0` (123 bytes) and returns `ERROR` for
+  `;max_conns_time=0` onward. So the profiles carry **no `bearer_bitmask`**, which is
+  the most likely reason the modem never auto-activates the default PDN at attach.
+
+Three latent aborts were also fixed, each of which killed the bring-up child
+silently and made the supervisor restart it in a loop (`copy_from_slice` panics on
+a length mismatch, and every one of these was a mismatch):
+
+| call | slice | source | fixed to |
+|---|---|---|---|
+| `AT+CGCONTRDP=` | 17 | 13 | 13 |
+| `AT+EIMSPDIS= ` | 13 | 14 | 14 |
+| `AT+CMGS="` | 9 | 10 | 10 |
+
+The `EIMSPDIS` one only fires when the modem finally asks for a P-CSCF, and the
+`CGCONTRDP` one is why v234's transcript repeated the same two queries forever.
+
+### 13.6 v238-v240: `EAPNACT`'s first argument is the IP version, and the default PDN can be brought up
+
+The default PDN had never activated on any boot (`+CGACT: 0,0` every time) and
+`AT+EAPNACT=0,"ereseller","default",0` returned `ERROR` both before and after the
+profile was written. The first argument is not an aid and not a cid: it is the **IP
+version**, which is why the one form stock uses is `1`:
+
+```
+AT+EAPNACT=2,"ereseller","default",0   -> ERROR     (IPv4v6)
+AT+EAPNACT=0,"ereseller","default",0   -> ERROR     (IPv4)
+AT+EAPNACT=1,"ereseller","default",0   -> +CGEV: ME PDN ACT 0, OK   (IPv6)
+```
+
+So the bearer comes up on **cid 0**, and `AT+EPDN=0,"addr"` answers with both
+families, one line each:
+
+```
++EPDN: 0, "addr", 1, "10.6.130.236"
++EPDN: 0, "addr", 5, "254.128.0.0.0.0.0.0.0.0.0.17.76.9.223.1/64"
+```
+
+`10.6.130.236` is the first real data address this OS has ever received (an AT&T
+CGNAT address), and `ccmni0` showed RX traffic (`192 bytes / 2 packets`) for the
+first time on the same boot. Note the cid-0 case also invalidated a guard: the
+parser required `cid > 0`, so the successful activation was being discarded as
+"did not activate" -- cid 0 is valid and is the default PDN's cid.
+
+Staging that IPv4 needs two more ioctls than the IPv6 path, because the modem
+reports an address but **no next hop**:
+
+- `SIOCSIFADDR` with a `struct sockaddr_in` (and `SIOCSIFNETMASK` set to
+  `255.255.255.255`, since the bearer is `IFF_NOARP` and every destination must go
+  through a device route rather than ARP),
+- `SIOCADDRT` with a `struct rtentry` whose `rt_dev` points at `ccmni0` and whose
+  gateway is `0.0.0.0` -- a device route, the only form available without a gateway.
+
+Also sent from stock's own boot transcript, all accepted: `AT+PSBEARER=1` (PS-bearer
+reporting, answered `+PSBEARER: 4096,3,0,0`), `AT+EDALLOW=1`, `AT+EGTP=1`,
+`AT+EMPPCH=1`, `AT+CIREP=1`, `AT+EDSBP=2`, `AT+EIWLPLEN =1` (the space and `=1` are
+stock's own form; the bare command is `ERROR`). `AT+EDSDA=1` returns
+`+CME ERROR: 100` on stock too, so that one is expected.
+
+**Structure of the IMS path, from `libmtk-ril.so`.** The IMS control channel is not a
+Unix socket; it is a CCCI character device:
+
+```
+/dev/ccci_imsa         slot 1
+/dev/ccci2_imsa        slot 2
+/dev/eemcs_imsa        (external modem)
+/dev/ccci_ipc_1220_0   the RIL's own IPC channel
+```
+
+`volte_imsm` speaks the modem's binary protocol over `/dev/ccci_imsa` -- which is why
+it already reads ISIM and the service table on our boots while the AT-side data
+management is what is missing. The `MSG_ID_WRAP_MAL_IMSM_*` traffic in stock's log is
+between the RIL and `volte_imsm` over that same path, so a Rust replacement for the
+RIL's data half has to speak it there, not over an abstract socket.
+
+### 13.7 v243-v247: the data path is real, and it was one pointer offset
+
+**Packet data carries IP for the first time.** `data` on v243:
+
+```
+data: tcp 1.1.1.1:80
+data: connect=0
+data: wrote=52 poll=0
+data: read=96
+data: reply=[HTTP/1.0 301 Moved Permanently]
+data: path is up
+```
+
+That is a full TCP handshake out of `ccmni0`, an HTTP request, and a server's answer.
+Everything before it had only ever proved the *modem* side: `+CGEV: ME PDN ACT 0`,
+`AT+EPDN=0,"addr"` returning `10.x.x.x`, and `SIOCSIFADDR` answering 0.
+
+#### The bug: `struct rtentry` puts `rt_dev` at 68, not 66
+
+The boot log had been recording the answer the whole time, and nobody had read it as
+an error:
+
+```
+staged IPv4 ccmni0 addr=10.221.1.103 up=1 addr_w=0 default_rt=-14
+```
+
+`-14` is `-EFAULT`. The route ioctl never succeeded, so `/proc/net/route` never had a
+row and every `connect` returned `-101` (`ENETUNREACH`) -- which looks exactly like
+"the network is not forwarding", the conclusion v229-v240 were built on.
+
+Two mistakes, both in the same 80-byte buffer:
+
+- `sizeof(struct rtentry)` on 32-bit ARM is **84**, not 80. The kernel's
+  `copy_from_user` reads 84 bytes, so an 80-byte buffer is already short.
+- `short rt_metric` sits at 64 and `char *rt_dev` is 4-byte aligned, so the kernel
+  reads `rt_dev` at **68** with two bytes of compiler padding before it. Writing the
+  pointer at 66 means the kernel reads the *high half* of it -- `0x0000_7ea1` for a
+  pointer of `0x7ea1_b3c0` -- which is unmapped, hence EFAULT.
+
+The fix tries 68 first and only retries 66 on `-EFAULT` (which is what a packed-header
+kernel would need), so the answer comes from the phone rather than from a header read.
+`default_rt=0` from then on.
+
+#### Second bug: the modem takes the interface away again
+
+v241's staging ioctls all returned 0, and minutes later:
+
+```
+/sys/class/net/ccmni0/flags   ->  0x80      (IFF_NOARP only; IFF_UP clear)
+/proc/net/fib_trie            ->  127.0.0.0/8 and nothing else
+/proc/net/route               ->  header row only
+```
+
+The bearer is configured once at activation, and the modem closes the netdev around
+PDN state afterwards. PID 1 now holds the invariant instead: `data_keep()` re-applies
+address, route and up-flag every 5 s from the main loop, reading the staged values
+from `/tmp/data-addr` and `/tmp/data-iface` (files, not statics, because it also runs
+from forked children). It logs only when it repairs something --
+`/tmp/data-keep.log` did not exist on v243's boot, i.e. the interface stayed up by
+itself once the route was right.
+
+`data` also calls it before probing, so a "dead" verdict is never just a stale config.
+
+#### Third bug: `/proc/net/if_inet6` is `addr ifindex plen scope flags name`
+
+`if_inet6_global` compared **field 2** to the interface name. Field 2 is the prefix
+length (`40` for /64), so it never matched and the function always returned `None`.
+That is why the IMS bearer looked like it "never received an address": the lookup that
+was supposed to find one could not succeed. It also read prefix and scope from the
+wrong columns.
+
+The same off-by-one in `ifs_ipv6_linklocal` meant the first RA attempt reported
+"interface has no link-local address yet" on an interface that had one.
+
+#### What the bearers actually hold now (v244)
+
+```
+fe8000000000000000000010361c6501 04 40 20 80   ccmni2     link-local
+00000000000000000000000000000001 01 80 10 80       lo
+fe8000000000000000000010ff023e01 02 40 20 80   ccmni0     link-local
+26000381c381edefa4bc9277e722bdb5 02 40 00 00   ccmni0     GLOBAL /64
+```
+
+So in-kernel IPv6 autoconfiguration **does** work on this phone -- `ccmni0` acquired
+`2600:381:c381:edef::/64` from a Router Advertisement. `Icmp6InRouterAdvertisements`
+had reached 6 with `accept_ra=2`, `autoconf=1`, `addr_gen_mode=0`.
+
+`ccmni2` (the IMS bearer) has only the link-local the modem reports in `+EPDN`, which
+cannot reach a global P-CSCF. Stock's own IMS data call, from the phone's `logcat`:
+
+```
+cid=100 protocolType=1 ifname=ccmni0
+addresses=[2600:381:ad6c:34b7:9254:13c5:b0b1:5818/64]
+pcscf=[2001:1890:1f8:21c5::1:2, 2001:1890:1f8:2229::1:3, 2001:1890:1f8:21a5::1:3]
+routes=[::/0 -> :: ccmni0, 2600:381:ad6c:34b7::/64 -> :: ccmni0]
+```
+
+Note the shape, because it matches what this OS already does: a /64 from SLAAC, the
+on-link prefix route, and a device-scoped default with a `::` gateway. Note also that
+the SIP path is ESP-protected (stock installs xfrm transport SAs and policies for
+UDP/6000 and TCP/5060 to the P-CSCF), so IMS authentication will need the IPsec half
+that the vendor `volte_stack` already implements.
+
+#### v246 wedged the console, and why that is now impossible
+
+Calling the Router Solicitation path from the boot-time IMS bring-up was the first
+thing in this tree to send an ICMPv6 RS from PID 1's process tree. After v246 booted,
+`/sys` still enumerated the USB serial gadget but no console command answered for ten
+minutes, and there was no fastboot (`windows`: `USB\VID_0525&PID_A4A7` present).
+
+The RS path is therefore no longer on the boot path at all, and `ra` forks its work
+(`fork_child`) so a hang can only cost a child, never PID 1's console. That is the
+same isolation already used for the modem probe.
+
+`ra` prints each step before taking it -- `ra: iface=`, `ra: ll=`, `ra: RS=`,
+`ra: prefix=... M=.. O=..` -- so the next boot names the exact call a hang occurs in,
+and `parse_ra` distinguishes "no advertisement in 12 s" from "advertisement without an
+autonomous prefix (DHCPv6 territory)".
+
+### 13.8 v248-v252: IPv6 exists on this phone, and the RS hop limit was why it never came
+
+The bearer has been dual-stack the whole time. What was missing was one field in the
+Router Solicitation and one address the kernel never created.
+
+#### `ccmni0` had no link-local at all
+
+```
+cat /proc/net/if_inet6
+fe8000000000000000000010ee29e901 04 40 20 80   ccmni2     <- modem-provided
+00000000000000000000000000000001 01 80 10 80       lo
+                                                  <- ccmni0: nothing
+```
+
+No link-local means no valid source address for an RS, so the solicitation cannot
+leave the interface. That is why every earlier attempt ended at
+"no Router Advertisement in 12 s" without a single packet on the wire. The keepalive
+now synthesises one from the netdev's own MAC (EUI-64, the kernel's own rule) after
+clearing `accept_dad`, because a tentative address is also unusable as a source.
+
+#### The solicitation was being dropped for its hop limit
+
+`send_rs` used `connect()` + `write()` on a raw `IPPROTO_ICMPV6` socket and relied on
+the socket default hop limit, which is 64. RFC 4861 §6.1.1 requires Neighbor Discovery
+messages to arrive with a hop limit of exactly 255, and the packet gateway enforces
+it: the write returned 8 (success), the packet was dropped, and no advertisement ever
+came back. `IPV6_MULTICAST_HOPS` and `IPV6_UNICAST_HOPS` are now both 255.
+
+With those two fixed, the same bearer that had "no IPv6" produced:
+
+```
+fe80000000000000604ffbfffee33239 02 40 20 80   ccmni0    ours, from the MAC
+26000381ec97933f604ffbfffee33239 02 40 00 00   ccmni0    GLOBAL /64, scope 00
+fe8000000000000000000010ee29e901 04 40 20 80   ccmni2
+```
+
+and `/tmp/ims-addr` holds it:
+
+```
+2600:0381:ec97:933f:604f:fbff:fee3:3239/64
+```
+
+That is the first time this OS has had a routable IPv6 address, and it is the address
+the SIP stack has to bind.
+
+#### IPv6 supervision, for the same reason IPv4 needed it
+
+The advertisement arrives once, at bearer setup, and the modem closes and re-opens
+the netdev whenever the PDN state changes. Measured across two consecutive boots of
+the same image: the global was present at 250 s on one and gone at 422 s on the next,
+with the link-local still in place and `Ip6InReceives` back to 6. So `data_keep()`
+now:
+
+* restores a previously advertised address from `/tmp/v6-saved` (address and on-link
+  route masked to the advertised prefix) when the netdev has lost it;
+* re-asserts `disable_ipv6=0`, `accept_ra=2`, `autoconf=1` per interface, because
+  those are per-netdev sysctls and a recreated netdev comes back at the defaults;
+* sends an RS every 60 s while no global exists (RFC 4861 §6.3.7 allows it), in a
+  forked child with a 20 s alarm, so the supervisor cannot be wedged by it.
+
+`if_ensure_linklocal` returns "an address was added", not "the interface has one". The
+first version returned the latter, which made the keepalive believe it had repaired
+something on every pass and permanently suppressed the RS that is gated on
+"nothing needed changing".
+
+#### What still does not work
+
+`data` (IPv4) still answers with a real HTTP reply, and `v6` reports a global address,
+a default route, and then no SYN-ACK from `2606:4700:4700::1111` or
+`2001:4860:4860::8888` (`connect=-114`, i.e. the non-blocking connect is still in
+progress when the poll expires). IPv6 reaches the gateway -- the RS is answered with
+an RA -- but not the internet, which points at the modem's per-bearer IPv6 forwarding
+rather than at this side of the interface. That is the next thing to determine, and
+it matters because IMS is IPv6-only on this carrier.
+
+For reference, stock's own IMS data call, again, because it defines what "correct"
+looks like:
+
+```
+cid=100 protocolType=1 ifname=ccmni0
+addresses=[2600:381:ad6c:34b7:.../64]
+pcscf=[2001:1890:1f8:21c5::1:2, ...]
+routes=[::/0 -> :: ccmni0, 2600:381:ad6c:34b7::/64 -> :: ccmni0]
+```
+
+#### Two console artifacts worth remembering
+
+* **The USB ACM gadget silently drops output.** `gs_start_tx skipped 22 bytes` in
+  `dmesg` is the gadget discarding console text when nothing on the host is draining
+  it -- for example because the probe closed the port. Several "the RA child does
+  nothing" conclusions were this, not a hang. v248 added `/tmp/ra-trace`, a durable
+  trail that survives the drop, and it is what finally showed the child running.
+* **`fastboot` passed a reboot reason LK ignores.** `reboot_to("fastboot")` booted
+  straight back into this OS; `fb`/`bootloader` -- the string `adb reboot bootloader`
+  uses -- reaches fastboot in under 2 s. Both spellings now send `bootloader`.
+
+### 13.9 v253-v258: the bearer keeper, the x86 syscall number, and the DNS server we staged as our own address
+
+Three separate faults, each of which looked like "the modem is not forwarding". v258
+is the first build where **both** families carry IP, verified end to end.
+
+#### The bearer is dropped by the baseband, so PID 1 has to hold it
+
+The default PDN came up at boot and was gone minutes later: `+CGACT: 0,1` reverting to
+`0,0` with no other change. `AT+CGACT=1,0` puts it back and it stays, so `pdn_keeper`
+polls `AT+CGACT?` every 15 s, reactivates on a drop, re-reads the addressing, and
+answers `+EIMSPDIS` while it holds the AT port. Measured on v258: `pdn keep 4: up=1`,
+`pdn keep 8: up=1`.
+
+#### `setsockopt` was syscall 366, which on ARM EABI is not `setsockopt`
+
+13.8 says the Router Solicitation hop limit is set to 255 -- but the constant behind it
+was the **i386** number for `SYS_SETSOCKOPT` (366). On 32-bit ARM EABI the socket
+syscalls are mapped directly in 281-298 (`socket`=281, `setsockopt`=294,
+`recvmsg`=297), so every `setsockopt` returned `-ENOSYS` (-38), the hop limit stayed
+at 64, and the gateway kept dropping the solicitations. Symptom: `Icmp6OutRouterSolicits`
+climbing while `Ip6InReceives` never moved. Fixed to 294, and `recvmsg` (297) is now
+used so the advertisement's *sender* -- the default router's link-local -- is available
+for `if_add_route6_via`.
+
+#### The v257 black hole: `+CGCONTRDP` field 5 is the primary DNS
+
+`+CGCONTRDP` follows 3GPP 27.007 on this firmware, and the reply proves it:
+
+```
++CGCONTRDP: 0,5,"ereseller.mnc410.mcc310.gprs","","","172.26.38.2","","","",0,,1430,,
+                                        ^3  ^4  ^5                    ^9  ^10 ^11
+```
+
+Field 9 is `0` (the IM CN signalling flag) and field 11 is `1430` (the MTU), which only
+lines up with the spec order -- so field 5 is the **primary DNS**, and field 3, the
+local address, is empty on every boot here. v257 read field 5 and installed AT&T's DNS
+server as the interface address. Every packet then left with a source the bearer's own
+PDP context did not own, and the modem discarded all of them **silently**:
+
+```
+tx_packets 17 -> 33   rx_packets 1 -> 1   tx_errors 0   tx_dropped 0   carrier 1
+```
+
+`v6` was corrupted the same way by a second bug: the firmware prints IPv6 as 16 dotted
+octets (`252.0.0.10...4.0` is `fc00:a:a::400`), and `parse_dotted_ipv4` accepts the
+first four of them, so the v6 line became "v4=252.0.0.10" (`EINVAL`). Any branch that
+parses a dotted field must consult `dotted_is_v6` first.
+
+The fix restores the query that worked in 13.7 -- `AT+EPDN=<cid>,"addr"`, family 1 for
+IPv4 -- and only trusts `+CGCONTRDP` field 3 when EPDN did not answer:
+
+```12545:12569:os/src/init.rs
+fn stage_v4(ifn: &[u8], v4: &[u8; 4], log: isize) -> bool {
+    // Clear a previously staged address when it is not this one. This is what
+    // removes v257's 172.26.38.2 from the bearer without a reboot.
+    if let Some(olda) = if_get_addr4(ifn) {
+        if olda != *v4 {
+            let _ = if_del_addr4(ifn, &olda);
+        }
+    }
+```
+
+Deleting first is not tidiness: the kernel keeps the **first** address on an interface
+as the device route's preferred source, so adding the correct address beside the bad
+one would have changed no packet's source address.
+
+#### v258, measured
+
+```
+data-addr  = 10.62.175.118                      (a real AT&T CGNAT address)
+data: connect=0  wrote=52  read=96
+data: reply=[HTTP/1.0 301 Moved Permanently]
+data: path is up
+
+v6: local 2600:0381:c38e:1106:e4b9:45ff:fe96:c242/64
+v6: default_route=1
+v6: connect=0  read=96  reply=[HTTP/1.0 301 Moved Permanently]
+v6: path is up
+v6: pcscf 2001:1890:01f8:2096:0000:0000:0001:0001
+```
+
+Both families reach the internet through `ccmni0`. `echo=0` on the P-CSCF probe is
+ICMPv6 being filtered, not unreachability -- the TCP path to the same prefix class
+works, and P-CSCFs drop echo by policy.
+
+#### What is left
+
+`+CIREG: 2,0,0` -- reporting on, **not registered**. All five vendor IMS daemons are
+up and their sockets are internally connected (`/dev/socket/volte_stack`,
+`volte_ua`, `volte_imsa1`), but their logs are empty and no SIP REGISTER is sent. Per
+13.1, registration is AP-side SIP driven by a client of `volte_ua` -- on stock that is
+`com.mediatek.ims`, which does not exist here. That client is the one remaining piece
+between this build and a registered IMS, and `volte_ua` also holds the MO INVITE path
+(`acct.c:5376`, `VoLTE_Call_MO_INVITE`).
+
+### 13.10 v259: the P-CSCF comes from the *modem*, and the URCs were being thrown away
+
+13.9 ended by assuming the missing piece was a client of `volte_ua`. Stock's own
+logcat says otherwise, and this section records the correction because it saves
+writing a client that is not the blocker.
+
+#### The P-CSCF is delivered by the modem over the IMSA channel
+
+From `logs/stock-logcat.txt`, in the 250 ms before registration starts:
+
+```
+IMSM: type = 87, cid = 1, p_cid = 1, ebi = 6, ..., pcscf_mod = 1, signaling_flag = 1
+IMSM: imsm_update_pdn_info, have pcscf info, num = 3
+IMCB-0: pcscf list number v4(0) v6(3)
+REG: Reg[0] pcscf_number = 3
+REG: **Reg[0] = Disconnect --> Connecting
+SIPTX: create udp soc success, connd_id : 10000
+```
+
+Nothing in that chain involves the RIL or Java: `volte_imsm_93` receives a PDN
+activation carrying the P-CSCF list and hands it to `volte_imcb`, which hands it to
+`volte_stack`. This also matches `libmtk-ril.so`, which contains **no** reference to
+`volte_ua`, `volte_stack` or `imsa1` at all -- only `RFX_MSG_EVENT_DATA_PCSCF_ADDRESS_DISCOVERY`,
+the event it raises toward the Java framework.
+
+The decisive measurement on our side: `/proc/net/udp6` is **header-only**, so
+`volte_stack` never created its SIP socket. It is not failing to register -- it was
+never told to start.
+
+#### `at_exchange_budget` was destroying every URC
+
+`at_exchange_budget` drains the port before sending (so a stale URC is not read as the
+reply) and stops reading at `OK`. Both are right for the exchange and both destroy the
+thing that matters here: the IMS bearer announcements arrive *after* the `OK`, and the
+keeper runs that flush every 15 s for the life of the boot. v259's `note_urc` records
+`+EIMSPDN`, `+EIMSESS`, `+EIAREG`, `+CIREG`, `+EIMSPDIS` and `+CGEV` lines into
+`/tmp/vortex-init.log` instead of discarding them.
+
+`atwatch <secs> [at cmd]` does the same thing interactively: open the port, optionally
+send one command, then print every line for the whole window, so a URC 4 ms or 4 s
+after the reply is still seen.
+
+#### Measured on v259: no IMS URC appears on `atci1`
+
+Our bring-up already sends stock's commands, in a retry loop, and the modem answers
+`OK` to all of them:
+
+```
+modem-at: AT+EIMSPDN="onoff",1 -> OK
+modem-at: AT+EIMSESS=1 -> OK
+modem-at: AT+EIMSCFG=1,0,0,0,1,1 -> OK
+modem-at: AT+EIMSPDN="confirm",1,0 -> OK
+modem-at: AT+EIAREG=1 -> OK
+```
+
+but `atwatch` on `atci1` sees no `+EIMSPDN: "init"`, no `+EIMSESS: 3,0`, and no
+`+EIAREG: ME ATTACH`. Stock's spacing (`AT+EIMSPDN= "onoff", 1`) was tried explicitly
+because this firmware needs `AT+EIWLPLEN =1` with a space -- no difference.
+
+**The likely reason is the channel.** `gsm0710muxd` publishes 13 nodes:
+
+```
+atci1 pttycmd1 pttycmd2 pttycmd3 pttycmd4 pttycmd7 pttycmd8 pttycmd9
+pttycmd10 pttycmd11 pttynwcmd pttynwurc pttynoti
+```
+
+and stock does not read URCs off the command channel: its logcat shows a dedicated
+`RIL_URC_READER` (channel id 5) alongside `RIL_CMD_DATA2_10` and `RIL_CMD_IMS`, and the
+IMS commands go out on the DATA2 channel specifically. `pttynwurc` -- the *network URC*
+node -- is the obvious candidate, and nothing in this OS has ever read it.
+
+#### Two ordering bugs to fix alongside it
+
+1. **We confirm a PDN that was never announced.** Stock's order is
+   `EIMSPDN("onoff")` → `+EIMSPDN: "init"` → `EIAREG` → `EIMSESS` → `+EIAREG: ME ATTACH`
+   → `+EIMSPDN: "notify", 1, 1, "ims",...` → `EIMSPDN("confirm")`. We send the
+   `confirm` unconditionally, with no `notify` ever received.
+2. **We activate the IMS bearer ourselves.** Stock never sends
+   `EAPNACT=1,"ims","ims",0`; the modem creates that PDN and announces it with
+   `"notify"`. Our forced activation is what puts it on cid 2 / `ccmni2`, while stock's
+   IMS PDN is cid 100 on `ccmni0` with a real global `/64`
+   (`addresses=[2600:381:ad6c:34b7:...]`). Ours has only a link-local, and
+   `ra ccmni2` gets no advertisement -- so even if SIP started it would have nothing to
+   bind.
+
+Measured on the handset for cid 2:
+
+```
++CGCONTRDP: 2,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10...4.0","","32.1.24.144.1.248.32.150...","32.1.24.144.1.248.34.160...",1,,1430,,
+   field 5 = fc00:a:a::400 (IPv6 DNS), field 7 = 2001:1890:1f8:2096::1:1,
+   field 8 = 2001:1890:1f8:22a0::1:3, field 9 = 1 (IM CN signalling bearer)
++EPDN: 2, "addr", 5, "254.128...0.1/64"        <- link-local only, no global
+```
+
+#### Next step, and it needs no image
+
+`ch <node> [secs]` and `chat <node> <cmd>` both fork, so the experiment runs on the
+running phone:
+
+```
+ch pttynwurc 40
+chat pttynwcmd AT+EIMSPDN= "onoff", 1
+```
+
+If `+EIMSPDN: "init"` appears on `pttynwurc`, the whole picture is confirmed: the modem
+was answering all along and this OS was reading the wrong node. If it does not appear
+there either, the modem is genuinely refusing the IMS session and the next question is
+what precondition it wants -- in which case the IMS bearer addressing (item 2 above) is
+the leading suspect, because a bearer with no global address is not a bearer the modem
+can hand to IMS.
+
+### 13.11 v260: item 2 above is wrong, and the real bug is timing
+
+Before acting on 13.10's second ordering bug, the stock transcript was re-read rather
+than trusted. `logs/cccidump-stock-full.txt` shows stock sending `EAPNACT` itself:
+
+```
+[ 16.281] W: 23>AT+EIMSPDN= "onoff", 1
+[ 16.287] R: 26<...\r\n+EIMSPDN: "in...
+[ 41.948] W: 27>AT+EAPNACT=1,"ims","ims",0
+[ 42.289] W: 28>AT+EIMSPDN= "confirm", 1, 0
+[ 42.331] R: 35<...\r\n+EIMSPDIS:15,...
+```
+
+So 13.10 item 2 ("stock never sends `EAPNACT`") is **retracted**. Removing our
+`EAPNACT` would have deleted a step stock actually performs. The cid-2 versus cid-100
+difference is real but is a consequence of *when* things are sent, not of the command
+being sent at all.
+
+What the timestamps do establish is the ordering, and v259 had it wrong:
+
+- Stock: `EAPNACT` → **340 ms** → `EIMSPDN("confirm")` → **40 ms** → `+EIMSPDIS` →
+  **3 ms** → `EIMSPDIS` answer.
+- v259: `EAPNACT` → 2 s → eight `AT+EPDN=<cid>,"addr"` staging polls (up to 12 s) →
+  `CGACT?` → `CGCONTRDP` → `CGDCONT?` → *then* `confirm`, then the first read of the
+  port for discovery.
+
+By the time v259 confirmed, the window in which the modem was listening for that
+confirm was twelve seconds in the past, and the discovery requests the modem had already
+raised were sitting unread in a buffer that the next `at_exchange_budget` flush threw
+away. That is a coherent explanation for the exact symptom set: bearer activated,
+address staged, `+CIREG: 2,0,0` forever, `/proc/net/udp6` header-only.
+
+v260 (`build/boot_A.v260.img`, md5 `65fa1276d7e49632fb28b9a7222fe20f`) sends the
+confirm 340 ms after `EAPNACT` and answers `EIMSPDIS` for 1.5 s immediately after it,
+before any staging. The later `answer_eimspdis` call stays, because a late request is
+still worth answering, and the later `confirm` is gone.
+
+What v260 does **not** prove: that the URCs reach `atci1` at all. 13.10's
+`pttynwurc` experiment is still the open question, and this image is what makes it
+meaningful -- a confirm that arrives inside the window is the only way to tell "the
+modem never offered a session" from "we accepted the offer too late".
+
+### 13.12 v261: the URCs were on `pttynoti` the whole time
+
+This closes both open questions from 13.10 and 13.11, and it was answered on the
+running phone without a flash.
+
+#### The measurement
+
+On a live v259 boot, with the bring-up looping as usual:
+
+```
+ch pttynoti 45    ->  917 bytes
+    +EIMSPDN: "init"
+    +EIWLPL: "notify","default",2,2,2,"cellular"
+    +EIMS: 1
+    +CIREGU: 0
+    +EIWLPL: "notify","ims",2,2,2,"cellular"
+    +PSBEARER: 4096,3,0,0
+
+ch pttynwurc 45   ->    0 bytes
+ch atci1 22       ->  only replies to our own commands
+```
+
+So `pttynwurc`, the obvious candidate, carries nothing (at least in any window
+measured), and `atci1` carries replies but no unsolicited results. **`pttynoti`
+is the URC channel.** Every build since v196 sent `AT+EIMSPDN="onoff",1`,
+received `OK`, and then recorded "the modem never announces an IMS session" --
+while the modem was announcing it on a node this OS had never opened.
+
+That is why `at_exchange_budget`'s flushing was never the real problem (13.10) and
+why moving the confirm earlier (13.11) could not have helped on its own: nothing
+was listening where the announcements arrive.
+
+#### Stock's structure, and why one descriptor is enough
+
+Stock's logcat splits a single AT session across two channels:
+
+```
+AT> AT+EIMSPDN= "onoff", 1        (RIL_CMD_DATA2_10)
+AT< +EIMSPDN: "init"              (RIL_URC_READER, 4 ms later)
+AT< +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+AT< +EIMSPDIS:15,1,5,"ccmni0"
+AT> AT+EIMSPDIS= 15, 5, 0         (RIL_CMD_DATA2_10)
+```
+
+`pttynoti` also answers commands -- `chat pttynoti AT+CSQ` returns
+`+CSQ: 10, 99` -- so it can carry the IMS commands and the results they provoke on
+one descriptor. That matters because the alternative (read on one node, answer on
+another) means two writers racing on the command channel, which is exactly the
+class of bug that produced the fused `AT+CLCCATD904...` line.
+
+Note also that `+EIMSPDIS:15,1,5,"ccmni0"` names the interface directly, and the
+answer is `<tranid>, <method>, 0` = `15, 5, 0`, which is what the existing parser
+already produced. The parsing was never wrong; the reading was.
+
+#### What this falsifies
+
+13.11's "the confirm was twelve seconds late" is still a real ordering error, and
+v260 fixed it, but it was not the gate. The gate was the read side. Both changes
+are kept: an in-window confirm plus a correct reader is what stock does.
+
+13.10's item 2 ("stock never sends `EAPNACT`") was already retracted in 13.11 and
+stays retracted.
+
+#### One inference that live testing killed
+
+Stock's byte counts suggested `AT+ECFGSET="disable_cs_call",0` (unquoted) was the
+form it sent, and this build nearly shipped that. Measured on the handset:
+
+```
+AT+ECFGSET="disable_cs_call",0      -> ERROR
+AT+ECFGSET="disable_cs_ss",0        -> ERROR
+AT+ECFGSET="disable_cs_call","0"    -> OK
+```
+
+So the quoted form is correct, and the `ERROR` this OS logs for those two commands
+is a state/timing rejection, not syntax -- stock sends them at t+16.2 s, before
+CFUN and before registration, while this sequence runs them at t+40 s. Worth
+retrying early in the boot, not worth changing the string.
+
+#### v261
+
+`build/boot_A.v261.img`, md5 `cb503fa0203ba1d374534ec83ebad33d`, 25165824 bytes. It opens
+`/dev/radio/pttynoti` at the top of the IMS section and runs the ECFGSET/EIAREG/
+EIMSESS/EIMSPDN/EAPNACT/confirm sequence on it, answers `+EIMSPDIS` on it, and logs
+one `  urc ` line per line the node produces so the next boot's log shows the
+announcements directly.
+
+Unchanged on purpose: the APN profile writes stay on the working channel, the
+kernel/DTB are the validated pair, and `/vortex` is byte-identical, so nothing in
+this image can move the display or the charging fix.
+
+#### What to look for after flashing
+
+In `/tmp/modem-at.log`:
+
+```
+  urc +EIMSPDN: "init"
+  urc +EIMSPDN: "notify", 1, 1, "ims",...
+  urc +EIMSPDIS:...,...,...,"ccmniN"
+modem-at: answered +EIMSPDIS tranid=... method=...
+```
+
+and then `+CIREGU` moving off 0. If `notify` appears and discovery is answered but
+`CIREGU` stays 0, the next question is the P-CSCF itself; if `notify` never
+appears, the modem is not reaching IMS attach and the `+EIAREG: ME ATTACH` line is
+the thing to look for next.
+### 13.13 v261 measured on the handset: the reader works, and the next gate is `notify`
+
+Flashed `boot_A.v261.img` (md5 `23dbb2f34bdbf782ed4d209dcefcfe92` after the ramdisk
+regression below was fixed) and read `/tmp/modem-at.log` on the boot that followed.
+
+What changed, measured:
+
+```
+> AT+EIMSPDN="onoff",1
+< +EIMSPDN: "init"                 <- first time this OS has ever seen it
+urc +PSBEARER: 4096,3,0,0
+urc +EWIFIPDNACT: 0
+urc +CGEV: ME PDN ACT 2            <- IMS PDN active on cid 2
+> AT+EIMSPDN="confirm",1,0
+```
+
+and the bearer does carry a real global address:
+
+```
+/tmp/ims-addr = 2600:0381:c3a2:6bc3:e001:3eff:fe54:7b09/64
+AT+EPDN=2,"addr" -> +EPDN: 2, "addr", 5, "254.128...182.1/64"   (link-local)
+```
+
+So the channel hypothesis in 13.12 is confirmed end to end. Everything downstream of
+"the modem's IMS client is up" is now observable, which it never was before.
+
+What is still missing, and it is a *different* gate:
+
+* `+EIMSPDN: "notify"` never arrives. Stock receives it at t+38.3 s, before its own
+  `EAPNACT` at t+41.9 s -- i.e. the modem announces the IMS PDN it created itself.
+* `+EIMSPDIS` never arrives, so `answered` stays 0 and there is no P-CSCF.
+* `+EIAREG: ME ATTACH` never arrives either, although `AT+EIAREG=1` was sent and
+  answered.
+* `+CIREG: 2,0,0` throughout.
+
+The ordering implication matters: our bring-up sends `EAPNACT` unconditionally,
+because until v261 it could not know whether a `notify` had happened. Now it can.
+The next change should be to wait for `+EIMSPDN: "notify"` on the URC node and only
+then activate/confirm, instead of activating on a timer and hoping.
+
+The default PDN is also IPv4-only here (`ccmni0` = `10.83.13.85`), while stock's
+attach event reports `IPV4V6`. The ereseller profile is written with
+`protocol=IPV4V6` in the semicolon template (13.4), so the profile is not the obvious
+suspect, but the family mismatch is worth checking against `+EAPNLIST`-style output
+before changing more code.
+
+#### A ramdisk regression this flash created, and the guard for it
+
+Reflashing v261 the first time produced a phone with **no modem at all**:
+`/dev/radio` empty, `ccci_mdinit` absent, `md1 -> wait-hs2` forever, `sys=no ven=no`
+in the status line, and `/vendor` empty.
+
+Cause: `/system` and `/vendor` are logical partitions inside `super`, mapped by
+`/vxsuper` (13.x), which is a separate ramdisk entry. The ramdisk had been rebuilt
+with `mk-init-ramdisk.py --init ... --ui ...` only, and `--vxsuper` defaults to none,
+so `/vxsuper` and `/chime` were dropped. Everything that depends on `/vendor`
+disappears with it, and from the console the failure is indistinguishable from the
+intermittent mux fault -- which is why it cost a reboot cycle before the file listing
+gave it away.
+
+`tools/mk-v261.sh` now fails the build if the ramdisk has no executable `/vxsuper`,
+so a rebuild can never ship an image whose modem cannot exist.
+#### The RAT-mask hypothesis, tested and rejected (no flash spent)
+
+The profile bisection stops at the first refused key and left the APN without a
+`bearer_bitmask`, so the obvious theory was that the modem will not auto-activate
+the default PDN without a RAT mask, and that reordering the keys to offer the mask
+first would fix it. That was built as v262 and then tested on the handset before
+flashing, one key at a time so a neighbour could not be blamed:
+
+```
+AT+EAPNSET="ims",2,"type=ims;bearer_bitmask=2147483647"  -> ERROR
+AT+EAPNSET="ims",2,"type=ims;bearer_bitmask=1"           -> ERROR
+AT+EAPNSET="ims",2,"type=ims;max_conns_time=0"           -> ERROR
+```
+
+`bearer_bitmask` is refused by *key*, at either value, in isolation. Reordering
+would therefore have changed nothing, and v262 was dropped without being flashed.
+The shipped code keeps stock's order and its comments record the measurement.
+
+This also retires the "no RAT mask means no auto-activation" line as an
+explanation: the default PDN is activated explicitly and does come up
+(`+CGACT: 0,1`, `ccmni0 = 10.83.13.85`). Whatever gates `+EIMSPDN: "notify"` is
+upstream of the PDN being present.
+
+#### Where the gate now points
+
+Everything the AP controls is confirmed: `+ESIMS: 1` (IMS enabled on the SIM),
+`+EIMSPDN: "init"` received, IMS PDN active on cid 2 with a global
+`2600:0381:.../64`, `AT+EIAREG=1` accepted, `+CIREG: 2,0,0`. What never arrives is
+`+EIMSPDN: "notify"` -- the modem's own announcement that it has created an IMS
+PDN. Deactivating the IMS PDN (`AT+CGACT=0,2`) and watching `pttynoti` for 40 s did
+not provoke it either.
+
+That points at the modem's own IMS attach (`+EIAREG: ME ATTACH`, also never seen)
+rather than at anything the AP sends, and it is the next thing to characterise.
+#### `AT+EIMSRCS=0,0`: the one IMS command in stock's window we never sent
+
+Diffing our order against stock's transcript around the announcement:
+
+```
+34.878  AT+EIAAPN="ereseller",0      | ours: 14013 and 14297
+34.908  AT+EIAAPN="ereseller",0      | ours: only one at that point
+37.452  AT+EIMSRCS=0,0               | ours: NEVER SENT
+37.469  AT+EIMSCFG=1,0,0,0,1,1       | ours: 14302
+38.315  +EIMSPDN: "notify"           | ours: never
+41.775  AT+EIAAPN="ereseller",0      | ours: before EAPNACT
+42.114  AT+EIAAPN="ereseller",0      |
+42.289  AT+EIMSPDN= "confirm", 1, 0  | ours: same
+```
+
+Everything else lines up. `EIMSRCS` was the only IMS command in the window this
+OS had never issued.
+
+Poked on the live modem (v261, no flash):
+
+```
+AT+EIMSRCS=0,0            -> OK
+AT+EIAAPN="ereseller",0   -> OK
+AT+EIMSRCS=0,0            -> OK
+AT+EIMSCFG=1,0,0,0,1,1    -> OK
+   ... pttynoti then emitted:  +EIMS: 1
+```
+
+Accepted, and it moves the modem's IMS state enough to emit a fresh `+EIMS: 1` URC,
+but `notify` still does not follow. So `EIMSRCS` is part of the shape and worth
+adding, and it is not sufficient on its own.
+
+Stock's write set immediately before the same point also includes things this OS
+does not do: `AT+EPDNCFG="ims_mtu",0` (and `eims_mtu`), `AT+EIMSGEO=0,1,0.0,0.0,0.0`,
+and `AT+EAPNSET="",2,"type=emerge..."` (a profile with an empty name). Those are
+the next candidates to replay in stock's exact order, and all of them are cheap to
+try live before spending a flash.
+### 13.14 v263: the full stock window replayed, and the `EAPNSET` grammar question settled
+
+The six commands from 13.13 were replayed on the live modem in stock's exact order,
+then `pttynoti` was watched for 50 s:
+
+```
+AT+EPDNCFG="ims_mtu",0          -> OK
+AT+EPDNCFG="eims_mtu",0         -> OK
+AT+EIMSGEO=0,1,0.0,0.0,0.000    -> OK
+AT+EIAAPN="ereseller",0         -> OK
+AT+EIMSRCS=0,0                  -> OK
+AT+EIMSCFG=1,0,0,0,1,1          -> OK
+   ... +EIMS: 1 only, no +EIMSPDN and no +EIWLPL
+```
+
+All six are real commands on this firmware and none of them produces `notify`. The
+window is not the gate.
+
+#### The direction of the notify, read off stock's own byte counts
+
+`logs/cccidump-stock-full.txt` shows `+EIWLPL: "notify","ims",…` at 37.509 s, which
+is **33 ms after** `+EIMS: 1` (37.476) and **0.85 s before** the `+EIMSPDN:` line at
+38.315. The `+EIMSPDN: "init"` is at 16.287 s, only 7 ms after
+`AT+EIMSPDN="onoff",1` -- so `init` is a boot-time event, not a consequence of the
+APN writes.
+
+This OS already sends `AT+EIWLPLEN =1` (it is entry 8 of `RIL_BOOT`), which is what
+makes `+EIWLPL` reportable at all. The subscription was never the problem; the
+missing item was `AT+EIMSRCS=0,0` and its position 17 ms ahead of `EIMSCFG`.
+
+#### `AT+EAPNSET` cannot be given the stock attribute string on this firmware
+
+Arithmetic first. Stock's `ims` write is logged as `W: 183>`:
+
+```
+AT+EAPNSET="ims",2,"   21
+type=ims;               9
+protocol=IPV4V6;       16
+roaming_protocol=IPV4V6;  24
+authtype=0;            11
+carrier_enabled=1;     18
+max_conns=0;           12
+max_conns_time=0;      17
+wait_time=0;           12
+bearer_bitmask=2147483647;  26
+inactive_timer=0       16
+"                       1
+                     ----
+                      183
+```
+
+so stock really does use all-ones for the mask, and the string is byte-identical to
+`eapn_build_full()`. It is still refused here.
+
+Then the port question, which was the last place the refusal could have lived.
+`AT+EAPNSET="ims",2,"type=ims;max_conns_time=0"` -- 46 bytes, the key that the
+bisect says is refused -- was sent to `pttycmd10`, `pttycmd11`, `pttynwcmd` and
+`pttycmd9`, plus `atci1` and `pttynoti` earlier:
+
+```
+pttycmd10 -> ERROR     pttycmd11 -> ERROR
+pttynwcmd -> ERROR     pttycmd9  -> ERROR
+atci1     -> ERROR     pttynoti -> ERROR
+```
+
+Every AT port on this modem refuses `max_conns_time` as a key. It is not a channel
+capability and it is not a parse-order artefact -- the cumulative bisect already
+carries `protocol`/`roaming_protocol` ahead of it and still fails.
+
+The conclusion that follows is the useful one: stock's RIL sends the 183-byte string
+to the same parser, so **stock's write also came back ERROR and stock did not care**.
+The modem stores the longest prefix it understood, which means stock's effective
+`ims` profile and this OS's are the same six keys. Chasing the mask was chasing a
+value that is never stored.
+
+#### What stock writes that this OS still did not, and what is safe to add
+
+The APN rewrite in stock is a 14-write transaction inside
+`AT+EAPNLOCK=1` … `AT+EAPNLOCK=0` (34.727 to 34.869 s). This OS wrote four of them.
+The byte counts in the dump separate the ones that can be reproduced exactly from
+the ones that cannot:
+
+| write | bytes | reproducible |
+|---|---|---|
+| `ereseller,1,"",""` | 31 | exact |
+| `resellermht,1,"",""` | 33 | exact |
+| `ims,1,"",""` | 25 | exact |
+| `ereseller,101,"",""` | 33 | exact |
+| `ims,101,"",""` | 27 | exact |
+| `"",1,"",""` | 22 | exact |
+| `sos,1,"",""` | 25 | exact |
+| `AT+EIMSGEO=0,1,0.0,0.0,0.000` | 112 | exact, measured OK |
+| `AT+EPDNCFG="eims_mtu",0` | 24 | exact, sent twice by stock |
+| `ereseller,2` | 218 | bisected (effective form is the six accepted keys) |
+| `ims,2` | 183 | byte-exact, but refused as above |
+| `resellermht,2` | 191 | **body unknown** |
+| `ereseller,102` | 192 | **body unknown** |
+| `ims,102` | 182 | **body unknown** |
+| `"",2` | 182 | **body unknown** |
+| `sos,2` | 185 | **body unknown** |
+
+The emergency template is in the vendor blob:
+
+```
+/vendor/lib/libmtk-ril.so
+  type=emergency;protocol=%s;roaming_protocol=%s;authtype=2;
+  carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;
+  bearer_bitmask=%d;inactive_timer=0
+```
+
+and with `IPV4V6` and a 10-digit mask it comes to 167 body bytes, while stock's
+`"",2` and `sos,2` bodies are 163. Four bytes short of the only template that fits
+them, so their extra fields are still unidentified. Those five attribute halves are
+therefore **not** written: a guessed attribute string is precisely what produces
+`EAPNSET: OK` followed by `EAPNACT: ERROR`, which is the failure this file has
+already paid for once. Their credential halves are inert and are sent.
+
+#### v263 changes
+
+* `AT+EIMSRCS=0,0` on the command channel, 20 ms before `AT+EIMSCFG`, as in stock.
+* `AT+CIREG=2` unchanged, but the notify window is now read for 1.2 s immediately
+  after `EIMSCFG` instead of being left to a later poll.
+* The APN transaction is stock's: MVNO and second-SIM credential slots, empty-name
+  and `sos` slots, `AT+EIMSGEO`, and `AT+EPDNCFG="eims_mtu",0` twice.
+  `AT+EPDNCFG="ims_mtu",0`, which stock never sends, is removed.
+* `AT+EIAAPN="ereseller",0` is sent twice 30 ms apart, as stock does at 34.878 and
+  34.908.
+* `tools/mk-v263.sh` refuses to build unless `EIMSRCS`, `EIMSGEO` and `resellermht`
+  are present in the shipped `/init`, so a stale ramdisk cannot be labelled v263.
+
+Image: `build/boot_A.v263.img`, md5 `97a464b43982b163e6396d1f9082bb81`, 25 165 824
+bytes, on v261's exact kernel (`4e791a83…`) and the v221 DTB, `/vortex`
+byte-identical (`f514945a…`).
+
+### 13.15 v263 on the handset: the `notify` finally arrives, and data is real
+
+Flashed `boot_A.v263.img` (md5 `97a464b4…`) and read the transcript back off
+`/tmp/modem-at.log`. The window that never completed on v261 now does:
+
+```
+> AT+EIMSRCS=0,0
+< +EIWLPL: "notify","default",2,2,2,"cellular"
+< +EIWLPL: "notify","default",2,2,2,"cellular"
+< +EIWLPL: "notify","ims",2,2,2,"cellular"      <- the gate
+```
+
+`AT+EIMSRCS=0,0` is in the transcript exactly once, 20 ms ahead of `AT+EIMSCFG`,
+and `+EIWLPL: "notify","ims"` follows. v261 could never produce that line. The
+notify was never about the APN attributes or the bearer mask; it was the RCS switch
+and its position, which is what section 13.13 narrowed it to.
+
+The bearer came up behind it, on cid 2, over the IMS APN:
+
+```
++CGEV: ME PDN ACT 0
++CGEV: ME PDN ACT 2
+at> AT+CGACT?
++CGACT: 0,1
++CGACT: 2,1
+```
+
+and `AT+CGCONTRDP=2` returns the P-CSCF fields 3GPP puts in fields 8 and 9:
+
+```
++CGCONTRDP: 2,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10...",
+            "","2001:1890:1f8:20f6::1:2","2001:1890:1f8:2130::1:3",1,,1430,,
+```
+
+Decoded: APN `ims.mnc410.mcc310.gprs` (the modem qualified it, MCC310/MNC410 is
+AT&T), IM-CN signalling flag 1, MTU 1430, and two P-CSCFs. So the P-CSCF problem
+does **not** need `+EIMSPDIS` to be solved -- the answer is already in the bearer
+parameters. `+EIMSPDIS` still never appears, before or after a live
+`AT+EIMSPDN= "confirm", 1, 0` (which answers OK), so the modem is not going to ask;
+reading `CGCONTRDP` is the path that already has the data.
+
+`AT+CIREG?` is still `2,0,0` -- the SIP REGISTER has not run, because nothing has
+handed `2001:1890:1f8:20f6::1:2` to `volte_ua`. `grep pcscf`, `grep REGISTER` and
+`grep 5060` over all five `volte_*.log` files are empty, so the vendor stack is idle
+rather than failing.
+
+#### The data path is confirmed working, not just "up"
+
+The `data` command does a real TCP connect through the default bearer:
+
+```
+data: tcp 1.1.1.1:80
+data: wrote=52 poll=0
+data: read=96
+data: reply=[HTTP/1.0 301 Moved Permanently]
+data: path is up
+```
+
+A byte that leaves the phone and comes back with an HTTP status line is the end of
+the data-path investigation that has been open since 13.5/13.7.
+
+#### Still refused, and now provably not the blocker
+
+The `EAPNSET` bisect still logs, twice per boot:
+
+```
+== refused key: ;max_conns_time=0
+== refused key: ;wait_time=0
+== refused key: ;bearer_bitmask=1
+```
+
+which is the documented grammar limit from 13.3, on every AT port of this modem.
+The IMS notify and the IMS bearer both arrived with that limit in place, so the
+missing mask was never what held registration back.
+
+#### Next gate
+
+Deliver `2001:1890:1f8:20f6::1:2` to the vendor SIP stack so `volte_ua` sends a
+REGISTER and `+CIREG` leaves `2,0,0`. That is one question -- "how does `volte_ua`
+learn a P-CSCF when no Java IMS service exists" -- and it is the only thing between
+this build and a registered IMS client.
+
+### 13.16 The vendor IMS stack: what it is waiting for, measured rather than guessed
+
+The next gate after 13.15 is sending a SIP REGISTER so `+CIREG` leaves `2,0,0`.
+There are two ways to get one: make the vendor stack do it, or do it ourselves.
+This section settles what the vendor stack is actually missing.
+
+#### The vendor stack is not stuck on the modem, and its logs are readable
+
+`/tmp/logd.log` captures the whole vendor IMS stack -- it was assumed earlier that
+these daemons log only through stdout, which is why their per-daemon logs looked
+empty. They do not; they log through logd, and our own logd writes it to a file.
+Filtering it shows the modem agent (`IMSMMD`) and the IMS state machine (`IMSM`)
+talking normally:
+
+```
+[D] Mx: IMSM -> IMSMMD : [0] AP_ID_IMSM_GET_VERSION_REQ
+[D] Mx: IMSMMD -> IMSM : [0] AP_ID_IMSM_GET_VERSION_CNF
+[D] Mx: IMSM -> IMSMMD : [0] AP_ID_SIMMNGR_SIM_INSERT_CHECK_REQ
+[D] Mx: IMSMMD -> IMSM : [0] AP_ID_SIMMNGR_SIM_TYPE_CHECK_CNF
+[D] Mx: IMSM -> IMCB  : [0] SIM_READY_REQ
+[D] Mx: IMSMMD -> IMSM : [0] AP_ID_ATP_IMSM_EIMSPDN_RSP
+[D] Mx: IMSM -> IMCB  : [0] PDN_RESET_RETRY_TIMER_REQ
+```
+
+and `/dev/ccci_imsa`, `ccci_imsc`, `ccci_imsdc`, `ccci_imsem`, `ccci_imsm` and
+`ccci_imsv` all exist on this build, so no modem-side channel is missing.
+
+What is absent is the *AP framework* half:
+
+```
+grep PCSCF   /tmp/logd.log  -> 0 hits
+grep REGISTER /tmp/logd.log -> 0 hits
+```
+
+`volte_imsm_93` reaches SIM-ready and then waits. It never asks for a PDN and never
+asks for P-CSCF discovery. That matches its stock position exactly:
+`service_table[0] = 0, pcscf not support` -- the modem does not supply a P-CSCF, so
+one has to arrive from the AP side.
+
+#### The missing messages, named
+
+Stock's logcat contains the vocabulary the framework uses to drive this stack:
+
+```
+MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND
+MSG_ID_WRAP_IMSA_IMCB_PCSCF_DISCOVERY_VIA_SIM_IND
+MSG_ID_WRAP_IMSA_IMCB_PCSCF_DISCOVERY_VIA_SIM_REJ_RSP
+MSG_ID_WRAP_IMSA_IMCB_IMS_AKA_VERIFY_IND
+MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_ACK_RSP
+```
+
+`PDN_ACT_IND` is the "activate the IMS bearer" request and
+`PCSCF_DISCOVERY_VIA_SIM_IND` is the "go find a P-CSCF" request. Both are sent by
+the framework over the `volte_imsa*` socket pair, which here is held by
+`volte_imcb`. Neither is ever sent on this build, which is the whole reason the SIP
+stack stays idle: nothing tells it to start.
+
+`PCSCF_DISCOVERY_VIA_SIM` also matters for the direction of the design -- the stack
+is capable of doing discovery itself when told to, so a working `PDN_ACT_IND` may be
+enough to get from here to a REGISTER without an AP-side discovery implementation.
+
+#### Those messages are not in any binary we hold
+
+`libmtk-ril.so` does contain the *RIL* side of P-CSCF:
+
+```
+handlePcscfAddressDiscovery
+RmcDcCommonReqHandler::updatePcscfAddress
+RFX_MSG_EVENT_DATA_PCSCF_ADDRESS_DISCOVERY
+```
+
+and the URC it parses is `+EIMSPDIS:15,1,5,"ccmni0"`, answered with
+`AT+EIMSPDIS= 15, 5, 0` -- an *acknowledgement*, not an address. The addresses come
+from the data call (`CGCONTRDP` fields 8 and 9), which is where 13.15 got
+`2001:1890:1f8:20f6::1:2` from. But the `MSG_ID_WRAP_IMSA_*` client is **not** in
+`libmtk-ril.so`:
+
+```
+MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND  -> not found
+PCSCF_DISCOVERY_VIA_SIM            -> not found
+```
+
+so the framing and payloads live in a vendor library that has never been dumped off
+this phone. Finishing A means extracting that library first, then implementing its
+framing in Rust. It is a bounded project, but it is not a one-flash one.
+
+#### `rildon` is currently destructive, and must stay off
+
+`rildon` starts `mtkfusionrild` and it does connect (`rild: 501 running, desired=1
+restarts=1 atci1=present owns_at=1`), but it never sends `PDN_ACT_IND` -- the only
+IMS-related message it emits is `RFX_MSG_EVENT_VT_ENABLE_ANBR` (video noise
+reduction) -- and it resets the radio on the way up:
+
+```
++CGACT: 0,0 ... +CGACT: 2,0        <- the live IMS bearer is gone
+at AT+CGATT=1  -> ERROR
+at AT+CGATT?   -> +CGATT: 0
+at AT+CSQ      -> +CSQ: 99, 99      <- no signal
+at AT+CREG?    -> +CREG: 0,4
+```
+
+`repair` (radio recycle) does not recover from that state; only a reboot does, and
+the boot after it restores everything (`+CSQ: 10,99`, `+CIREG: 2,0,0`, and
+`data` back to `HTTP/1.0 301 Moved Permanently`). So rild must not be auto-started
+until its init sequence stops resetting the modem, and any future A work has to
+capture what rild is doing at the AT level before it is trusted again.
+
+#### Verdict
+
+A (make the vendor stack register) is blocked on one artefact -- the vendor IMSA
+client library -- plus its message framing. B (our own SIP client) needs nothing
+that has not already been measured: a P-CSCF (`2001:1890:1f8:20f6::1:2`), a working
+IPv6 data path, and an ISIM to authenticate against (`AT+ESIMAPP` reports
+`A0000000871004...` present, and `AT+CSIM` can run the AUTHENTICATE APDU).
+
+### 13.17 A's blocker moved: it is not the framework client, it is IMCB's modem link
+
+13.16 said the missing piece was the AP framework client that sends
+`PDN_ACT_IND`. That was wrong, and the stock log says so plainly:
+
+```
+40.115  843  843 I VoLTE IMCB-0: ENTER imcb_bearer_send_imsa_pdn_act_ind()@0#918
+40.115  843  843 I VoLTE IMCB-0: pdn_act_ind->transaction_id           =  14
+40.115  843  843 I VoLTE IMCB-0: pdn_act_ind->emergency_indication     =  1
+40.115  843  843 I VoLTE IMCB-0: pdn_act_ind->pcscf_discovery_flag     =  1
+40.116  838  899 I VoLTE IMSMx: IMCB -> IMSM : [0] PDN_ACT_IND
+```
+
+`PDN_ACT_IND` is authored by **IMCB** (`volte_imcb`, pid 843), not by the
+framework. IMSM then drives the modem (`MSG_ID_WRAP_IMSMMD_PDN_ACT_REQ`), the modem
+activates the bearer and answers, and only then does P-CSCF discovery happen:
+
+```
+47.025  IMSM -> IMCB : PDN_ACT_ACK_RSP        cid:1 p_cid:1 mtu size:1430
+47.032  IMCB -> IMSM : PCSCF_DISCOVERY_VIA_SIM_IND   context_id = 1
+47.033  IMSM -> IMCB : PCSCF_DISCOVERY_VIA_SIM_REJ_RSP  cause = 31
+```
+
+Note what discovery does in stock: the stack asks the SIM and the stack itself
+*rejects* it (`cause = 31`). Registration then proceeds anyway, because the P-CSCF
+it uses is the one from the data call. So the P-CSCF was never the gate; the gate is
+who starts the PDN activation.
+
+#### What starts it, and why it never happens here
+
+Stock IMCB is woken by a message from the modem's IMS agent, arriving on IMCB's
+modem channel:
+
+```
+40.054  843  886 I VoLTE IMCB-CM: receive the nessage from IMC #72
+40.055  843  843 I VoLTE IMCB: [process_msg] msg_id=100118(0x00018716), dst=IMCB[2]
+40.055  843  843 I VoLTE IMCB: ENTER imcb_imc_tlv_para_setting_ind_handler()@0#6331
+```
+
+and it comes up already holding that channel -- `ims_hif`, three instances:
+
+```
+15.047  I VoLTE IMCB-CM: register ims_hif for vt #369
+15.050  I VoLTE IMCB-CM: [ims_hif:0] init success, fd: 6 #435
+15.051  I VoLTE IMCB-CM: [ims_hif:1] init success, fd: 7 #435
+15.051  I VoLTE IMCB-CM: [ims_hif:2] init success, fd: 8 #435
+```
+
+On this build none of that exists. Measured over `/tmp/logd.log`:
+
+```
+grep IMCB-CM      -> 0 hits     (IMCB never receives from IMC)
+grep bearer       -> 0 hits     (never reaches the bearer code)
+grep ACT_IND      -> 0 hits     (never sends PDN_ACT_IND)
+grep hif          -> 0 hits     (never initialises ims_hif)
+```
+
+while the modem half is healthy (`grep IMSM` -> 42 hits, `SIM_READY_REQ`,
+`AP_ID_ATP_IMSM_EIMSPDN_RSP`, and all six `/dev/ccci_ims*` nodes present). So IMCB
+is running, serving the `volte_imsa*` sockets, answering IMSM -- and deaf to the
+modem. It answers the SIM handshake and stops there.
+
+Also: `/dev/ims_hif` does not exist on this system (the `/dev` listing has
+`ccci_imsa`, `ccci_imsc`, `ccci_imsdc`, `ccci_imsem`, `ccci_imsm`, `ccci_imsv` and no
+hif node), so the interface those three `fd: 6/7/8` refer to is not simply a missing
+node -- it is a binding we have not identified.
+
+#### Tooling that now exists
+
+The console already had `cat`, `hex <path> [off] [len]`, `dump`, `strings` and
+`grep`; `readelf` runs on the device (`run /vendor/bin/readelf -S <lib>` works), which
+is how section tables are obtained without adb. `tools/_pullhex.py` drives `hex` in
+verified chunks: every line carries its own offset, so a gap is visible and refetched.
+It pulled `librilfusion.so`'s 98,242-byte `.dynstr` in 6.8 minutes with zero missing
+bytes. `librilfusion.so` is **not** the IMSA client (0 of its 1,678 symbols match
+`imsa`/`pcscf`/`aka`), which is what 13.16 suspected.
+
+`build/boot_A.v264.img` (md5 `e918e8c0c27026fefa8a8fe5b80bd3c0`) was built while
+still assuming no file-read tool existed; it adds a `pull` command that duplicates
+`hex`. It has never been flashed and is not needed.
+
+#### Where A stands
+
+A is one investigation away, and it is now a *narrow* one: identify what IMCB binds
+as `ims_hif` and whether the modem's IMC channel (`IMC #72`-style messages) can be
+handed to it on this build. If it can, IMCB will start the PDN activation itself and
+the rest of the stock chain (PDN_ACT -> AKA -> REGISTER) is already implemented in
+the vendors' own code. If it cannot, nothing short of a new SIP client will register.
+B needs no unknown binding: P-CSCF, IPv6 data path and a present ISIM are all
+measured.
+
+### 13.18 v265: `ims_hif` now initialises, and rild's ENOENT is not what it looked like
+
+The v265 image acts on 13.17 and on two permission bugs that were hiding behind
+each other. All three are measured on the handset, not inferred.
+
+1. `/dev/ptmx` was created `0600`. `mknod()`-supplied modes are masked by the
+   process umask, so the literal `0666` never landed. `volte_imcb` runs as uid
+   1000 and calls `posix_openpt()` -- `open("/dev/ptmx", O_RDWR)` -- which got
+   `EACCES`, so `ims_hif` de-initialised. Fixed with an explicit `chmod`, which
+   is not masked.
+2. `/dev/radio` was `0755 root:root`, so the daemon could not create its
+   `/dev/radio/pttyims` symlink (`EACCES`). Now `0777`.
+3. `rild` probes `/dev/radio/pttyims` once at startup and retries only twice, so
+   init now starts the IMS daemons and lets them settle *before* `start_rild()`.
+   Inverting that order is what stock's rc file does.
+
+Result on v265: `/dev/radio/pttyims`, `ptty2ims` and `ptty3ims` are published on
+every boot by IMCB itself (`[ims_hif:0] init success, fd: 15`), pointing at
+`/dev/pts/13..15`, owned `system:root`, mode `0660`. That is the stock topology.
+
+`rild` still logs `RfxChannelMgr: IMS TTY channel doesn't exist! No such file or
+directory`, and the reason is *not* what it reads like. Measured:
+
+| check | result |
+|---|---|
+| `stat -L /dev/radio/pttyims` from the console | char `136,13`, resolves |
+| `stat -L /proc/<rild>/root/dev/radio/pttyims` | same device, from rild's own root |
+| `/proc/<rild>/mounts` | devpts is the same mount, `mode=620` |
+| `chmod 666` the slaves, restart rild | identical ENOENT |
+| stock, at 15.690 s | `RfxChannelMgr: /dev/radio/pttyims TTY channel exists!` |
+
+So the path resolves inside rild's root and namespace and the open still reports
+ENOENT, which rules out the three obvious explanations (missing node, namespace,
+permissions). What is left is the shape of the call itself, and the only way to
+settle it is the syscall, not the log: there is no `strace` in `/vendor/bin`, so
+the next step is to decide whether that is worth a build or whether to go round
+rild entirely.
+
+Which matters because of what rild's IMS channel is *for*. In stock it is the AP
+end of IMCB's `ims_hif` PTY -- the channel over which IMCB hands the framework's
+IMSA/PCSCF/AKA traffic to the modem. It is not the modem link itself. The modem
+link is `/dev/ccci_imsc`, which this build already has open (`receive the nessage
+from IMC #72` appears in `/tmp/logd.log`), so IMCB is talking to the modem with or
+without rild. rild's refusal therefore costs the *vendor framework client* path,
+not the daemons' ability to run.
+
+### 13.19 The ENOENT was real: IMCB deletes its own pty, and IMCB is not running at boot
+
+13.18 ended with an apparent contradiction: the node existed, resolved from rild's
+own root, and could not be opened by rild. The `ptytest` command shipped in v267
+resolved it in two measurements.
+
+First, with `volte_imcb` running the node is not merely stat-able, it opens. As
+root, all six flag combinations succeed, blocking ones included:
+
+```
+ptytest 0
+  link   /dev/pts/13
+  rdonly|nonblock           ok
+  rdonly|noctty|nonblock    ok
+  rdwr|nonblock             ok
+  rdwr|noctty|nonblock      ok
+  rdonly|blocking           ok
+  rdwr|noctty|blocking      ok
+```
+
+So permissions, namespaces and the node itself are all fine. Start rild against
+that same live node, and it still logs `IMS TTY channel doesn't exist!`; seconds
+later `ls -lL /dev/radio/pttyims` reports *cannot open*, and the node is back
+again shortly after. The node is being deleted underneath rild, and `/tmp/logd.log`
+names the author:
+
+```
+[ims_hif:0] init success, fd: 15
+[ims_hif:0] read 15 error ret = -1, error=I/O error
+register ims_hif for vt
+[ims_hif:0] init success, fd: 15        <- new pty, symlink re-made
+```
+
+A pty **master** read returns EIO exactly when no slave is open. IMCB treats that
+as fatal, tears the whole hif down and rebuilds it, and every tear-down removes
+`/dev/radio/pttyims`. rild's `RfxChannelMgr` probes that path once and retries
+twice, so it lands in the hole. Stock never sees the loop because rild is the
+client from the first second and holds the slave open forever.
+
+v268 therefore has PID 1 fork a keeper that holds the slave open (never reading,
+so rild's messages are not stolen) and uses TIOCGPTN to notice a re-created pty
+and re-open it; `start_rild` runs only after the keeper reports the node held.
+
+Second measurement, and the one that explains v266-v268 booting with no modem at
+all: `start_modem` looked at `mux_channels_up()` **once** and returned if false.
+The mux is forked earlier and handshakes with the modem asynchronously, so that
+single look happens before the channels exist, the function returns, and nothing
+calls it again -- the whole IMS/rild stage is skipped for the boot. Measured on
+v266-v268: thirteen `/dev/radio` mux entries, no `gsm0710muxd`, no `volte_imcb`,
+no `mtkfusionrild`, no `/dev/radio/pttyims`. v269 waits for the channels (bounded
+at 20 s) instead of sampling them once.
+
+Two bugs of our own are recorded so they are not repeated: v266's `ptytest` called
+a blocking `open()` of a pty slave directly from PID 1's console loop and wedged
+init until a power cycle (v267 runs every attempt in a killable child, non-blocking
+forms first), and the console `fb` command itself hung init once, so reaching
+fastboot is done by hand from here on.
+
+### 13.20 v271: rild connects to IMCB -- `TTY channel exists!` on our own OS
+
+The breadcrumb build answered the last question in one boot, with no console
+session during the interesting seconds. `/tmp/boot-steps` from v271:
+
+```
+android-services
+start-modem
+mux-wait-fail        <- the mux had not published yet, and a plain `true`
+start-modem          <- was being recorded anyway, hiding it
+mux-wait-ok
+at-stable
+muxd-alive
+ims-start
+imcb-alive
+hold-ok
+rild-ok
+```
+
+and then, for the first time on this OS, stock's own success line:
+
+```
+[W] lMgr: /dev/radio/pttyims TTY channel exists!
+```
+
+So the A-path blocker is gone: rild's `RfxChannelMgr` holds IMCB's `ims_hif` pty,
+`volte_imcb` is alive, and the keeper is holding the slave open so IMCB's EIO
+re-init loop cannot delete the node underneath it.
+
+State measured immediately after: `AT+CIREG?` -> `+CIREG: 2,0,0`, `+CGATT: 1`,
+`+ECSQ: 22,41,1,1,1,-36,-400,4096,37,66`. That is the IMS bearer active and packet
+attached with a real signal, and registration still at `0` -- which is where the
+chain is supposed to be before the AP asks for the PDN.
+
+`grep PDN_ACT /tmp/logd.log` is still 0 hits, so IMCB has not yet authored
+`MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND`. That is the next gate, and it is a *client*
+question rather than a plumbing one: the TTY is connected, so what remains is the
+request that travels over it. Two routes exist and are both supported by what is
+now running -- drive it through rild's IRadio (`SETUP_DATA_CALL` for APN `ims`),
+or keep using the AT path (`AT+EAPNACT`) that 13.15 proved works and watch whether
+IMCB now emits the indication because its channel finally has a client.
+
+### 13.21 v271 is stable with the IMS TTY connected
+
+Ten minutes after the flash, on a second boot of the same image, the breadcrumb
+chain reproduced identically (`... imcb-alive, hold-ok, rild-ok`) and rild was
+still driving AT with a real signal: `+CSQ: 11,99` and
+`+ECSQ: 22,46,1,1,1,-35,-377,4096,45,5`.
+
+One scare is recorded because it looked like a crash and was not: during the
+first v271 session the console went silent and the phone came back on the
+*fastboot menu*. `/sys/fs/pstore` was empty on the next boot (`0 entries`), so no
+panic was captured, and the fastboot landing is the known stale
+`bootonce-bootloader` BCB in `para` (13.x): an unexpected reboot then boots LK in
+`boot_mode=2` instead of the OS. Clearing that BCB is worth doing so an
+unexpected reboot lands somewhere observable.
+
+Which leaves registration, and the remaining work is exactly what the earlier
+option called the "client" route: something has to send the IMS PDN request over
+the channel that now exists. `grep PDN_ACT` being empty while `+CIREG: 2,0,0`
+shows the modem-side bearer up is consistent with IMCB waiting for that request
+rather than learning about the bearer from the modem. That client is a binder/
+HIDL job (no Rust IRadio client exists in this init yet), which is a larger piece
+of work than anything in 13.18-13.20 and is the natural next step.
+
+### 13.22 v272-v273: the binder client was not the gate -- `/dev/ccci_imsc` was
+
+`grep PDN_ACT /tmp/logd.log` had been **0 hits on every build in this project**.
+13.21 read that as "IMCB is waiting for a client to send the request", and the
+next step was going to be a HIDL `SETUP_DATA_CALL`. Both readings were wrong, and
+one console line each settled them.
+
+#### The binder transport, and a real bug it found
+
+`bndprobe` on v272 opened `/dev/hwbinder` and returned
+
+```
+  version rc 0 protocol 8 enter-looper rc -22
+```
+
+The version ioctl worked (protocol 8, as this kernel's binder UAPI says), and the
+command write failed with `-EINVAL`. The cause is a classic: **`BC_*` values are
+ioctl numbers, not ordinals.** `BC_ENTER_LOOPER` is `_IO('c', 12)` = `0x0c63`, and
+`binder_thread_write()` compares the word it read straight against that case
+label, so sending `3` lands in `default:` and returns `-EINVAL`. Fixed in v273
+along with `BC_TRANSACTION` (`0x4028_6300`), `BC_REPLY` and `BR_REPLY`. The
+transport is therefore proven at the version/looper level; nothing above it was
+built, because the gate moved.
+
+#### The gate: IMCB could not open its modem channel
+
+One line in `/tmp/logd.log`, present on every build and read for the first time:
+
+```
+[D] IMCB-CM: Can't open the ccci device, name = /dev/ccci_imsc,
+             fd = -1, error = Permission denied
+```
+
+`/dev/ccci_imsc` is IMCB's modem channel. Without it the daemon that *authors*
+`PDN_ACT_IND` cannot hear the modem, so no client, no APN write and no AT command
+could ever have produced that message. `grep PDN_ACT` being empty was a symptom of
+a closed device, not of a missing client.
+
+The cause is the same one that cost v265 three flashes, in a path that had not
+been checked: `mknod()`'s mode is masked by the process **umask**, so the `0666`
+literal in `materialize_class` was landing as `0644`. Note who is denied --
+measured on v272 from `/proc/380/status`:
+
+```
+Name:	volte_imcb
+Uid:	1000	1000	1000	1000
+Gid:	0	0	0	0
+Groups:
+```
+
+uid 1000 (`system`) with an **empty** supplementary group list, so group bits are
+worthless to it and `0644` denies its `open(O_RDWR)` while looking perfectly fine
+in a listing. Every sysfs-class node this init materializes is now `chmod`'d to
+`0666` (the class nodes, `ccci_md_sta`, `misc`, and `/dev/snd`), and a `stat
+<path>` console command was added so a mode is read on the handset instead of
+inferred:
+
+```
+stat: /dev/ccci_imsc type c mode 0666 uid 0 gid 0
+```
+
+SELinux is **not** involved, and this is now measured rather than argued: `lms`
+reports `policy = -22` (EINVAL, i.e. no policy loaded, so `security_compute_av()`
+takes its allow-all path) while `enforce` reads 1. Enforcement without a policy is
+a no-op.
+
+#### What the chain does now
+
+The next boot, with no other change, produced the first IMS-bearer request this
+project has ever seen:
+
+```
+[D] IMCB -> IMSM : [0] PDN_ACT_IND
+[D] M: receive MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND, transaction_id = 17 emer_ind:1
+[D] M: receive MSG_ID_WRAP_IMSMMD_EIMSPDN_ACT_RSP, transaction_id=17 interface_id=0 pdn_count=0
+[D] M: send MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_REJ_RSP, transaction_id = 17, cause = 31
+```
+
+48 hits in one session, `transaction_id` climbing 14 -> 21 and beyond: IMCB is
+asking, in a loop, and IMSM is refusing every request with `cause = 31` because
+`pdn_count = 0` -- there is no `ims` PDN to hand back. The radio itself is
+healthy in the same session: `+CGATT: 1`, `+ECSQ: 19,38,1,1,1,-41,-409,...`,
+`rild: 417 running, atci1=present owns_at=1`, breadcrumbs complete through
+`rild-ok`.
+
+So the remaining work is a **retry problem, not a protocol problem**.
+`ims_bringup` activates the `ims` bearer once, early, at round 2 of the radio
+poll -- before the modem has finished registering and long before IMCB starts
+asking. Nothing re-arms it afterwards. `+CGACT?` in the same session shows the
+default context up (`0,1`) and the IMS one absent (`1,0`, `2,0`).
+
+#### Prepared for the next session: `imsact`
+
+v274 adds one console command rather than changing the boot. `imsact` stands rild
+down the way `rildoff` already does (`/tmp/rild-off` + kill, so the supervisor
+cannot respawn it mid-sequence), opens `atci1`, replays the credential half, the
+bisected attribute half through `eapnset_profile`,
+`AT+EAPNACT=1,"ims","ims",0`, the `AT+EIMSPDN="confirm",1,0` 340 ms later (stock's
+own window, 13.14), and the discovery answer, reads back
+`+CGACT?`/`+CGATT?`/`+CIREG?`, then hands the port back and re-arms the
+supervisor. Every exchange appends to `/tmp/imsact.log`.
+
+**There is no spare AT channel on this device, and that is measured.** An earlier
+draft used `pttycmd10` on the theory that rild only held `atci1`. rild's own log
+names what it holds --
+
+```
+readLoop. RfxReader RIL_CMD_READER_1 init, channel id = 1
+readLoop. RfxReader RIL_CMD_DATA2_10 ...        (pttycmd10)
+readLoop. RfxReader RIL_CMD_SIM2_11 ...         (pttycmd11)
+```
+
+-- and a live `chat pttycmd10 AT+EAPNACT=1,"ims","ims",0` came back `at: no reply`
+while rild's log showed `RIL_CMD_DATA2_10` consuming the answer. rild reads the
+replies off every channel it opens, so any second reader gets silence. The
+stand-down is therefore not optional; the IMS pty survives it because
+`hold_ims_tty` keeps the slave open, which is exactly why IMCB's `ims_hif` cannot
+see EIO in the middle of this.
+
+The experiment it answers, in one command: **does a live `ims` PDN make IMCB's
+request succeed?** If `cause` stops being 31, the chain moves to registration and
+the next gate is SIP. If it stays 31 with a live PDN, then the refusal is not
+about the bearer and the request payload itself (`emer_ind:1`,
+`pcscf_discovery_flag`) becomes the thing to read.
+
+#### Also pulled, and worth having: both sides of the conversation
+
+Two vendor log/rodata extracts are now on disk, taken over the console with
+`pull`, which is the only way off this phone without adb:
+
+| artefact | bytes | what it is |
+|---|---|---|
+| `build/pull-rilfusion-dynstr.bin` | 98,242 | `.dynstr` of `/vendor/lib/librilfusion.so` |
+| `build/imcb-rodata.bin` | 77,727 | rodata of `volte_imcb` |
+
+The first was pulled to find the `MSG_ID_WRAP_IMSA_*` client framing that 13.16
+concluded must exist somewhere. It is no longer on the critical path -- 13.22
+moved the gate from "build a client" to "give IMCB a PDN" -- but it is the
+reference for the message vocabulary if the `cause = 31` question needs it.
+
+### 13.23 v274-v275: `imsact` ran, and the answer was a rule nobody had written down
+
+`imsact` was run on the handset (§13.22) and did what it was built to do: stood
+rild down, took `atci1`, and replayed the activation with a transcript. The
+transcript is what mattered, and it was not the one expected.
+
+```
+> AT+EAPNSET="ims",1,"",""        < +CME ERROR: 5841
+> AT+EAPNACT=1,"ims","ims",0      < +CME ERROR: 5841
+> AT+CGACT=1,0                    < +CME ERROR: 5873
+```
+
+#### 5841 and 5873 are not the same failure, and they are opposites
+
+`AT+EAPNLOCK=1` first, then the same write:
+
+```
+> AT+EAPNLOCK=1                   < OK
+> AT+EAPNSET="ims",1,"",""        < OK          (was 5841)
+> AT+EAPNACT=1,"ims","ims",0      < 5841        (while still locked)
+```
+
+and with the lock released before activation:
+
+```
+> AT+EAPNLOCK=0                   < OK
+> AT+EAPNACT=1,"ims","ims",0      < +CGEV: ME PDN ACT 2
+                                  < OK
+```
+
+So the rule is a *pair* of gates, and each error code names a different one:
+
+| table state | `AT+EAPNSET` | `AT+EAPNACT` |
+|---|---|---|
+| unlocked | `+CME ERROR: 5841` | runs |
+| locked | `OK` | `+CME ERROR: 5841` |
+
+- **5841 = the table is in the wrong lock state for this command.** Edits need
+  `AT+EAPNLOCK=1`; activation needs it released. One code, two directions.
+- **5873 = the packet domain cannot carry the request.** Seen on both `EAPNACT`
+  and `CGACT=1,0` in a session where `+CGATT` was 1 but every context read
+  `+CGACT: *,0` -- i.e. attach without a default bearer, because rild had been
+  killed and nothing had put the default context back.
+
+Why this hid for so long: the boot sequence already sends `AT+EAPNLOCK=1`, so its
+writes returned `OK` and the tables did get written. The lock was never the
+reason the bearer failed -- it was the reason a hand-issued copy failed, which
+sent this investigation after the wrong variable for an hour.
+
+**Measured consequence, and the first ims bearer this project has ever had from
+the AP side:** with `+CGACT: 0,1` live, `EAPNACT` on an unlocked table returned
+`+CGEV: ME PDN ACT 2` and `OK`. The IMS PDN exists at the AT layer.
+
+#### But IMCB still gets `cause = 31`, because `pdn_count` is not the AT context
+
+With the bearer live, `MSG_ID_WRAP_IMSMMD_PDN_ACT_RSP` still reported
+
+```
+receive MSG_ID_WRAP_IMSMMD_PDN_ACT_RSP, trans_id=22 AID=0/0 pdn_count=0 is_emer:0
+receive ..._EIMSPDN_ACT_RSP, transaction_id=22 interface_id=0 pdn_count=0
+```
+
+through transaction 22, i.e. every request after the bearer was up. `pdn_count`
+is the **modem's own IMS agent** counting interfaces it created, not a count of
+active AP contexts, so an AP-activated `ims` bearer does not increment it.
+
+That matches what 13.19/13.20 already pointed at: the modem announces its own
+PDN with `+EIMSPDN: "notify"`, the AP confirms it, and only then is there an IMS
+interface for IMSM to report. Stock receives `notify` at t+38.3 s; we never have.
+Re-checked this session, and both halves of the modem-side attach are absent:
+
+- `+EIMSPDN: "notify"` -- never, including after the bearer came up and after
+  `AT+EIMSRCS=0,0` was sent **for real** (13.20's table says "ours: NEVER SENT";
+  that is stale -- the bring-up has sent it since v263, line
+  `modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0")`, 16 ms before `EIMSCFG`).
+- `+EIAREG: ME ATTACH` -- never.
+
+Sending `AT+EIMSRCS=0,0` by hand did make the modem announce
+`+EIWLPL: "notify","ims",1,1,1,"null"` -- IMS became the selected network in its
+own preference list. So the modem does react to the AP; it just never creates the
+IMS PDN itself. **The open question is now narrow and modem-side:** what makes
+this baseband originate `+EIMSPDN: "notify"` / `+EIAREG: ME ATTACH`, given
+`+ESIMS: 1`, `+EIMSPDN: "init"` received, `EIMSRCS` and `EIMSCFG` accepted, and
+the SIM registered. The prime suspect is IMS provisioning on the subscriber
+(`+EIMSV?`-class, IMS APN in the *modem's* IMS config rather than the AP's APN
+table), which is the next thing to read rather than more AP code.
+
+#### The bring-up was talking to a channel that never answered -- and this is why
+
+The same session found something larger than the IMS sequencing. In
+`/tmp/modem-at.log`, the bring-up's **first** command was already silent:
+
+```
+> AT+PSBEARER=1
+  < (silent: modem said nothing)
+> AT+EDALLOW=1
+  < (silent: modem said nothing)
+```
+
+and 109 exchanges followed it, all silent, while the same descriptor received
+`+ECSQ`, `+EIWLPL`, `+CSCON` and `+EWIFIPDNACT` URCs throughout. The channel
+opened, delivered unsolicited traffic, and never returned one solicited reply.
+Every gate in the bring-up -- attach poll, APN writes, `EAPNACT`, `CIREG` --
+was therefore writing into a pipe that looked alive and was not.
+
+This is not an IMS bug and it is not the `cause = 31` bug; it is the reason the
+bring-up could log a complete sequence (`== end of bring-up ==`) with no bearer
+and no registration. It also means earlier boots that *did* work (v228's
+`+CGEV: ME PDN ACT 1`) were the ones that drew a channel which answers. A mux
+channel admits one application connection and the mux re-creates the pty after
+every close, so a descriptor can be permanently one-way.
+
+`at_open_live` (v275) is the fix: after opening, `AT` is sent and its `OK` must
+come back; on silence the descriptor is closed -- which is also what makes the
+mux rebuild the channel -- and reopened, up to six times. Opening is no longer
+treated as evidence of anything.
+
+**v277 corrected the probe and disproved the fix, in that order.** The first
+version of `at_open_live` could never fail: `at_exchange_budget` returns
+`Some(got)` even when `got` is 0, and URCs arrive continuously, so the probe read
+unsolicited traffic and declared a one-way channel healthy. The probe now demands
+the literal `OK`. On v277 it then failed all six attempts -- while, in the same
+session, single-shot `at` commands on the same port answered in **0.4 s**.
+
+So the channel is not one-way and it is not congested. What differs is the
+descriptor: a *long-held* session receives no solicited replies (v276's bring-up:
+109 silent exchanges), while a descriptor that is opened, written once and closed
+gets an answer in 0.4 s. Two facts to go with it:
+
+- Killing `volte_imcb` (pid 382) did not change AT latency at all, so the
+  `PDN_ACT_IND` storm is not congesting the channel. Measured 0.4 s before and
+  after.
+- `imsact` on v277, which holds one descriptor for its whole run, was silent on
+  `CGDCONT?`, `CGACT?` and `CGATT?` and then received `+CGATT: 1` and two `OK`s
+  during its fourth command -- the replies were delivered late, onto a later
+  read, rather than lost.
+
+That is the shape of a channel whose first writes after open are dropped and
+whose replies are delivered on a subsequent read: per-command open/close hides it
+because each command's *write* is the first one on a fresh descriptor and its
+reply is read by that same command's next read. **The bring-up should therefore
+use the per-command path the console uses (`at_send`), not a held descriptor,**
+and that is the next change -- deliberately not made here, because the mux logs
+"Appl. dropped connection" on every close and a flash spent guessing at the trade
+would be worse than one spent measuring it.
+
+### 13.24 v279: the channel was not silent, the command was too long
+
+Per-command opens were built in v278 and immediately produced a cleaner
+transcript. Measured right after rild exited:
+
+```
+> AT+CGDCONT?                  < +CGDCONT: 0,"IP","ereseller",... OK
+> AT                          < (silent)
+> AT                          < OK                     <- ready after 2 probes
+> AT+CGATT?                    < +CGATT: 1  OK
+> AT+CGACT?                    < (silent)
+> AT+EAPNLOCK=1                < OK
+> AT+EAPNSET="ims",1,"",""     < OK
+> AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=..."  < (silent)
+> AT+EAPNLOCK=0                < OK
+> AT+EAPNACT=1,"ims","ims",0   < +CME ERROR: 5841
+```
+
+Short commands answer; the **200-byte attribute write is swallowed**. Padding a
+harmless `AT` with spaces and looking for `OK` finds the cliff exactly:
+
+| command length | reply |
+|---|---|
+| 2, 22, 62, 92, 112, 122 | `OK` |
+| 137, 144, 152, 157 | **silent** |
+
+That is a frame limit, not a modem refusal: this mux channel carries GSM 07.10
+frames with an N1 payload of ~128 bytes, and a write longer than one frame is
+dropped rather than fragmented. The modem never sees it, so it never answers --
+`(silent)` is the truthful log line, and it has been misread as "the modem
+ignores this command" for the whole project.
+
+**This retroactively corrects 13.4 and the APN bisect.** `eapnset_profile` keeps
+"the longest form the firmware accepts", which ends at `...;max_conns=0` -- and
+that form is ~110 bytes, i.e. just under the limit, while stock's full 183-byte
+string is just over it. So the bisect was not finding a key this firmware refuses;
+it was finding the frame size. Whether `bearer_bitmask` is genuinely refused by
+key is still open (the isolated `type=ims;bearer_bitmask=...` test that "proved"
+it was short enough to have passed the limit test, so that one stands).
+
+The practical consequence is now the blocker for the whole IMS chain: **the full
+`ims` attribute string cannot be sent through `atci1` at all.** The routes are:
+
+1. Write the profile on the **direct** path (`/dev/ttyC0`) before
+   `spawn_early_mux` claims it. That path is raw CCCI AT with no 07.10 framing and
+   no N1, so the 183-byte string fits. This is the natural fix and the one to try
+   first.
+2. Make the mux fragment long writes (vendor binary; high cost, low certainty).
+3. Find per-key AT commands short enough to add the remaining attributes one at a
+   time.
+
+Until one of those lands, `EAPNACT` keeps returning 5841 because the profile it is
+asked to activate was never written -- and the APN work of 13.4 has to be treated
+as incomplete rather than "the modem refuses these keys".
+
+
+
+#### v275 also carries two overnight findings
+
+- **Every sysfs-class node is chmod'd 0666.** The umask turns `0666` from `mknod`
+  into `0644`, and `volte_imcb` runs as uid 1000 with an *empty* supplementary
+  group list, so group bits are useless and `open(O_RDWR)` on `/dev/ccci_imsc`
+  was `EACCES`. Closing that channel is what kept `grep PDN_ACT` empty for the
+  whole project (§13.22).
+- **The gadget console retries forever at a slow rate.** The phone came back from
+  an overnight idle session showing a working UI and **no COM port at all**: the
+  gadget child had died and the 240-attempt budget (~48 min) was spent, after
+  which PID 1 stopped respawning it for the rest of the boot. Past the budget the
+  rate now drops to one attempt per ~300 loop iterations and never reaches zero.
+
+
+
+
+### 13.25 v283: the long-command wall, and the radio that was simply switched off
+
+Four measurements on the handset, in this order, changed the picture. Three of them
+are things every earlier build got wrong.
+
+#### The 183-byte profile was never about the APN
+
+Spending a build on the AT writer was necessary but not sufficient. v281 proved the
+local cut was real (a `[0u8; 128]` line buffer truncated at 126 and appended CR).
+v282 proved that fixing it and chunking the write to 96 bytes changed nothing. A
+183-byte `AT+EAPNSET="ims",2,...` is still answered with silence, while the 110-byte
+bisected form (`...;max_conns=0`, which is the six keys that classify a context as
+IMS) is answered `OK` immediately.
+
+The reason is the mux, not the modem. `gsm0710muxd` was started `-m basic`, and in
+basic option N1 is 127 and the length field is **one octet**. Stock is not in basic
+option: its own CCCI dump carries that same 183-byte command as a single UIH frame
+whose length is encoded in **two** octets --
+
+```
+183 -> F9 07 EF 6E 01      218 -> B4 01      191 -> 7E 01
+```
+
+-- each byte exactly `(len & 0x7f) << 1`, which is the advanced-option encoding. So
+with `-f 512` stock really does run N1 = 512. Ours clamped to 127 and, because the
+CR was in the dropped tail, the modem never received a complete line: silence, not
+`ERROR`. v283 starts the mux in advanced mode and keeps basic as the last retry.
+
+This also retracts section 13.3/13.14's "the firmware rejects `max_conns_time` and
+`bearer_bitmask`". It never saw them.
+
+#### `+CFUN: 4`, i.e. the radio was off
+
+The handset spent this session with `+CSQ: 99,99`, `+CREG: 0,4`, `+CGATT: 0`,
+`+CIREG: 2,0,0`, and `5873` on every PDN command. The cause was `+CFUN: 4` -- RF
+disabled. `modem_repair` sends `CFUN=4` before `CFUN=1`; if that child is killed in
+between (or the phone loses power), the baseband stays in flight mode, and CFUN lives
+in the modem so it survives every AP reboot. `adopt_radio` only restarted the radio
+when CFUN was **0**, so this state was never recovered from.
+
+One `AT+CFUN=1` restored it: `+CFUN: 1`, `+CSQ: 10`, `+CREG: 0,1`, `+CEREG: 0,1`,
+`+CGATT: 1`. v283 restarts the radio whenever CFUN is anything other than 1.
+
+#### The IMS PDN, without the APN table
+
+With attach live, `EAPNACT` still answered `5873`. The 3GPP path works:
+
+```
+AT+CGDCONT=2,"IPV4V6","ims"     OK
+AT+CGACT=1,2                    OK
+AT+CGACT?                       +CGACT: 2,1
+AT+CGCONTRDP=2                  +CGCONTRDP: 2,6,"ims.mnc410.mcc310.gprs",...,
+                                "32.1.24.144.1.248.33.198.0.0.0.0.0.1.0.2",
+                                "32.1.24.144.1.248.34.42.0.0.0.0.0.1.0.3"
+AT+EPDN=2,"addr"                +EPDN: 2,"addr",5,"254.128.../64"   (fe80::)
+```
+
+The two P-CSCF fields are the dotted-byte form of `2001:1890:1f8:21c6::1:2` and
+`2001:1890:1f8:222a::1:3`. That is the first IMS bearer this project has produced
+without guessing at the APN table, and it is why v283 makes CGDCONT/CGACT the primary
+activation and keeps `EAPNACT` only as the fallback.
+
+The default PDN behaves the same way: `AT+CGDCONT=0,"IPV4V6","ereseller"` then
+`AT+CGACT=1,0` -> `+CGACT: 0,1`, `+EPDN=0,"addr"` -> `10.110.107.249`. Every
+`EAPNACT` for the same profile answered `5873`, which is why the default bearer has
+been down on every boot.
+
+#### What is still missing, and it is not the modem
+
+The IMS bearer has a **link-local only** on `ccmni2`, and the kernel confirms nothing
+inbound ever arrives:
+
+```
+cat /proc/net/if_inet6      fe80::... ccmni0 / fe80::... ccmni2   (no global)
+cat /proc/net/snmp6         Icmp6InRouterAdvertisements 0
+                            Icmp6InReceives 0
+                            Icmp6OutRouterSolicits 3
+```
+
+An RS leaves, no RA comes back, and no IPv6 packet of any kind has been received on
+this boot. Until the bearer has a routable source address, a global P-CSCF
+(`2001:1890:...`) cannot be reached and the SIP stack has nothing to bind. That is
+the next gate, and it is AP-side networking, not modem signalling.
+
+### 13.26  v284/v285: the real root cause was AT-channel contention, not framing
+
+Every theory this project carried about why the data path refused to work was
+wrong, and one ordering bug explains all of the symptoms at once.
+
+`md_boot_auto_once` **forks a child** that owns the modem for its whole bring-up:
+wait for `md1:4`, settle 60 s, one `AT+CFUN=1`, eight 15 s polls, then
+`CGDCONT`/`CGACT` and the `EPDN` address staging. The console loop in PID 1
+reaches `start_modem` concurrently and used to start `mtkfusionrild` right there.
+rild opens `/dev/radio/atci1`, the mux has exactly one read queue per channel, and
+from that moment **every reply went to rild instead of to our session**. The v284
+transcript is unambiguous, on all eight rounds:
+
+```
+at> AT+CSQ
+--- reply ---  (nothing)
+at: no reply
+at: rild owns the AT channel; this exchange takes bytes out of its replies
+```
+
+So `AT+CFUN=1` never took effect, `CGATT=1` never attached, `CGDCONT`/`CGACT`
+never activated, no `EPDN` address was ever staged, and the interfaces stayed
+link-local. Everything downstream was blamed for that: the mux N1 length encoding,
+`EAPNSET` being "too long", `EAPNACT` returning 5873, `Icmp6InRouterAdvertisements`
+being 0, the ccmni vendor contract. None of them were the fault.
+
+#### The fix
+
+`start_modem` now refuses to start rild while the radio sequence owns the modem:
+
+```rust
+if !radio_seq_dead() {
+    say(out, log, "vortex-init: radio sequence owns the modem; rild deferred to its handover\n");
+    boot_step(b"rild-deferred");
+    return true;
+}
+```
+
+The sequence itself withdraws `/tmp/.radio-pid` immediately before its final
+`start_modem(-1, log)` call, so that call *is* the handover. If the child dies
+instead, the existing rild supervisor still covers it.
+
+#### Measured on v285 (one boot, no manual AT)
+
+```
+radio sequence owns the modem; rild deferred to its handover
+AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;
+  carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;  bearer_bitmask=2147483647;inactive_timer=0" -> OK
+  full attribute string accepted for ims
+AT+CGATT=1 -> OK        attach poll 1 -> +CGATT: 1
+AT+CGDCONT=2,"IPV4V6","ims" -> OK
+AT+CGACT=1,2 -> OK      ims CGDCONT/CGACT: OK
+  IMS bearer cid=2 iface=ccmni2
+  default PDN cid=0 iface=ccmni0 staged=1
++CSQ: 10, 99   +CREG: 0,1   +COPS: 0,0,"AT&T...2",7
+```
+
+The same boot then proved both address families end to end, which had never
+happened once in this project:
+
+```
+data: tcp 1.1.1.1:80        connect=0 wrote=52 read=96
+data: reply=[HTTP/1.0 301 Moved Permanently]
+data: path is up
+```
+
+```
+v6: local 2600:0381:c38b:6c3e:f4ef:bdff:feab:df0b/64
+v6: default_route=1
+v6: tcp 2606:4700:4700::1111:80  connect=0 read=96
+v6: reply=[HTTP/1.0 301 Moved Permanently]
+v6: path is up
+v6: pcscf 2001:1890:01f8:208a::1:1 echo=0
+```
+
+#### What this corrects in the record
+
+* **The 128-byte wall does not exist.** With the channel to ourselves the full
+  218-byte `EAPNSET` is accepted and framed fine in `-m basic`. The silent drops
+  were rild eating the replies. `-m advanced` (v283) was never needed, and it was
+  actively harmful: the daemon exited 8 times without publishing a channel.
+* **RA/SLAAC was never broken.** A global `2600:0381:.../64` is acquired normally
+  once the bearer is actually activated, so `Icmp6InRouterAdvertisements: 0` was a
+  consequence, not a cause.
+* **The ccmni vendor contract needs no shim.** Plain addr staging plus the kernel
+  driver carries IPv4 and IPv6 traffic.
+
+#### Still open
+
+`pcscf ... echo=0`: the P-CSCF sits on the IMS PDN (`ccmni2`) but the probe's
+source address and route come from the default PDN (`ccmni0`), so the echo never
+leaves the right interface. Reaching the P-CSCF and running SIP REGISTER needs a
+`2001:1890:...` route pinned to `ccmni2` -- that is the next gate, and it is
+routing, not modem signalling.

@@ -72,6 +72,144 @@ def load(path: str) -> list[str]:
     return [ln.strip() for ln in data.decode("utf-8", "replace").splitlines() if ln.strip()]
 
 
+# --- minimisation -----------------------------------------------------------
+#
+# The reference defconfig's dead drivers (touchscreen, sensors, flashlight) are
+# already absent from the live config, so "dropping" them removes nothing. The
+# real trim has to come from what the live config actually has enabled.
+#
+# Every group below is dead weight on a keypad flip phone: either the hardware
+# is absent, or the feature is only reachable from a form factor this device
+# does not have. Groups are prefixes, so they catch vendor sub-options too.
+#
+# Deliberately NOT dropped: MTK_COMBO/WMT (the modem and audio path sit on the
+# same connectivity chip, so removing the combo driver risks the radio), SND_SOC
+# and SND_PCM (earpiece and mic), BLK_DEV_LOOP (the cmdline sets loop.max_part),
+# MTK_FB/LCM, imgsensor, CCCI/MD1, DM_*/EXT4/F2FS, USB_CONFIGFS.
+DROP_GROUPS: list[tuple[str, list[str]]] = [
+    ("wifi stack", [
+        "CONFIG_WLAN", "CONFIG_CFG80211", "CONFIG_MAC80211", "CONFIG_RFKILL",
+    ]),
+    ("wifi vendor drivers", [
+        "CONFIG_WLAN_VENDOR_",
+    ]),
+    ("bluetooth", [
+        "CONFIG_BT", "CONFIG_BLUETOOTH",
+    ]),
+    ("touchscreen", [
+        "CONFIG_INPUT_TOUCHSCREEN", "CONFIG_TOUCHSCREEN_",
+    ]),
+    ("sensors", [
+        "CONFIG_CUSTOM_KERNEL_GYROSCOPE", "CONFIG_CUSTOM_KERNEL_MAGNETOMETER",
+        "CONFIG_CUSTOM_KERNEL_ALSPS", "CONFIG_CUSTOM_KERNEL_BAROMETER",
+        "CONFIG_MTK_ITG1010", "CONFIG_MTK_MC3410", "CONFIG_MTK_AKM",
+        "CONFIG_MTK_BMP", "CONFIG_MTK_MSENSOR", "CONFIG_MTK_STK",
+    ]),
+    ("nfc / fingerprint", [
+        "CONFIG_NFC", "CONFIG_MTK_NFC", "CONFIG_FINGERPRINT",
+    ]),
+    ("flashlight", [
+        "CONFIG_MTK_FLASHLIGHT", "CONFIG_MTK_LENS",
+    ]),
+    ("usb serial / network", [
+        "CONFIG_USB_SERIAL", "CONFIG_USB_USBNET", "CONFIG_USB_ACM",
+        "CONFIG_USB_CDC_COMPOSITE",
+    ]),
+    ("sound cards we do not have", [
+        "CONFIG_SND_USB", "CONFIG_SND_SEQ", "CONFIG_SND_SEQUENCER",
+        "CONFIG_SND_HDA", "CONFIG_SND_VERBOSE_PROCFS",
+        "CONFIG_SND_SUPPORT_OLD_API", "CONFIG_SND_DUMMY",
+    ]),
+    ("debug / telemetry", [
+        "CONFIG_MAGIC_SYSRQ", "CONFIG_KALLSYMS_ALL", "CONFIG_PAGE_OWNER",
+        "CONFIG_DEBUG_KMEMLEAK", "CONFIG_MTK_AEE_", "CONFIG_MTK_MET",
+        "CONFIG_MTK_SMI_DEBUG", "CONFIG_SLUB_DEBUG",
+    ]),
+    ("filesystems we do not mount", [
+        "CONFIG_NFS", "CONFIG_CIFS", "CONFIG_AFS", "CONFIG_9P",
+    ]),
+    ("virtualisation", [
+        "CONFIG_KVM", "CONFIG_XEN", "CONFIG_VIRTIO",
+    ]),
+]
+
+
+def matches(opt: str, prefixes: list[str]) -> bool:
+    return any(opt.startswith(p) for p in prefixes)
+
+
+def minimize(baseline_path: str, out_path: str) -> int:
+    lines = load(baseline_path)
+    parsed = parse(lines)
+
+    # guard: never allow a drop rule to hit a must-keep option
+    must = {k for k, _ in MUST_KEEP}
+    for group, prefixes in DROP_GROUPS:
+        for k in must:
+            if matches(k, prefixes):
+                print(f"BUG: drop group {group!r} would remove must-keep {k}")
+                return 3
+
+    keep: list[str] = []
+    dropped: dict[str, list[str]] = {}
+    for ln in lines:
+        if not ln.startswith("CONFIG_"):
+            keep.append(ln)
+            continue
+        name = ln.split("=", 1)[0].replace(" is not set", "")
+        if ln.endswith("is not set"):
+            keep.append(ln)
+            continue
+        for group, prefixes in DROP_GROUPS:
+            if matches(name, prefixes):
+                dropped.setdefault(group, []).append(f"{name}={parsed.get(name, '')}")
+                keep.append(f"# {name} is not set")
+                break
+        else:
+            keep.append(ln)
+
+    total_dropped = sum(len(v) for v in dropped.values())
+    print(f"baseline {baseline_path}")
+    print(f"  {len(parsed)} options")
+    print(f"\ndisabled {total_dropped} options across {len(dropped)} groups")
+    for group, items in sorted(dropped.items(), key=lambda kv: -len(kv[1])):
+        print(f"\n  {group} ({len(items)})")
+        for it in sorted(items)[:14]:
+            print(f"    - {it}")
+        if len(items) > 14:
+            print(f"    ... and {len(items) - 14} more")
+
+    # ---- must-keep gate on the *result*, not the input
+    result = parse(keep)
+    print("\nmust-keep audit on the minimised config")
+    missing = []
+    for key, why in MUST_KEEP:
+        if key not in result:
+            missing.append(key)
+            print(f"  LOST     {key:<34} ({why})")
+        elif result[key] != parsed.get(key):
+            missing.append(key)
+            print(f"  CHANGED  {key:<34} {parsed.get(key)} -> {result[key]}")
+    if missing:
+        print(f"\nREFUSING: {len(missing)} must-keep option(s) affected")
+        return 2
+    print(f"  {len(MUST_KEEP)}/{len(MUST_KEEP)} intact")
+
+    header = [
+        "# Vortex V3 (MT6739, k39tv1_bsp_1g) -- minimised kernel config",
+        "# Derived from vortexos-arm32-full.config by tools/mkdefconfig.py --minimize.",
+        "# Do not hand-edit: regenerate instead.",
+        f"# dropped {total_dropped} options across {len(dropped)} groups",
+        "",
+    ]
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(header + keep) + "\n")
+    print(f"\nwrote {out_path}")
+    print(f"  {len(result)} options, {len(keep)} lines")
+    return 0
+
+
 def parse(lines: list[str]) -> dict[str, str]:
     out: dict[str, str] = {}
     for ln in lines:
@@ -89,10 +227,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--audit", action="store_true")
     ap.add_argument("--diff-ref", action="store_true")
+    ap.add_argument("--minimize", action="store_true",
+                    help="disable hardware/features this phone does not have")
     args = ap.parse_args()
 
     if not os.path.exists(LIVE):
         return print(f"missing {LIVE}; pull it with: adb pull /proc/config.gz firmware/stock-config.gz") or 1
+
+    if args.minimize:
+        if not os.path.exists(OUT):
+            return print(f"missing baseline {OUT}; run without --minimize first") or 1
+        return minimize(OUT, os.path.join(ROOT, "firmware", "kernel-ref", "vortexos-arm32-min.config"))
 
     live = parse(load(LIVE))
 

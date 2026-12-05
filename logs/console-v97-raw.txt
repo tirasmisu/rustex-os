@@ -1,0 +1,22 @@
+mdboot raw
+  ports: fs=-1 at=-1 mdlog=-1 mon=-1 ipc=9 ccb=-1/-1/-1
+  state: wait-hs2
+  do_md_rst -> 0
+  boot: md1:1 | md2:n/a | md3:n/a | md4:n/a | md5:n/a
+  after reset: gated
+  get_md_type skipped after reset
+  boot data: sbp=7 mdl=983040
+  set_boot_data -> 0
+  do_start_md -> 0
+  mdlog after start: 10
+  [0s] md1 -> gated
+  [0s] md1 -> wait-hs1
+  [0s] md1 -> wait-hs2
+  md bytes drained: 0
+  final: wait-hs2
+  ccb: cannot open
+  at port after boot: 11
+VX 234s cap=50 V=3967 I=0 cc=1473000 t=250 Charging
+VX 244s cap=50 V=3962 I=0 cc=1473000 t=250 Charging
+VX 254s cap=50 V=3973 I=0 cc=1473000 t=250 Charging
+VX 264s cap=50 V=3958 I=0 cc=1473000 t=250 Charging

@@ -1,0 +1,13 @@
+[1/3] no adb device; assuming the phone is already in download mode
+[2/3] waiting up to 120s for the preloader and handshaking
+      >>> UNPLUG the cable, hold Power ~20s, then PLUG IT BACK IN <<<
+    ...still waiting, 104s left, MediaTek port: none
+    ...still waiting, 89s left, MediaTek port: none
+    ...still waiting, 74s left, MediaTek port: none
+    ...still waiting, 59s left, MediaTek port: none
+    ...still waiting, 44s left, MediaTek port: none
+    ...still waiting, 29s left, MediaTek port: none
+    ...still waiting, 14s left, MediaTek port: none
+    never got a handshake.
+    Power-cycle the phone (hold Power ~20s, plug in) and rerun
+    with --no-edl, or get it booted to Android so adb works.

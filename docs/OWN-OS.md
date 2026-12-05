@@ -243,20 +243,103 @@ What the shell does with it:
 
 | Lid | Main panel | Lid panel |
 |---|---|---|
-| Open | drawn as usual | off |
-| Shut | backlight 0, no frames drawn | status for 8 s, then black |
+| Open | drawn as usual | off (backlight pin low) |
+| Shut | backlight 0, no frames drawn | status for 8 s, then display off |
 | Shut, key pressed | stays off | status for another 8 s |
 | Opened | backlight restored, repainted | off |
 
 The red key still exits while shut - it is the only way out, since the main
 screen is dark.
 
-`kernel-patches/lid/vortex_lid.c` is a module for now
-(`tools/build-lid-module.sh`), so polarity and pin could be corrected with
-`rmmod`/`insmod` instead of a flash cycle; `run-os-probe.sh` loads it if the
-attribute is missing. Reading the panel's backlight is the remaining piece: with
-no driver attribute for gpio124 yet, "off" for the lid is a black frame, which
-still glows faintly.
+`kernel-patches/lid/vortex_lid.c` was a module while the pin and polarity were
+being measured, so both could be corrected with `rmmod`/`insmod` instead of a
+flash cycle. Both are settled, so `tools/install-lid.sh` installs it into the
+kernel tree as `obj-y` alongside `vortex_sub_lcm.c` and the boot image carries
+both.
+
+### Turning the lid off for real
+
+A black frame is not off. The panel glows behind it, because the backlight is a
+GPIO (124) that stays driven, and the ST7735 keeps scanning GRAM. So the driver
+grew a `blank` attribute at
+`/sys/devices/platform/serial_lcm@0/blank`:
+
+- `1` sends DISPOFF (`0x28`) and then drives the backlight pin low. That order
+  matters: pulling the pin first would flash white for the length of the command.
+- `0` pulls the backlight pin high and sends DISPLAY_ON (`0x29`), and throws the
+  shadow copy away, since it describes pixels that were never displayed and the
+  next diff would leave most of the screen stale. Writes to the frame device are
+  refused while blanked, so a caller cannot paint into a dark panel by accident.
+
+The driver also *comes up* blanked. Nothing drives this panel at boot any more,
+so leaving the backlight on in probe meant the lid sat glowing behind a test
+pattern for as long as Android took to start - and forever if it never did,
+which is exactly what happened during one bring-up. It cost the battery in
+suspend too: the pin holds its level and the panel holds its GRAM.
+
+### The pin does not stay configured
+
+Selecting the `pin_cfg` state once in probe is not enough. The node is also an
+EINT source, and the vendor pinctrl code saves and restores EINT pin
+configuration around suspend. When that restore lands, the pad goes back to
+unconfigured - no pull-up - and since the sensor only ever pulls the line down,
+`lid` then reads 0 forever regardless of the magnet. Writing to `remux` puts it
+back.
+
+Doing that from the driver's `.resume` callback hung the kernel outright: the
+phone booted, adbd answered for about forty seconds, and then the machine froze
+at the boot logo with USB gone. `pinctrl_select_state()` reaches into the pin
+controller, which is a separate device part-way through its own resume.
+`remux` stays a userspace lever, and a one-shot retry runs three seconds after
+probe to cover boot.
+
+### Recovering a hung phone
+
+Two things worth knowing, both learned the hard way:
+
+- If adbd vanishes but Windows still shows `VID_0E8D&PID_201D`, Android is
+  alive and only USB is confused; replug the cable. If it shows `PID_2000`
+  instead, the preloader is up (a good sign: it charges with no display and no
+  Android). `PID_20FF` is a low-power enumerating state, not a usable one.
+- A hung kernel leaves the last frame on the glass with the backlight on, so
+  "the boot logo is still up" is not proof the boot got that far.
+
+There are two ways in, and `tools/flash-when-ready.ps1` and `tools/rescue.py`
+cover both:
+
+| Door | Needs | Notes |
+|---|---|---|
+| adb | a boot that reaches Android | `dd` onto the partition from inside |
+| preloader/BROM | any power at all | needs `vendor/mtkclient`; slow, ~90 KB/s |
+
+The adb door is much better when it is available, so `flash-when-ready.ps1`
+exists to make the most of a short window: it polls instead of guessing at
+timings, then on the first answer darkens both panels, takes a *kernel* wake
+lock (not an Android one - the next step stops Android), halts zygote and the
+compositor so the phone stops burning CPU on a loop it is losing, and finally
+compares the partition's hash to the image so it can skip the write entirely if
+the image is already there. That last step matters on a flat battery: a BROM
+session can land a complete image and then reset before reporting success, and
+rewriting 25 MB to prove it is how a phone dies mid-flash.
+
+**One watcher, ever.** Two processes polling the same preloader COM port fight
+over it and every handshake fails with "resource in use", which looks exactly
+like a dead phone. If a port reports `Cannot configure port` instead, the device
+dropped and Windows kept the node: replug to re-enumerate.
+
+**A flat phone cannot be caught.** If Windows sees no `VID_0E8D` device at all,
+the preloader is not running and nothing will answer until the cell has charge.
+Leave it on the cable and wait.
+
+**Charger compatibility is a real constraint.** This phone wants plain 5 V over
+USB-A. A 67 W USB-C PD brick - including Apple's Mac charger - negotiates
+nothing and delivers no current, so it is useless here as a rescue charger. A
+cheap 5 V/2 A USB-A adapter is the tool to keep around.
+
+**A boot loop can out-run a charger.** Before the lid driver came up dark, its
+backlight and the compositor together drew more than a USB port could supply,
+so the phone would flatten itself while looping. Any image that lights a panel
+at boot has to be assumed to be net-draining until proven otherwise.
 
 ## Android is still there
 
@@ -302,4 +385,61 @@ exist here: bind an SPI-GPIO master to those four pins, attach `fbtft` with an
 ST7735-family panel, and let it register `/dev/fb1` for our UI to draw into.
 That needs pinctrl states that put the pins in plain GPIO mode plus a small DTS
 node, and a few flash-test cycles to confirm the controller and its offsets.
+
+## Display power: who is allowed to turn the panel off
+
+Status: **fixed in v203.** The report that forced this was "closed it and opened
+it like a minute later and the display won't wake" — with the OS perfectly
+healthy underneath. Measured at the time: `lcd-backlight/brightness` 0, `vortex`
+alive and sleeping on pid 316, the console answering on COM9. Only the glass was
+dark, and nothing in the UI could bring it back. That is the worst shape a bug
+can take: no crash to read, no process to blame, and a reboot as the only exit.
+
+**Three latches, and they must stay separate.** `shut` is the hinge,
+`panel_on` is the power key's intent, `screen_off` is the idle timer. v202
+collapsed the last two into `panel_on` and let the hinge write the backlight
+directly, so each could undo the others: the timer set `panel_on = false`, a key
+set it back, the hinge wrote 0 without touching either. The level is now derived
+from the three every pass, in one place, and written when it differs from what
+was applied. "The state says lit" and "the glass is lit" cannot disagree for
+more than one pass, and a failed write is retried instead of forgotten.
+
+**Two sources of truth for the hinge, and they fought.** The hinge arrives as
+keycodes 56/100 on `event0` (`mtk-kpd`) — verified: `/proc/bus/input/devices`
+lists exactly one input device, so there is no HALL node on this kernel and the
+keypad driver is the hinge's mouth. The raw pad read out of `/dev/mem` was also
+polled, as a fallback. Both ran, and the poll could re-assert SHUT 200 ms after
+the event said OPEN, from a pad value that never changes — `/dev/mem` will hand
+back a constant for a page it does not fault in rather than fail. That re-blanked
+the panel with no further event coming.
+
+The rule now: an event is trusted immediately, and the poll stands down for good
+after the first one. If the pad is the only source this kernel has, it is trusted
+only after it has been seen to *change*; a constant value may never blank the
+panel. If neither is trustworthy, the panel is simply never covered and the
+sixty-second timer is what saves the battery.
+
+**The wake path must not ask why the panel is dark.** A key wakes when the panel
+is dark, with three exceptions: the power key (it is the on/off switch), a
+trusted-shut cover (that key belongs to the outer clock), and nothing else. The
+old code gated this on `!shut` — exactly the condition a stale hinge makes
+permanently false.
+
+**Booting dark pinned the brightness to 1.** The startup reading was clamped to
+`BRIGHT_MIN`, and level 1 is the chip's dimmest step, which reads as a black
+screen. A lid-shut boot therefore came up looking dead even with the logic
+correct. Readings below `BRIGHT_USABLE` (32) now mean "was off" and start at 120.
+
+**The evidence is on the phone, not in a guess.** `/tmp/vortex-ui.log` is
+truncated at UI start and carries every hinge transition, which source reported
+it, and every backlight level the UI asked for. After a "the display is dark"
+report, that file answers it:
+
+    cat /tmp/vortex-ui.log
+    cat /sys/class/leds/lcd-backlight/brightness   # lit ~120, 70 s idle 0
+
+Verified on the handset: boot with the backlight already at 0 brings the panel up
+at 120, and 70 s of no keys takes it to 0. Close and reopen the cover and it
+comes back without a reboot.
+
 

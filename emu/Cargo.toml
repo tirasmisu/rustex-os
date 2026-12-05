@@ -1,0 +1,13 @@
+[package]
+name = "vortex-emu"
+version = "0.1.0"
+edition = "2021"
+
+# Host window for the phone UI. It does not build the boot image and it does
+# not talk to the handset. The glyphs come from the phone's font file.
+
+[[bin]]
+name = "vortex-emu"
+path = "src/main.rs"
+
+[dependencies]

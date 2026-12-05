@@ -1,0 +1,442 @@
+log 40
+=== begin vortex-init.log ===
+vortex-init: log mirrored to ramoops (/dev/pmsg0)
+vortex-init: log mirrored to kmsg (readable over BROM)
+vortex-init: charging stub starting
+vortex-init: chk proc /proc/self ok
+vortex-init: chk sysfs /sys/class ok
+vortex-init: chk sysfs /sys/class/block ok
+vortex-init: chk sysfs power_supply ok
+vortex-init: chk sysfs leds ok
+vortex-init: chk dev /dev/block ok
+vortex-init: chk capacity -1
+vortex-init: ls block devices = mmcblk0p22 ram11 loop15 mmcblk0p4 mmcblk0p12 mmcblk0p40 ram2 loop1 mmcblk0p30 mmcblk0p20 loop13 mmcblk0p2 mmcblk0p10 mmcblk0p39 ram0 mmcblk0rpmb mmcblk0p29 mmcblk0p19 loop11 ram9 loop8 mmcblk0p37 mmcblk0p27 mmcblk0p9 mmcblk0p17 mmcblk0p45 ram7 loop6 mmcblk0p35 mmcblk0p25 ram14 mmcblk0p7 mmcblk0p15 mmcblk0p43 ram5 loop4 mmcblk0p33 mmcblk0boot0 mmcblk0p23 ram12 mmcblk0p5 mmcblk0p13 mmcblk0p41 ram3 loop2 mmcblk0p31 mmcblk0p21 ram10 loop14 mmcblk0p3 mmcblk0p11 ram1 loop0 loop12 mmcblk0p1 loop9 mmcblk0p38 mmcblk0p28 mmcblk0p18 loop10 mmcblk0p46 ram8 loop7 mmcblk0p36 mmcblk0p26 ram15 mmcblk0p8 mmcblk0p16 mmcblk0p44 ram6 zram0 loop5 mmcblk0p34 mmcblk0boot1 mmcblk0 mmcblk0p24 ram13 mmcblk0p6 mmcblk0p14 mmcblk0p42 ram4 loop3 mmcblk0p32 (83 entries)
+vortex-init: ls mmc_host = mmc0 (1 entries)
+vortex-init: bind  1000d000.pwrap+ mt6357_gauge+ mt6357_charger+ mt6357-rtc- 1000d000.pwrap:mt6357-pmic+ mt6357-misc- pwraphal@- mt6357-dcxo- 11230000.msdc+ pmic_clock_buffer_ctrl- 11c40000.msdc1_pad_macro- mt635x-auxadc+ 11cd0000.msdc0_pad_macro- 11240000.msdc+ mt-pmic+
+vortex-init: deferred (none)
+vortex-init: rails
+  vfe28 disabled
+  vmc disabled
+  vcamd disabled
+  vproc enabled
+  vio18 enabled
+  vcn18 disabled
+  vmodem enabled
+  vusb33 enabled
+vortex-init: ls udc = musb-hdrc (1 entries)
+vortex-init: mounts
+rootfs / rootfs rw 0 0
+proc /proc proc rw,relatime 0 0
+sysfs /sys sysfs rw,relatime 0 0
+tmpfs /tmp tmpfs rw,relatime 0 0
+devpts /dev/pts devpts rw,relatime,mode=620,ptmxmode=666 0 0
+binder /dev/binderfs binder rw,relatime,max=1048576 0 0
+selinuxfs /sys/fs/selinux selinuxfs rw,relatime 0 0
+vortex-init: kmsg ->
+  <6>[    3.079504] .(2)[1:swapper/0]ldo vaud28 disable
+  <6>[    3.084663] .(2)[1:swapper/0]BOOTPROF:      3084.660699:initcall: regulator_init_complete 
+vortex-init: framework is not started
+vortex-init: blk mmcblk0 dev 179:0
+vortex-init: blk mmcblk0p44 dev 259:12
+vortex-init: blk mmcblk0p45 dev 259:13
+vortex-init: blk mmcblk0p6 dev 179:6
+vortex-init: blk mmcblk0p9 dev 179:9
+vortex-init: blk mmcblk0p10 dev 179:10
+vortex-init: blk mmcblk0p5 dev 179:5
+vortex-init: blk mmcblk0p2 dev 179:2
+vortex-init: by-name published 46 entries
+vortex-init: fs probe /dev/block/mmcblk0p45 UNKNOWN first=ef16587d b46c7e94
+vortex-init: data via by-name failed
+ (errno 22)
+vortex-init: data is not a raw filesystem
+ (errno 22)
+vortex-init: data: metadata-encrypted (dm-default-key), tmpfs instead
+vxsuper: geometry at offset 4096
+vxsuper: /dev/block/by-name/super, 3 slots, 65536 max
+vxsuper: metadata at 12288, 6 partitions
+vxsuper: device-mapper at 10:236
+vxsuper: dm kernel 4.37.0
+vxsuper: system_a[0] 0+1640776 linear 1404928
+vxsuper: dm cmd 0xc138fd04 on 'system_a': No such device or address
+vxsuper: mapped system_a on /dev/block/dm-0, 1 extents
+vxsuper: mounted /dev/block/dm-0 on /system (ext4)
+vxsuper: system-as-root: /system/system bound onto /system
+vxsuper: vendor_a[0] 0+421512 linear 983040
+vxsuper: dm cmd 0xc138fd04 on 'vendor_a': No such device or address
+vxsuper: mapped vendor_a on /dev/block/dm-1, 1 extents
+vxsuper: mounted /dev/block/dm-1 on /vendor (ext4)
+vortex-init: vxsuper finished
+vortex-init: apex links 19 ok, 0 failed
+vortex-init: chk system /system/bin ok
+vortex-init: chk vendor /vendor/bin ok
+vortex-init: chk vendor rild ok
+vortex-init: chk system linker ok
+vortex-init: property area published,  properties
+vortex-init: property service up on /dev/socket/property_service
+vortex-init: vendor VINTF manifest readable before hwservicemanager
+vortex-init: servicemanager running
+vortex-init: hwservicemanager running
+vortex-init: suspend-hal running
+vortex-init: ril deferred until the mux publishes channels
+vortex-init: usb_unlimited=1 verified -> 800 mA on a PC port
+vortex-init: charger ceilings set (1.5 A / 2 A)
+vortex-init: charge 4354000 uV  -149900 uA  -1%  usb 0  ac 0  cmd 1 0
+vortex-init: wake lock vx-init held
+vortex-init: telemetry child started
+vortex-init: gadget child entered
+vortex-init: musb_force_on=1 (forced host detect)
+vortex-init: acm.GS0 linked into c.1
+vortex-init: orange frame replaced
+vortex-init: ui started
+vortex-init: pmsg0 open (log survives reboot)
+vortex-init: gadget bound, CDC-ACM on COM port
+vortex-init: gadget report
+  configfs ok
+  usb_gadget ok
+  vx ok
+  config c.1 ok
+  acm.GS0 ok
+  c.1/acm.GS0 link ok
+vortex-init: ls udc = musb-hdrc (1 entries)
+  UDC attr='musb-hdrc'
+  android_usb present
+  musb_force_on=1
+  ttyGS0 present
+vortex-init: console on ttyGS0
+insmod: cannot open
+vortex-init: logd sink listening on /dev/socket/logdw
+vortex-init: modem bring-up in background, console free
+vortex-init: request socket on /tmp/vx-init.sock
+VX blk=85 host=1 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+vortex-init: daemon suspend-hal exited, status 6
+[vx-init] cap=97 V=4354 I=-235 cc=-29460 t=242 
+VX 6s cap=97 V=4354 I=-235 cc=-29460 t=242 Charging
+vortex-init: modem services starting at stock's ~11.8 s mark
+vortex-init: nvdata mounted (modem NVRAM store)
+vortex-init: protect_f/protect_s mounted (NVRAM defaults)
+vortex-init: ccci_fsd running, serving modem NVRAM
+vortex-init: ccci_rpcd running, serving modem RPC
+vortex-init: emdlogger1 did NOT start; property left unset
+vortex-init: mux attempt 1 mode=basic
+vortex-init: ccci_mdinit running, driving md1
+MD md1:4 | md2:n/a | md3:n/
+vortex-init: modem READY, letting it settle
+vortex-init: mux up, channels are /dev/radio/*
+vortex-init: mux channels are up, running the modem stage
+vortex-init: IMS daemons started before rild
+vortex-init: volte_md_status running
+vortex-init: volte_imsm_93 running
+vortex-init: IMS daemons: volte_md_status=up volte_imcb=up volte_stack=up volte_ua=up volte_imsm_93=up
+vortex-init: holding /dev/radio/pttyims open
+vortex-init: radio sequence owns the modem; rild deferred to its handover
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=97 V=4408 I=20 cc=-29460 t=239 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4407 I=16 cc=-29460 t=239 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4407 I=-190 cc=-29460 t=243 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4297 I=27 cc=-29460 t=241 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4405 I=27 cc=-29460 t=240 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4403 I=22 cc=-29460 t=240 
+VX 69s cap=100 V=4403 I=22 cc=-29460 t=240 Charging
+vortex-init: turning the radio on
+at> AT+CFUN=1
+--- reply ---
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4362 I=55 cc=-29460 t=240 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4404 I=-5 cc=-29460 t=240 
+vortex-init: radio poll 1
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4395 I=-14 cc=-29460 t=240 
+vortex-init: radio poll 2
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+vortex-init: modem APN/IMS bring-up, transcript /tmp/modem-at.log
+modem-at: AT+PSBEARER=1 -> OK
+modem-at: AT+EDALLOW=1 -> OK
+modem-at: AT+EGTP=1 -> OK
+modem-at: AT+EMPPCH=1 -> OK
+modem-at: AT+EDSDA=1 -> ERROR
+modem-at: AT+ESADM=1 -> ERROR
+modem-at: AT+CIREP=1 -> OK
+modem-at: AT+EIWLPLEN =1 -> OK
+modem-at: AT+EDSBP=2 -> OK
+modem-at: AT+PSBEARER? -> OK
+modem-at: AT+ECFGSET="disable_cs_call","0" -> ERROR
+modem-at: AT+EIAREG=1 -> OK
+modem-at: AT+ECFGSET="disable_sms","0" -> ERROR
+modem-at: AT+ECFGSET="report_eimsreginfo_urc","1" -> OK
+modem-at: AT+ECFGSET="mtk_ct_volte_support","1" -> OK
+modem-at: AT+ECFGSET="disable_cs_ss","0" -> ERROR
+modem-at: AT+EIMSPDN="onoff",1 -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4399 I=55 cc=-29460 t=240 
+modem-at: AT+EIMSESS=1 -> OK
+modem-at: AT+EAPNLOCK=1 -> OK
+modem-at: AT+EAPNSET -> OK
+modem-at: AT+EAPNSET="ereseller",1,"","" -> OK
+modem-at: AT+EAPNSET="resellermht",1,"","" -> OK
+modem-at: AT+EAPNSET="ereseller",101,"","" -> OK
+modem-at: AT+EAPNSET="ims",101,"","" -> OK
+modem-at: AT+EAPNSET="ereseller",2,"type=default;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147483647;inactive_timer=0" -> OK
+  full attribute string accepted for ereseller
+modem-at: AT+EPDNCFG="eims_mtu",0 -> OK
+modem-at: AT+EAPNSET="ims",1,"","" -> OK
+modem-at: AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147483647;inactive_timer=0" -> OK
+  full attribute string accepted for ims
+modem-at: AT+EAPNSET="",1,"","" -> OK
+modem-at: AT+EIMSGEO=0,1,0.0,0.0,0.000 -> OK
+modem-at: AT+EPDNCFG="eims_mtu",0 -> OK
+modem-at: AT+EAPNSET="sos",1,"","" -> OK
+modem-at: AT+EAPNLOCK=0 -> OK
+modem-at: AT+EIAAPN="ereseller",0 -> OK
+modem-at: AT+EIAAPN="ereseller",0 -> OK
+modem-at: AT+CGATT=1 -> OK
+  attach poll 1 -> +CGATT: 1
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4409 I=-34 cc=-29460 t=242 
+modem-at: AT+CGPADDR=1 -> OK
+modem-at: AT+EPDN=0,"addr" -> ERROR
+modem-at: AT+EPDN=0,"ifst",20 -> ERROR
+modem-at: AT+EPDN=1,"addr" -> ERROR
+modem-at: AT+EPDN=1,"ifst",20 -> ERROR
+modem-at: AT+EPDN=2,"addr" -> ERROR
+modem-at: AT+EPDN=2,"ifst",20 -> ERROR
+modem-at: AT+EPDN=3,"addr" -> ERROR
+modem-at: AT+EPDN=3,"ifst",20 -> ERROR
+modem-at: AT+EAPNACT=2,"ereseller","default",0 -> ERROR
+modem-at: AT+EAPNACT=0,"ereseller","default",0 -> ERROR
+modem-at: AT+EAPNACT=1,"ereseller","default",0 -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4394 I=-20 cc=-29460 t=242 
+VX 130s cap=100 V=4394 I=-20 cc=-29460 t=242 Charging
+  default PDN activated with first arg=1
+modem-at: AT+EPDN=0,"addr" -> OK
+  staged IPv4 ccmni0 addr=10.56.18.73 up=1 addr_w=0 default_rt=0
+  verify: addr=present 10.56.18.73 route=1 up=1
+  default PDN cid=0 iface=ccmni0 staged=1
+modem-at: AT+EIAAPN="ereseller",0 -> OK
+modem-at: AT+EIMSRCS=0,0 -> OK
+modem-at: AT+EIMSCFG=1,0,0,0,1,1 -> OK
+modem-at: AT+CIREG=2 -> OK
+modem-at: AT+CGDCONT=2,"IPV4V6","ims" -> OK
+  urc +CIREGU: 0
+modem-at: AT+CGACT=1,2 -> OK
+  ims CGDCONT/CGACT: OK
+modem-at: AT+EIMSPDN="confirm",1,0 -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4394 I=-11 cc=-29460 t=240 
+  IMS bearer cid=2 iface=ccmni2
+modem-at: AT+EPDN=2,"addr" -> OK
+  lo up=1 pre-poll: idx=4 up=1 up_now=1 mtu=1
+modem-at: AT+EPDN=2,"addr" -> OK
+modem-at: AT+CGCONTRDP=2 -> OK
+  staged ccmni2 idx=4 addr=fe80:0000:0000:0000:0000:0011:4207:9401/64 mtu=1430 up=1 mtu_w=1 addr_w=0 net_rt=0 def_rt=0
+modem-at: AT+CGACT? -> OK
+modem-at: AT+CGCONTRDP -> OK
+modem-at: AT+CGDCONT? -> OK
+  bearer watch 1: up=1 addr=none
+  bearer watch 2: up=1 addr=none
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4399 I=-41 cc=-29460 t=241 
+  bearer watch 3: up=1 addr=none
+  bearer watch 4: up=1 addr=none
+  bearer watch 5: up=1 addr=none
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=98 V=4362 I=11 cc=-29460 t=239 
+  bearer watch 6: up=1 addr=none
+  bearer watch 7: up=1 addr=none
+  bearer watch 8: up=1 addr=none
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4400 I=-3 cc=-29460 t=240 
+modem-at: AT+CIREG? -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4396 I=-47 cc=-29460 t=241 
+modem-at: AT+CIREG? -> OK
+modem-at: AT+CIREG? -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4366 I=36 cc=-29460 t=240 
+VX 190s cap=100 V=4366 I=36 cc=-29460 t=240 Charging
+modem-at: AT+CIREG? -> OK
+modem-at: AT+CIREG? -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4409 I=30 cc=-29460 t=240 
+modem-at: AT+CIREG? -> OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4405 I=32 cc=-29460 t=239 
+vortex-init: radio poll 3
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4408 I=-48 cc=-29460 t=240 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=98 V=4364 I=15 cc=-29460 t=238 
+vortex-init: radio poll 4
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=98 V=4405 I=40 cc=-29460 t=239 
+vortex-init: radio poll 5
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=98 V=4408 I=-55 cc=-29460 t=240 
+VX 250s cap=98 V=4408 I=-55 cc=-29460 t=240 Charging
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4408 I=19 cc=-29460 t=239 
+vortex-init: radio poll 6
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4405 I=25 cc=-29460 t=239 
+vortex-init: radio poll 7
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4405 I=16 cc=-29460 t=239 
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4409 I=77 cc=-29460 t=237 
+vortex-init: radio poll 8
+at> AT+CSQ
+--- reply ---
+
++CSQ: 10, 99
+
+OK
+at> AT+CREG?
+--- reply ---
+
++CREG: 0,1
+
+OK
+at> AT+COPS?
+--- reply ---
+
++COPS: 0,0,"AT&T...2",7
+
+OK
+vortex-init: keeping the data bearer (pdnoff stops it)
+VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1
+[vx-init] cap=100 V=4409 I=24 cc=-29460 t=238 
+
+=== end of log ===

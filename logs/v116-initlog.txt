@@ -1,0 +1,50 @@
+dump /tmp/vortex-init.log 0 2500
+--- begin /tmp/vortex-init.log ---
+vortex-init: log mirrored to ramoops (/dev/pmsg0)
+vortex-init: log mirrored to kmsg (readable over BROM)
+vortex-init: charging stub starting
+vortex-init: chk proc /proc/self ok
+vortex-init: chk sysfs /sys/class ok
+vortex-init: chk sysfs /sys/class/block ok
+vortex-init: chk sysfs power_supply ok
+vortex-init: chk sysfs leds ok
+vortex-init: chk dev /dev/block ok
+vortex-init: chk capacity -1
+vortex-init: ls block devices = mmcblk0p22 ram11 loop15 mmcblk0p4 mmcblk0p12 mmcblk0p40 ram2 loop1 mmcblk0p30 mmcblk0p20 loop13 mmcblk0p2 mmcblk0p10 mmcblk0p39 ram0 mmcblk0rpmb mmcblk0p29 mmcblk0p19 loop11 ram9 loop8 mmcblk0p37 mmcblk0p27 mmcblk0p9 mmcblk0p17 mmcblk0p45 ram7 loop6 mmcblk0p35 mmcblk0p25 ram14 mmcblk0p7 mmcblk0p15 mmcblk0p43 ram5 loop4 mmcblk0p33 mmcblk0boot0 mmcblk0p23 ram12 mmcblk0p5 mmcblk0p13 mmcblk0p41 ram3 loop2 mmcblk0p31 mmcblk0p21 ram10 loop14 mmcblk0p3 mmcblk0p11 ram1 loop0 loop12 mmcblk0p1 loop9 mmcblk0p38 mmcblk0p28 mmcblk0p18 loop10 mmcblk0p46 ram8 loop7 mmcblk0p36 mmcblk0p26 ram15 mmcblk0p8 mmcblk0p16 mmcblk0p44 ram6 zram0 loop5 mmcblk0p34 mmcblk0boot1 mmcblk0 mmcblk0p24 ram13 mmcblk0p6 mmcblk0p14 mmcblk0p42 ram4 loop3 mmcblk0p32 (83 entries)
+vortex-init: ls mmc_host = mmc0 (1 entries)
+vortex-init: bind  1000d000.pwrap+ mt6357_gauge+ mt6357_charger+ mt6357-rtc- 1000d000.pwrap:mt6357-pmic+ mt6357-misc- pwraphal@- mt6357-dcxo- 11230000.msdc+ pmic_clock_buffer_ctrl- 11c40000.msdc1_pad_macro- mt635x-auxadc+ 11cd0000.msdc0_pad_macro- 11240000.msdc+ mt-pmic+
+vortex-init: deferred (none)
+vortex-init: rails
+  vfe28 disabled
+  vmc disabled
+  vcamd disabled
+  vproc enabled
+  vio18 enabled
+  vcn18 disabled
+  vmodem enabled
+  vusb33 enabled
+vortex-init: ls udc = musb-hdrc (1 entries)
+vortex-init: mounts
+rootfs / rootfs rw 0 0
+proc /proc proc rw,relatime 0 0
+sysfs /sys sysfs rw,relatime 0 0
+tmpfs /tmp tmpfs rw,relatime 0 0
+vortex-init: kmsg ->
+  (no storage or probe lines)
+vortex-init: framework is not started
+vortex-init: blk mmcblk0 dev 179:0
+vortex-init: blk mmcblk0p44 dev 259:12
+vortex-init: blk mmcblk0p45 dev 259:13
+vortex-init: blk mmcblk0p6 dev 179:6
+vortex-init: blk mmcblk0p9 dev 179:9
+vortex-init: blk mmcblk0p10 dev 179:10
+vortex-init: blk mmcblk0p5 dev 179:5
+vortex-init: fs probe /dev/block/mmcblk0p45 UNKNOWN first=ef16587d b46c7e94
+vortex-init: data via by-name failed
+ (errno 22)
+vortex-init: data is not a raw filesystem
+ (errno 22)
+vortex-init: data: metadata-encrypted (dm-default-key), tmpfs instead
+vxsuper: geometry at offset 4096
+vxsuper: /de
+--- end /tmp/vortex-init.log 2500 ---

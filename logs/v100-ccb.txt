@@ -1,0 +1,8 @@
+ccb
+/dev/ccci_mdl_monitor ... fd=10 bytes=0
+/dev/ccci_ccb_md_monitor ... fd=10 bytes=0
+/dev/ccci_ccb_ctrl ... fd=10 bytes=0
+/dev/ccci_raw_dhl ... fd=10 bytes=0
+/dev/ccci_md_log_ctrl ... fd=10 bytes=0
+--- no printable text ---
+VX 187s cap=50 V=3865 I=0 cc=1473000 t=250 Charging

@@ -1,0 +1,20 @@
+cat /proc/ccci_dump
+
+======= BUFF0 ================================================
+
+_______[1]INIT LOG REGION_____________________________________
+[    0.628423] (0)[1:swapper/0][0/util]ccci_util_fo_init 0.
+[    0.628434] (0)[1:swapper/0][0/util]Dump default setting(@P/K)
+[    0.628443] (0)[1:swapper/0][0/util]FO:opt_md1_support -> 00000009
+[    0.628453] (0)[1:swapper/0][0/util]FO:opt_md2_support -> 00000000
+[    0.628462] (0)[1:swapper/0][0/util]FO:opt_md3_support -> 00000000
+[    0.628471] (0)[1:swapper/0][0/util]FO:opt_md
+VX 306s cap=50 V=3904 I=0 cc=1473000 t=250 Charging
+VX 316s cap=50 V=3899 I=0 cc=1473000 t=250 Charging
+VX 326s cap=50 V=3918 I=0 cc=1473000 t=250 Charging
+VX 336s cap=50 V=3895 I=0 cc=1473000 t=250 Charging
+VX 346s cap=50 V=3902 I=0 cc=1473000 t=250 Charging
+VX 356s cap=50 V=3915 I=0 cc=1473000 t=250 Charging
+VX 366s cap=50 V=3909 I=0 cc=1473000 t=250 Charging
+VX 376s cap=50 V=3887 I=0 cc=1473000 t=250 Charging
+VX 386s cap=50 V=3892 I=0 cc=1473000 t=250 Charging

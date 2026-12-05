@@ -39,8 +39,15 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true">
 
+        <!-- directBootAware: Android launches Home before the user's encrypted
+             storage unlocks. Without this, Settings' blank FallbackHome sits on
+             screen for ~5 s after the boot animation. It must be set on the
+             activity: for non-system apps the <application> flag is not copied
+             to components. The shell keeps nothing in app storage, and
+             ShellView defers contacts/call log until unlock. -->
         <activity
             android:name=".MainActivity"
+            android:directBootAware="true"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"

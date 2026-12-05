@@ -1,0 +1,6 @@
+=== ra ccmni2
+ra ccmni2
+ra: iface=ccmni2
+ra: pid=ra: ll=fe80:0000:0000:0000:0000:0011:c224:1901
+ra: RS=8
+!! no pid

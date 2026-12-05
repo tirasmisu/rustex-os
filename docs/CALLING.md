@@ -37,6 +37,53 @@ but cannot place or receive a call.
 userspace that opens the wrong PCM will get silence with a connected call, which
 is a classic and confusing failure. The DAI to use is `voicemd1-dai-2`.
 
+### Call audio is a mixer problem, not a PCM problem (v141/v142)
+
+Re-read of `sound/soc/mediatek/common_int/mtk-soc-machine.c`: the `Voice_MD1`
+DAI link wires the modem voice DAI straight to the codec voice DAI
+
+```c
+{ .name = "Voice_MD1",
+  .cpu_dai_name   = MT_SOC_VOICE_MD1_NAME,
+  .codec_dai_name = MT_SOC_CODEC_VOICE_MD1DAI_NAME, ... }
+```
+
+so the kernel moves the speech samples and there is **no userspace pump**. That
+matters because it means the whole call-audio problem is one of switches: after
+boot, every control on the analog side is `Off`, so a call connects (`+CPAS: 4`)
+in complete silence both ways.
+
+The set that fixes it, measured on the phone (`tinymix` via the console's `run`):
+
+| Control | Value | Why |
+|---|---|---|
+| `Speech_MD_Active` | `1` | starts the modem speech engine |
+| `Voice_Amp_Switch` | `On` | voice amp, earpiece path |
+| `Receiver_Speaker_Switch` | `On` | receiver, not the loudspeaker |
+| `Audio_MICBIAS0_Switch` | `On` | mic bias — off is why the mic is dead |
+| `Audio_ADC_1_Switch` | `On` | ADC1 capture |
+| `Audio_MicSource1_Setting` | `ADC1` | source select (already correct) |
+
+`init` applies these in `speech_up()` when `AT+CPAS` first reports 4 (call in
+progress, i.e. the far end picked up) and undoes them in `speech_down()`. Console
+commands: `speech on|off` to test the chain without a call, `dial <number>` to
+place a call that stays up (unlike `call`, which is a 30 s probe).
+
+**Two traps, both hit:**
+
+1. `tinymix` refuses strings for BOOL controls — `Error: only enum types can be
+   set with strings`, exit 22. Passing `On` set every ENUM correctly and silently
+   left `Speech_MD_Active` Off: a connected call with no audio at all. BOOL
+   controls need `1`/`0`. The read-back test (`tools/_speech.py`) is what caught
+   it, and is the reason to always read controls back rather than trust the write.
+2. The chain is switched on at `CPAS 4`, not at the dial. Bringing it up while
+   alerting leaves the codec powered if the call is never answered.
+
+Verified on v142: `speech on` flips all six, a live call to a real number logged
+`init: call audio on (earpiece + mic)` at the answer and `init: call audio off`
+after it, and the mixer returned to `Off` so the codec is not left draining.
+
+
 ## Kernel side
 
 ```
@@ -80,6 +127,50 @@ Device 0 -> Facing: Back
 ```
 
 So treat the V3 as a single rear camera. Do not build UI around two.
+
+## Measured on our own kernel (kernel #14)
+
+Calls were confirmed working by hand on the custom kernel — the one with the
+ported DBI display driver and the GPIO backlight. So the whole chain below our
+code (CCCI, modem firmware, `mtkfusionrild`, the VoLTE daemons, the vendor IMS
+HALs) survives a kernel that we built, with display and input replaced.
+
+Verified at the time: `mWakefulness=Awake`, voice + data `IN_SERVICE`, and
+`AT+CIREG?` answering `+CIREG: 2,1,7` (IMS registered, voice capable).
+
+## Does VoLTE need Android's Java side? (first experiment, positive)
+
+The open question for a non-Android OS was whether MediaTek's Java IMS service
+is required for registration. It was stopped along with the rest of the
+framework and the answer was **no**:
+
+1. `setprop ctl.stop zygote`, which takes down zygote, system_server,
+   `com.android.phone` and `com.mediatek.ims` (confirmed dead).
+2. Left running: `mtkfusionrild`, `volte_stack`, `volte_ua`, `volte_imcb`,
+   `volte_imsm_93` — all native vendor daemons.
+3. `AT+CIREG?` sent from a shell script straight to the modem through
+   `/dev/socket/rild-atci` still answered `+CIREG: 2,1,7`.
+
+That relay is the practical path for our own code, and it works without the
+framework. Framing is `libcutils` `record_stream`: a 4-byte big-endian length
+followed by the payload (`tools/atci.sh`). The handler is
+`RilAtciClient::processCommands` in `/vendor/lib/libmtk-ril.so`, and the library
+also carries `RtcRedialController::handleAtciDialRequest`, i.e. dialling over
+that relay is a supported request.
+
+**Not yet proven**: placing a call from our own code with the framework down.
+That is the remaining unknown, and it decides how much of the Java side an
+out-of-Android OS must reproduce.
+
+Side effects worth knowing, both observed here:
+
+- The vendor VoLTE daemons died with the framework and were **not** restarted
+  by init. `AT+CIREG?` then answered `2,0,0`: data up, SIP not registered, and
+  it did not retry. A reboot is what restored registration.
+- Stopping zygote makes init put the **boot animation** back up, because
+  `boot_completed` is not yet latched at that point. The screen looks like a
+  hung boot while the system is actually fine; `setprop ctl.start zygote` and
+  `setprop ctl.stop bootanim` recover it without a reboot.
 
 ## Current battery/thermal baseline (for regression spotting)
 

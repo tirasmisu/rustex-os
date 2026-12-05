@@ -62,13 +62,30 @@ impl Lid {
 
     /// Paint the panel black.
     ///
-    /// The driver has no backlight control yet, so this is what switching the
-    /// lid off means today: the panel still glows faintly behind a black frame.
-    /// It costs one full frame (~450 ms), which is why it is only done on a
-    /// transition, never in the idle loop.
+    /// Superseded by the driver's `power` attribute, which also drops the
+    /// backlight; this is kept as the fallback for a kernel without it, where a
+    /// black frame is all userspace can do (the panel still glows faintly).
     pub fn blank(&self) {
         fill(BG);
         self.present();
+    }
+
+    /// Display-off plus backlight low, from the driver. Returns false when the
+    /// attribute is missing, so the caller can fall back to [`Lid::blank`].
+    pub fn sleep(&self, off: bool) -> bool {
+        let fd = unsafe {
+            crate::open(b"/sys/devices/platform/serial_lcm@0/blank\0",
+                        crate::O_RDWR | crate::O_CLOEXEC)
+        };
+        if fd < 0 {
+            return false;
+        }
+        let b = [if off { b'1' } else { b'0' }];
+        let n = unsafe { crate::write_fd(fd, &b) };
+        unsafe {
+            crate::close(fd);
+        }
+        n == 1
     }
 }
 
@@ -156,13 +173,14 @@ fn battery(x: usize, y: usize, pct: i64, charging: bool) {
     }
 }
 
-/// Five bars, same mapping the main screen uses: CSQ 0..31.
+/// Five bars, same thresholds the main screen uses.
+///
+/// This was a second copy of `csq * 5 / 32`, so both screens agreed only by
+/// duplicating the mistake: equal slices of the CSQ index, not of signal strength.
+/// The lid and the main screen must not be able to disagree about coverage, so
+/// this is the same `csq_bars` the status bar uses (crate::ui::csq_bars).
 fn signal(x: usize, baseline: usize, csq: i32) {
-    let bars = if csq < 0 || csq == 99 {
-        0
-    } else {
-        ((csq.max(0) * 5) / 32).min(5) as usize
-    };
+    let bars = crate::ui::csq_bars(csq);
     for i in 0..5usize {
         let h = 3 + i * 2;
         let c = if i < bars {

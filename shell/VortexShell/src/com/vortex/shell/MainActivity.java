@@ -55,6 +55,16 @@ public class MainActivity extends Activity {
         }
     };
 
+    // ACTION_USER_UNLOCKED is only delivered to registered receivers.
+    private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (view != null) {
+                view.reloadData();
+            }
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -74,6 +84,7 @@ public class MainActivity extends Activity {
         if (sticky != null) {
             batteryReceiver.onReceive(this, sticky);
         }
+        registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
 
         requestNeededPermissions();
     }
@@ -102,7 +113,7 @@ public class MainActivity extends Activity {
                                            int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_PERMS && view != null) {
-            view.onPermissionsChanged();
+            view.reloadData();
         }
     }
 
@@ -118,6 +129,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         try {
             unregisterReceiver(batteryReceiver);
+            unregisterReceiver(unlockReceiver);
         } catch (IllegalArgumentException ignored) {
             // receiver was never registered; nothing to undo
         }

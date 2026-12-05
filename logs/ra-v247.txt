@@ -1,0 +1,507 @@
+
+
+===== v247 probe 20:57:15 cmd='ra ccmni2' =====
+ra ccmni2
+ra: iface=ccmni2
+ra: pid=381
+VX 28s cap=90 V=4403 I=47 cc=-29460 t=328 Charging
+VX 38s cap=90 V=4403 I=-187 cc=-29460 t=332 Charging
+VX 48s cap=90 V=4309 I=41 cc=-29460 t=327 Charging
+VX 58s cap=90 V=4405 I=52 cc=-29460 t=327 Charging
+VX 68s cap=90 V=4405 I=36 cc=-29460 t=326 Charging
+VX 78s cap=90 V=4403 I=49 cc=-29460 t=326 Charging
+VX 88s cap=90 V=4403 I=1 cc=-29460 t=328 Charging
+
+
+===== v247 probe 20:58:36 cmd='cat /tmp/ra.log' =====
+VX 98s cap=90 V=4401 I=11 cc=-29460 t=326 Charging
+cat /tmp/ra.log
+cat: cannot open
+VX 113s cap=90 V=4402 I=-52 cc=-29460 t=327 Charging
+VX 123s cap=90 V=4363 I=70 cc=-29460 t=324 Charging
+
+
+===== v247 probe 21:03:47 cmd='tail /dev/kmsg' =====
+tail /dev/kmsg
+1)[0:swapper/1][USB_ACM]acm_setup:ttyGS0 req21.22 v3 i0 len=0,skip:0
+5,5109,118779338,-;-(1)[0:swapper/1][USB_ACM]acm_setup:ttyGS0 req21.20 v0 i0 len=7,skip:0
+5,5110,118780371,-;-(1)[0:swapper/1][XLOG_INFO][USB_ACM] acm_complete_set_line_coding: rate=115200, stop=0, parity=0, data=8
+5,5111,118781875,-;-(1)[0:swapper/1][USB_ACM]acm_setup:ttyGS0 reqa1.21 v0 i0 len=7,skip:0
+5,5112,118782880,-;-(1)[0:swapper/1][USB_ACM]acm_setup:rate=115200,stop=0,parity=0,data=8,skip:0
+5,5113,118784129,-;-(1)[0:swapper/1][USB_ACM]acm_setup:ttyGS0 req21.22 v3 i0 len=0,skip:0
+4,5114,118818377,-;-(0)[0:swapper/0][name:spm&][SODI] wake up by  R12_CCIF0_EVENT_B, self_refresh = 0x0, sw_flag = 0x8180, 0xd, 30, 0x0, timer_out = 76, r13 = 0x684130c, debug_flag = 0x11000, 0x100, 0x0, 0x0, 0x1f5, 0x90100000, 0x0, 0x1e, 2, 000098a2
+6,5115,118821411,-;-(0)[0:swapper/0][ccci1/cif]CCIF ISR ch=0x20 acc=0x20
+6,5116,118822751,-;-(0)[30:kworker/0:1][ccci1/cif]CCIF ch 5 kicked after busy, start=0x20
+12,5117,118824193,-;.(0)[325:init]  attach poll  -> +CGATT: 
+5,5118,119349005,-;.(1)[120:kworker/u8:1][CH3_DBG] bat_cur = 396
+4,5119,119350310,-;-(0)[120:kworker/u8:1]mt635x_auxadc_read_raw: 9 callbacks suppressed
+6,5120,119350355,-;.(0)[120:kworker/u8:1]mt635x-auxadc mt635x-auxadc: name:BAT_TEMP, channel=3, adc_out=0x524, adc_result=578
+ SUBSYSTEM=platform
+ DEVICE=+platform:mt635x-auxadc
+5,5121,119775203,-;.(1)[0:swapper/1]DRAM refresh rate: 3
+4,5122,120785704,-;-(0)[0:swapper/0][name:bc&]tick broadcast enter counter cpu: 115, 66, 53, 23, success counter cpu: 67, 16, 5, 0, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 77, 23, 13, 5, o: 1-3, p: , f: , t:  120755431317, 120743321259, 121329987867, 123430898564,
+5,5123,121908550,-;.(1)[0:swapper/1]DRAM refresh rate: 3
+6,5124,122548717,-;.(2)[238:hang_detect][Hang_Detect] hang_detect thread counts down 2147483647:2147483647, status 0.
+6,5125,122848501,-;-(0)[0:swapper/0][ccci1/cif]CCIF ISR ch=0x20 acc=0x20
+6,5126,122848606,-;-(1)[29:kworker/1:1][ccci1/cif]CCIF ch 5 kicked after busy, start=0x20
+6,5127,122849420,-;-(0)[0:swapper/0][ccci1/cif]CCIF ISR ch=0x20 acc=0x20
+6,5128,122858092,-;-(0)[0:swapper/0][ccci1/cif]CCIF ISR ch=0x20 acc=0x20
+6,5129,122858663,-;-(1)[29:kworker/1:1][ccci1/cif]CCIF ch 5 kicked after busy, start=0x20
+4,5130,122950645,-;.(0)[0:swapper/0][mcdi]mcdi cpu: 39, 43, 30, 10, cluster : 3, pause = 91, multi core = 13, latency = 0, residency = 4, last core = 108, avail cpu = 000f, cluster = 0001, enabled = 1, max_s_state = 5, system_idle_hint = 00000000
+6,5131,123068346,-;-(0)[0:swapper/0][ccci1/cif]CCIF ISR ch=0x20 acc=0x20
+6,5132,123069378,-;-(0)[30:kworker/0:1][ccci1/cif]CCIF ch 5 kicked after busy, start=0x20
+5,5133,123244393,-;-(0)[0:swapper/0]USB_ACM gs_rx_push:ttyGS0:a=15,r=0(746169)
+4,5134,123245676,-;-(0)[5:kworker/u8:0]gs_start_tx: 6 callbacks suppressed
+5,5135,123245702,-;-(0)[5:kworker/u8:0]USB_ACM gs_start_tx:ttyGS0:w=16,0x740x610x69
+5,5136,123247452,-;-(0)[5:kworker/u8:0]USB_ACM gs_start_tx skipped 22 bytes
+VX 133s cap=100 V=4405 I=44 cc=-29460 t=309 Charging
+VX 143s cap=100 V=4405 I=-50 cc=-29460 t=308 Charging
+
+
+===== v247 probe 21:04:46 cmd='ra ccmni2' =====
+ra: no Router Advertisement in 12 s
+ra ccmni2
+ra: iface=ccmni2
+ra: pid=fe80:0000:0000:0000:0000:0011:c224:1901
+ra: RS=8
+VX 193s cap=100 V=4406 I=38 cc=-29460 t=305 Charging
+ra: no Router Advertisement in 12 s
+VX 203s cap=100 V=4403 I=36 cc=-29460 t=305 Charging
+VX 213s cap=100 V=4408 I=17 cc=-29460 t=304 Charging
+
+
+===== v247 probe 21:07:05 cmd='ra ccmni0' =====
+ra ccmni0
+ra: iface=ccmni0
+ra: pid=8
+
+[I] < +EMDVER: "LWCTG one MD","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "DSS_NO_RESET","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "REG_REPORT_MODE","5" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "IMS_TEST_MODE","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "ESIMIND_IMPI_SUPPORT","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "SWITCH_OFF_SIM","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "ECFGRESET Supported","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EMDVER: "STK_USSD_OVER_IMS","1" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < ERROR (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_CMD_NRT_8, tid:3006452160)
+: 
+
+[I] < +ES3G: 1 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < +EGMC: "stk_call_over_ims",1 (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < +EGMC: "ecc_redial_notify",1 (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < +CIREGU: 0 (RIL_URC_READER, tid:3025400256)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EMULTIIMS: 2 (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < *** (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < +EGMR: "78" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < ERROR (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < +EPCT: 0,0 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < ERROR (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < +EGMR: "TK_MD_BASIC" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < +EGMR: "LWCTG_R3_6739" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < +CME ERROR: 3 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < +CME ERROR: 100 (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < +EGMR: "VTXV300002554" (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_2, tid:3018031552)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CSRAC: 1,1,0,0,0,1,1 (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < +CSRAA: 1,1,0,0,0,1,1 (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < OK (RIL_CMD_READER_3, tid:3015926208)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EAPC=*** (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < ERROR (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EREG=*** (RIL_URC_READER, tid:3025400256)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 65535 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EGREG=*** (RIL_URC_READER, tid:3025400256)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EOPS: 0,2,"310410",1 (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_ATCI_READER, tid:3011715520)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +ECSG: 0,4,"310410",7,0,0,0,"",0 (RIL_URC_READER, tid:3025400256)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +ECSG: 1,4,"310410",7,0,0,0,"",0 (RIL_URC_READER, tid:3025400256)
+: 
+
+[I] < +ES3G: 1 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CME ERROR: 65535 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +ESBP: 1 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +ESBP: 0 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CSRAC: 1,1,0,0,0,1,1 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CSRAA: 1,1,0,0,0,1,1 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +EPSB: 511 (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +ECAL: 1 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EFD: (0-3) (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_RADIO_9, tid:3003294144)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < +EIMSESS: 3,1 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < +CME ERROR: 3 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < OK (RIL_CMD_READER_4, tid:3013820864)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +ESBP: 1 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +EOPS: 0,2,"310410",1 (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < OK (RIL_CMD_READER_1, tid:3020136896)
+: 
+
+[I] < +CME ERROR: 100 (RIL_CMD_READER_2, tid:3018031552)
+: 
+ra: no Router Advertisement in 12 s
+VX 343s cap=100 V=4404 I=32 cc=-29460 t=297 Charging
+VX 353s cap=100 V=4405 I=43 cc=-29460 t=297 Charging
+
+
+===== v247 probe 21:08:39 cmd='ra ccmni0' =====
+VX 414s cap=100 V=4408 I=29 cc=-29460 t=294 Charging
+ra ccmni0
+ra: iface=ccmni0
+ra: pid=653
+VX 429s cap=100 V=4406 I=-53 cc=-29460 t=294 Charging
+
+[I] < +STKPCI: 2 (RIL_URC_READER, tid:3025400256)
+: 
+ra: no Router Advertisement in 12 s
+VX 439s cap=100 V=4371 I=44 cc=-29460 t=294 Charging
+VX 449s cap=99 V=4407 I=36 cc=-29460 t=292 Charging
+
+
+===== v247 probe 21:17:54 cmd='ra ccmni0' =====
+VX 203s cap=100 V=4404 I=24 cc=-29460 t=283 Charging
+ra ccmni0
+ra: iface=ccmni0
+ra: pid=400
+VX 218s cap=100 V=4405 I=-47 cc=-29460 t=283 Charging
+VX 228s cap=100 V=4405 I=30 cc=-29460 t=281 Charging

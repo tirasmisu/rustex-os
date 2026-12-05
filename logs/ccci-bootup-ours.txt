@@ -1,0 +1,151 @@
+grep [1] /proc/ccci_dump
+_______[1]INIT LOG REGION_____________________________________
+[    0.678743] (0)[1:swapper/0][0/util]csmem_region[0][1]: data_offset:0 data_size:12582912
+[    1.307471] (1)[1:swapper/0][1]ccci_modem_probe:md=45f7f4e7,md->private_data=b1de29ad
+[    1.307484] (1)[1:swapper/0][1]register modem
+[    1.307490] (1)[1:swapper/0][1]CCCI: modem is initializing
+[    1.308570] (1)[1:swapper/0][1]clear MODEM_CAP_SGIO flag for IRAT enable
+_______[1]BOOT LOG REGION_____________________________________
+[    1.305970] (1)[1:swapper/0][1]pccif:20510000
+[    1.307794] (1)[1:swapper/0][1]smem info: (62000000 40000000 e78bf000 1048576) (76000000 4e000000 e79c4000 12582912)
+[    1.307805] (1)[1:swapper/0][1]dfd size:0
+[    1.307810] (1)[1:swapper/0][1]smem amms pos size:0
+[    1.307815] (1)[1:swapper/0][1]smem align padding size:0
+[    1.307819] (1)[1:swapper/0][1]PHY size:0
+[    1.307824] (1)[1:swapper/0][1]RAW size:10485760
+[    1.307829] (1)[1:swapper/0][1]RAW size:10485760
+[    1.307833] (1)[1:swapper/0][1]UDC offset:12582912
+[    1.307838] (1)[1:swapper/0][1]RAW size:10485760
+[    1.307843] (1)[1:swapper/0][1]RAW size:10485760
+[    1.307847] (1)[1:swapper/0][1]RAW size:10485760
+[    1.307866] (1)[1:swapper/0][0]init_smem_regions: reg[1](RAW_MDSS_DBG)<13>(62000800 e78bf800 40000800)[2800]
+[    1.308040] (1)[1:swapper/0][0]init_smem_regions: reg[1](CCB_MD_MONITOR)<2>(76000000 e79c4000 4e000000)[200000]
+[    1.334310] (1)[1:swapper/0][1]scan didr gpio status
+[    1.342371] (1)[1:swapper/0][1]CCB user 1: ccb_ctrl_offset=0, length=458752
+[    1.342380] (1)[1:swapper/0][1]CCB user 2: offset=458752, size=2097152, base_ap = 0x76070000, base_md = 0x4e070000
+[    1.342388] (1)[1:swapper/0][1]CCB user 3: offset=2555904, size=2097152, base_ap = 0x76270000, base_md = 0x4e270000
+[    1.342669] (1)[1:swapper/0][1]CCB user 2: ccb_ctrl_offset=18, length=32768
+[    1.342676] (1)[1:swapper/0][1]CCB user 2: offset=458752, size=32768, base_ap = 0x76070000, base_md = 0x4e070000
+[    1.342684] (1)[1:swapper/0][1]CCB user 3: offset=491520, size=2097152, base_ap = 0x76078000, base_md = 0x4e078000
+[    1.342735] (1)[1:swapper/0][1]CCB user 3: ccb_ctrl_offset=19, length=1048576
+[    1.342743] (1)[1:swapper/0][1]CCB user 2: offset=458752, size=32768, base_ap = 0x76070000, base_md = 0x4e070000
+[    1.342751] (1)[1:swapper/0][1]CCB user 3: offset=491520, size=1048576, base_ap = 0x76078000, base_md = 0x4e078000
+[   70.641118] (1)[203:ccci_fsm1][1]md_cd_vcore_config: is_hold=0, hold_req=1
+[   70.646556] (1)[203:ccci_fsm1][1]md_sys1_sw_init, MD_WDT IRQ(249) CCIF_IRQ 248
+[   70.850499] (1)[203:ccci_fsm1][1]modem is starting
+[   70.850504] (1)[203:ccci_fsm1][1]modem image ready, bypass load
+[   70.850611] (1)[203:ccci_fsm1][1]partition read success
+[   70.855964] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:clear reset
+[   70.855970] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:done
+[   70.855973] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:clear reset
+[   70.855979] (1)[203:ccci_fsm1][1]md_cd_power_on: set md1_clk_mod =0x0
+[   70.857074] (1)[203:ccci_fsm1][1]enable md sys clk
+[   70.857347] (1)[203:ccci_fsm1][1]enable md sys clk done,ret = 0
+[   70.857352] (1)[203:ccci_fsm1][1]Call end kicker_pbm_by_md(0,true)
+[   70.857355] (1)[203:ccci_fsm1][1]pre: ap2md dummy reg 0x370: 0x0
+[   70.857360] (1)[203:ccci_fsm1][1]md2peri: en[0x40], rdy[0xFDFECD44]
+[   70.857374] (1)[203:ccci_fsm1][1]md_cd_power_on: set md1_srcclkena bit(0x1000_0F0C)=0x1006321
+[   70.857378] (1)[203:ccci_fsm1][1]md_cd_power_on: md1_pll_init ++++++++++++
+[   70.857389] (1)[203:ccci_fsm1][1]Curr pll ver:0x20160922
+[   70.883945] (0)[203:ccci_fsm1][1]pll init: check 0x100010[0x100010], cnt:1
+[   70.884008] (0)[203:ccci_fsm1][1]pll init: end
+[   70.884024] (0)[203:ccci_fsm1][1]md_cd_power_on: md1_pll_init ------------
+[   70.884041] (0)[203:ccci_fsm1][1]set MD boot slave
+[   70.884056] (0)[203:ccci_fsm1][1]MD boot slave = 0x1
+[   70.884072] (0)[203:ccci_fsm1][1]peri2md: en[0x600080], rdy[0xFE7F99A0]
+[   70.884092] (0)[203:ccci_fsm1][1]md2peri: en[0x0], rdy[0xFDFECD04]
+[   70.884111] (0)[203:ccci_fsm1][1]post: ap2md dummy reg 0x370: 0x1
+[   70.885948] (0)[203:ccci_fsm1][1]modem started 0
+[   70.965005]-(0)[203:ccci_fsm1][1]prepare_runtime_data  AP total 39 features
+[   70.967662]-(0)[203:ccci_fsm1][1]get_booting_start_id 0xf0000
+[   70.967676]-(0)[203:ccci_fsm1][1]sbp=0x7,wmid[57]
+[   70.968579]-(0)[203:ccci_fsm1][1]ccb data size (include dsp raw): 178000
+[   70.968587]-(0)[203:ccci_fsm1][1]new version md use multi-MPU.
+[1]AP runtime data
+[   70.972145] (0)[203:ccci_fsm1][1]head_pattern 0x43434349
+[   70.972150] (0)[203:ccci_fsm1][1]feature 0: mask 0, version 0
+[   70.972155] (0)[203:ccci_fsm1][1]share_memory_support 0x2
+[   70.972159] (0)[203:ccci_fsm1][1]ap_runtime_data_addr 0x4000e800
+[   70.972164] (0)[203:ccci_fsm1][1]ap_runtime_data_size 0x800
+[   70.972168] (0)[203:ccci_fsm1][1]md_runtime_data_addr 0x4000f000
+[   70.972172] (0)[203:ccci_fsm1][1]md_runtime_data_size 0x800
+[   70.972176] (0)[203:ccci_fsm1][1]set_md_mpu_noncached_start_addr 0x40000000
+[   70.972180] (0)[203:ccci_fsm1][1]set_md_mpu_noncached_total_size 0x100000
+[   70.972185] (0)[203:ccci_fsm1][1]set_md_mpu_cached_start_addr 0x4e000000
+[   70.972189] (0)[203:ccci_fsm1][1]set_md_mpu_cached_total_size 0xc00000
+[   70.972194] (0)[203:ccci_fsm1][1]tail_pattern 0x43434349
+[   71.160606] (1)[227:ccci_rpc_k][1]md_eint:src_pin, sizeof: 4, sim_info: -12, -12
+[   71.160869] (1)[227:ccci_rpc_k][1]md_eint:interrupts, sizeof: 4, sim_info: -12, -12
+[   71.161110] (1)[227:ccci_rpc_k][1]md_eint:dedicated, sizeof: 4, sim_info: -12, -12
+[   71.161330] (1)[227:ccci_rpc_k][1]md_eint:src_pin, sizeof: 4, sim_info: -12, -12
+[   71.161553] (1)[227:ccci_rpc_k][1]md_eint:interrupts, sizeof: 4, sim_info: -12, -12
+[   71.161785] (1)[227:ccci_rpc_k][1]md_eint:dedicated, sizeof: 4, sim_info: -12, -12
+[  184.429568] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:clear reset
+[  184.429573] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:done
+[  184.429578] (1)[203:ccci_fsm1][1]md_cldma_hw_reset:clear reset
+_______[1]NORMAL LOG REGION___________________________________
+[   70.850614] (1)[203:ccci_fsm1][1]ccci_set_clk_cg: on=1
+[   70.851392] (1)[203:ccci_fsm1][1]md_ccif_sram_reset
+[   70.852149] (1)[203:ccci_fsm1][1]md_ccif_switch_ringbuf
+[   70.852927] (1)[203:ccci_fsm1][1]md_ccif_reset_queue
+[   70.853693] (1)[203:ccci_fsm1][1]md_ccif_switch_ringbuf
+[   70.854477] (1)[203:ccci_fsm1][1]md_ccif_reset_queue
+[   70.884131] (0)[203:ccci_fsm1][1]cldma_reset from md_cd_start
+[   70.885071] (0)[203:ccci_fsm1][1]cldma_start from md_cd_start
+[   70.946288] (0)[30:kworker/0:1][1]md_ccif_sram_rx_work:dk_pkg=5591be07, md_featrue=0ca36c92
+[   70.947610] (0)[30:kworker/0:1][1]md_ccif_sram_rx_work:ccci_port_recv_skb ret=0
+[   70.947696] (1)[234:ccci_ctrl][1]control message 0x0,0x5555FFFF
+[   70.949526] (1)[234:ccci_ctrl][1]event 1 is appended from ccci_fsm_recv_control_packet
+[   70.964123]-(0)[203:ccci_fsm1][1]md_state change from 2 to 3
+[   70.967682]-(0)[203:ccci_fsm1][1]c2k_flags 0x0; MD_GENERATION: 6293
+[   70.968744]-(0)[203:ccci_fsm1][1]md_boot_stats len 0
+[   70.969487]-(0)[203:ccci_fsm1][1]md_boot_stats0:0x54430007
+[   70.970300]-(0)[203:ccci_fsm1][1]md_boot_stats1:0x53320000
+[   70.971114]-(0)[203:ccci_fsm1][1]event 1 is completed by fsm_main_thread
+[   70.976787] (0)[203:ccci_fsm1][1]send runtime data 0
+[  110.926937] (1)[203:ccci_fsm1][1]exception 2, from fsm_main_thread
+[  110.927880] (1)[203:ccci_fsm1][1]MD_BOOT_HS2_FAIL!
+[  110.928605] (1)[203:ccci_fsm1][1]Dump MD image memory
+[  110.929364] (1)[203:ccci_fsm1][1]Base: c8f27aa5
+[  110.930059] (1)[203:ccci_fsm1][1]000: 3C060152 24C68204 00C00008 40804800
+[  110.931063] (1)[203:ccci_fsm1][1]010: 65006500 65006500 65006500 65006500
+[  110.932044] (1)[203:ccci_fsm1][1]020: 65006500 65006500 65006500 65006500
+[  110.933024] (1)[203:ccci_fsm1][1]030: 00000000 00000000 00000000 00000000
+[  110.934036] (1)[203:ccci_fsm1][1]040: 00000000 00000000 00000000 00000000
+[  110.935020] (1)[203:ccci_fsm1][1]050: 00000000 00000000 00000000 00000000
+[  110.935995] (1)[203:ccci_fsm1][1]060: 00000000 00000000 00000000 00000000
+[  110.937025] (1)[203:ccci_fsm1][1]070: 00000000 00000000 00000000 00000000
+[  110.938005] (1)[203:ccci_fsm1][1]080: 00000000 00000000 00000000 00000000
+[  110.938980] (1)[203:ccci_fsm1][1]090: 00000000 00000000 00000000 00000000
+[  110.939957] (1)[203:ccci_fsm1][1]0A0: 00000000 00000000 00000000 00000000
+[  110.940953] (1)[203:ccci_fsm1][1]0B0: 00000000 00000000 00000000 00000000
+[  110.941929] (1)[203:ccci_fsm1][1]0C0: 00000000 00000000 00000000 00000000
+[  110.942905] (1)[203:ccci_fsm1][1]0D0: 00000000 00000000 00000000 00000000
+[  110.943899] (1)[203:ccci_fsm1][1]0E0: 00000000 00000000 00000000 00000000
+[  110.944875] (1)[203:ccci_fsm1][1]0F0: 00000000 00000000 00000000 00000000
+[  110.945851] (1)[203:ccci_fsm1][1]Dump MD layout struct
+[  110.946621] (1)[203:ccci_fsm1][1]Base: b6db6d90
+[  110.947369] (1)[203:ccci_fsm1][1]000: 00000000 66000000 E78BB000 07C50000
+[  110.948349] (1)[203:ccci_fsm1][1]010: 40000000 62000000 E78BF000 00100000
+[  110.949325] (1)[203:ccci_fsm1][1]020: 4E000000 76000000 E79C4000 00C00000
+[  110.950321] (1)[203:ccci_fsm1][1]030: C13B2544 C13B2774 00000000 00000000
+[  110.951298] (1)[203:ccci_fsm1][1]Dump queue 0 & 1
+[  110.959891] (1)[203:ccci_fsm1][1]md_boot_stats len 2
+[  110.960706] (1)[203:ccci_fsm1][1]md_boot_stats0 / 1:0x54430007 / 0x53320000
+[  110.968354] (1)[203:ccci_fsm1][1]md_boot_stats len 0
+[  110.969115] (1)[203:ccci_fsm1][1]md_boot_stats0:0x54430007
+[  110.969930] (1)[203:ccci_fsm1][1]md_boot_stats1:0x53320000
+[  110.970802] (1)[203:ccci_fsm1][1]Dump MD ee boot failed info
+[  110.975896] (1)[203:ccci_fsm1][1]ccci_aed_v3 end!
+[  110.976621] (1)[203:ccci_fsm1][1]command 1 is completed -1 by fsm_main_thread
+[  182.224765]-(0)[318:vortex][1]command 4 is appended 0 from ccci_fsm_recv_md_interrupt
+[  182.226041] (1)[203:ccci_fsm1][1]command 4 process
+[  182.226769] (1)[203:ccci_fsm1][1]exception 4, from fsm_main_thread
+[  182.227704] (1)[203:ccci_fsm1][1]md_state change from 3 to 5
+[  182.228643] (1)[203:ccci_fsm1][1]MD exception HIF 0
+[  182.230053] (1)[203:ccci_fsm1][1]Dump AP CCIF IRQ status
+[  182.236543] (1)[203:ccci_fsm1][1]dump cldma on ccif hs0
+[  182.244997] (1)[203:ccci_fsm1][1]cldma_stop_for_ee from md_cd_exception
+[  182.260733] (0)[203:ccci_fsm1][1]MD exception HIF 2
+[  182.261542] (0)[203:ccci_fsm1][1]MD exception HIF 3
+[  184.420395] (1)[203:ccci_fsm1][1]cldma_stop from md_cd_exception

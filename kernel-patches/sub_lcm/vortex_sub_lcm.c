@@ -87,10 +87,15 @@ struct vortex_sub {
 	u8 *shadow;
 	struct mutex lock;
 	bool ready;
+	bool blanked;		/* display off, backlight low */
 	struct work_struct init_work;
+	struct delayed_work attrs_work;
 };
 
 static struct vortex_sub *g_sub;
+
+/* Defined with the sysfs attributes, but needed by the init path. */
+static void sub_blank(struct vortex_sub *s, bool display_on);
 
 static void pin_set(struct vortex_sub *s, int idx, int val)
 {
@@ -352,7 +357,14 @@ static void sub_panel_on(struct vortex_sub *s)
 
 	sub_pattern(s);
 	sub_flush(s);
+
+	/* Panel initialised (gamma, MADCTL, window) with the display still on;
+	 * the initial blanking is the caller's decision, because this function is
+	 * also the re-init path for the dc_mode knob and blanking from there would
+	 * be a surprise.
+	 */
 	pin_set(s, P_BL, 1);
+	s->blanked = false;
 	s->ready = true;
 }
 
@@ -365,8 +377,33 @@ static void sub_init_work(struct work_struct *w)
 
 	dev_info(s->dev, "first frame\n");
 	sub_panel_on(s);
-	dev_info(s->dev, "panel up\n");
+
+	/* Come up dark.
+	 *
+	 * Nothing drives this panel at boot - the vendor code that used to light it
+	 * on close is gone - so leaving the backlight on here leaves the lid
+	 * glowing behind a test pattern for as long as Android takes to start, and
+	 * forever if it never does. That is not hypothetical: it happened, the glow
+	 * out-ran the charger, and the phone boot-looped itself flat. The pin also
+	 * holds its level in suspend, so it cost battery there too.
+	 */
+	sub_blank(s, false);
+	dev_info(s->dev, "panel up, blanked\n");
 }
+
+/* Attributes are created in a retry of their own.
+ *
+ * Probing a built-in driver happens so early that a group can be refused
+ * (-EEXIST against something the bus or another driver has not finished
+ * installing, or -ENOMEM with the slab not yet warm), and sysfs_create_group()
+ * is all-or-nothing: one refusal leaves no attributes at all, including the
+ * blank control userspace needs. A delayed retry turns that into a few seconds
+ * of lateness instead of a broken boot.
+ *
+ * Defined below sub_attr_group, which it creates.
+ */
+static int sub_attrs_install(struct vortex_sub *s);
+static void sub_attrs_retry(struct work_struct *w);
 
 /* ------------------------------------------------------------------ sysfs */
 
@@ -393,6 +430,60 @@ static ssize_t dc_mode_store(struct device *dev, struct device_attribute *attr,
 }
 
 static DEVICE_ATTR_RW(dc_mode);
+
+/* Blank or unblank the panel.
+ *
+ * Off is two separate things, and both matter: DISPOFF (0x28) stops the glass
+ * driving, and the backlight pin low is what actually saves power. Turning the
+ * backlight off first would flash a white screen for the length of the command,
+ * so the order is reversed on the way out.
+ *
+ * The shadow copy is invalidated on the way back on: it describes pixels that
+ * were never displayed, and diffing against stale content would leave most of
+ * the screen unpainted.
+ */
+static void sub_blank(struct vortex_sub *s, bool display_on)
+{
+	u8 cmd = display_on ? 0x29 : 0x28;	/* display on / off */
+
+	if (display_on) {
+		mutex_lock(&s->lock);
+		burst(s, &cmd, 1, 0);
+		memset(s->shadow, 0xff, SUB_FRAME);
+		mutex_unlock(&s->lock);
+		pin_set(s, P_BL, 1);
+		s->blanked = false;
+	} else {
+		mutex_lock(&s->lock);
+		burst(s, &cmd, 1, 0);
+		mutex_unlock(&s->lock);
+		pin_set(s, P_BL, 0);
+		s->blanked = true;
+	}
+}
+
+static ssize_t blank_show(struct device *dev, struct device_attribute *attr,
+			  char *buf)
+{
+	struct vortex_sub *s = g_sub;
+
+	return sprintf(buf, "%d\n", s && s->ready && s->blanked);
+}
+
+static ssize_t blank_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct vortex_sub *s = g_sub;
+	int v;
+
+	if (!s || !s->ready || kstrtoint(buf, 0, &v))
+		return -EINVAL;
+	sub_blank(s, v == 0);
+	dev_info(dev, "blank=%d\n", v != 0);
+	return count;
+}
+
+static DEVICE_ATTR_RW(blank);
 
 static ssize_t redraw_store(struct device *dev, struct device_attribute *attr,
 			    const char *buf, size_t count)
@@ -541,6 +632,7 @@ static DEVICE_ATTR_RW(fast);
 
 static struct attribute *sub_attrs[] = {
 	&dev_attr_dc_mode.attr,
+	&dev_attr_blank.attr,
 	&dev_attr_redraw.attr,
 	&dev_attr_speed_us.attr,
 	&dev_attr_madctl.attr,
@@ -555,6 +647,24 @@ static const struct attribute_group sub_attr_group = {
 	.attrs = sub_attrs,
 };
 
+static int sub_attrs_install(struct vortex_sub *s)
+{
+	int ret = sysfs_create_group(&s->dev->kobj, &sub_attr_group);
+
+	if (ret)
+		dev_warn(s->dev, "sysfs attrs failed: %d\n", ret);
+	return ret;
+}
+
+static void sub_attrs_retry(struct work_struct *w)
+{
+	struct vortex_sub *s =
+		container_of(to_delayed_work(w), struct vortex_sub, attrs_work);
+
+	dev_info(s->dev, "retrying sysfs attrs\n");
+	sub_attrs_install(s);
+}
+
 /* ------------------------------------------------------------- char device */
 
 static ssize_t sub_write(struct file *f, const char __user *ubuf, size_t len,
@@ -563,7 +673,7 @@ static ssize_t sub_write(struct file *f, const char __user *ubuf, size_t len,
 	struct vortex_sub *s = g_sub;
 	loff_t pos;
 
-	if (!s || !s->ready)
+	if (!s || !s->ready || s->blanked)
 		return -ENODEV;
 	if (len == 0 || len > SUB_FRAME)
 		return -EINVAL;
@@ -722,6 +832,7 @@ static int sub_probe(struct platform_device *pdev)
 	s->dev = &pdev->dev;
 	mutex_init(&s->lock);
 	INIT_WORK(&s->init_work, sub_init_work);
+	INIT_DELAYED_WORK(&s->attrs_work, sub_attrs_retry);
 	s->speed_us = 0;
 	s->dc_mode = 0;
 	s->madctl = 0x08;
@@ -779,9 +890,8 @@ static int sub_probe(struct platform_device *pdev)
 		dev_err(&pdev->dev, "misc_register failed: %d\n", ret);
 		return ret;
 	}
-	ret = sysfs_create_group(&pdev->dev.kobj, &sub_attr_group);
-	if (ret)
-		dev_warn(&pdev->dev, "sysfs attrs failed: %d\n", ret);
+	if (sub_attrs_install(s))
+		schedule_delayed_work(&s->attrs_work, 3 * HZ);
 
 	schedule_work(&s->init_work);
 	return 0;
@@ -790,6 +900,7 @@ static int sub_probe(struct platform_device *pdev)
 static int sub_remove(struct platform_device *pdev)
 {
 	cancel_work_sync(&g_sub->init_work);
+	cancel_delayed_work_sync(&g_sub->attrs_work);
 	sysfs_remove_group(&pdev->dev.kobj, &sub_attr_group);
 	misc_deregister(&sub_misc);
 	g_sub = NULL;

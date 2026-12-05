@@ -1,0 +1,15 @@
+mdboot
+attach 346 6000
+mdboot: bring-up running in background, console free
+attach: ptrace refused (no such pid?)
+  do_md_rst -> 0
+  boot: md1:1 | md2:n/a | md3:n/a | md4:n/a | md5:n/a
+VX 117s cap=50 V=4070 I=0 cc=1473000 t=250 Charging
+  after reset: gated
+  get_md_type skipped after reset
+  boot data: sbp=7 mdl=983040
+  set_boot_data -> 0
+  do_start_md -> 0
+  mdlog after start: 12
+  [0s] md1 -> gated
+  [0s] md1 -> wait-hs2

@@ -1,0 +1,2 @@
+attach: ATTACH failed errno=1 trying SEIZE
+attach: SEIZE failed errno=1

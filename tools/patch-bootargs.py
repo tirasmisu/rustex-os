@@ -89,6 +89,8 @@ def patch(argv):
     ap.add_argument("--report", action="store_true")
     ap.add_argument("--keep-debug", action="store_true",
                     help="leave slub_debug/page_owner alone, only cap CPUs")
+    ap.add_argument("--keep-panel", action="store_true",
+                    help="leave console=tty0 so the framebuffer is up for /init to draw")
     args = ap.parse_args()
 
     data = bytearray(open(args.src, "rb").read())
@@ -99,7 +101,12 @@ def patch(argv):
     print(f"  bootargs at {start:#x}..{end:#x} ({end - start} bytes)")
     print(f"  before: {original.strip()}")
 
-    edits = EDITS if not args.keep_debug else EDITS[:1]
+    if args.keep_debug:
+        edits = EDITS[:1]
+    elif args.keep_panel:
+        edits = [e for e in EDITS if e[0] != "console=tty0"]
+    else:
+        edits = EDITS
     applied = 0
     for needle, repl in edits:
         assert len(needle) == len(repl), f"{needle!r} changes string length"

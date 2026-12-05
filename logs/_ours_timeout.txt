@@ -1,0 +1,2 @@
+run /system/bin/toybox tail -n 400 /proc/ccci_dump
+--- run /system/bin/toybox ---

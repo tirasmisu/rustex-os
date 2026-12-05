@@ -1,0 +1,31 @@
+Traceback (most recent call last):
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtk.py", line 357, in <module>
+    sys.exit(main() or 0)
+             ~~~~^^
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtk.py", line 353, in main
+    return mtk.run(parser)
+           ~~~~~~~^^^^^^^^
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\mtk_main.py", line 463, in run
+    da_handler.handle_da_cmds(mtk, cmd, self.args)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\DA\mtk_da_handler.py", line 1502, in handle_da_cmds
+    mtk.daloader.shutdown(bootmode=bootmode)
+    ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\DA\mtk_daloader.py", line 313, in shutdown
+    return self.da.shutdown(async_mode=0, dl_bit=0, bootmode=bootmode)
+           ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\DA\xflash\xflash_lib.py", line 835, in shutdown
+    status = self.status()
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\DA\xflash\xflash_lib.py", line 139, in status
+    hdr = self.usbread(4 + 4 + 4)
+  File "C:\Users\edu09\Documents\VortexOS\vendor\mtkclient\mtkclient\Library\Connection\seriallib.py", line 251, in usbread
+    self.device.timeout = read_timeout
+    ^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\edu09\AppData\Local\Programs\Python\Python313\Lib\site-packages\serial\serialutil.py", line 372, in timeout
+    self._reconfigure_port()
+    ~~~~~~~~~~~~~~~~~~~~~~^^
+  File "C:\Users\edu09\AppData\Local\Programs\Python\Python313\Lib\site-packages\serial\serialwin32.py", line 222, in _reconfigure_port
+    raise SerialException(
+        'Cannot configure port, something went wrong. '
+        'Original message: {!r}'.format(ctypes.WinError()))
+serial.serialutil.SerialException: Cannot configure port, something went wrong. Original message: PermissionError(13, 'A device attached to the system is not functioning.', None, 31)

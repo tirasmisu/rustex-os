@@ -194,6 +194,9 @@ def main():
                     help="bytes per DA session (default 1 MiB)")
     ap.add_argument("--hours", type=float, default=8.0)
     ap.add_argument("--verify-only", action="store_true")
+    ap.add_argument("--only", default=None,
+                    help="comma-separated chunk offsets to touch (hex ok), e.g. "
+                         "0x600000,0x700000; skips every other chunk")
     args = ap.parse_args()
 
     image = open(args.image, "rb").read()
@@ -218,6 +221,13 @@ def main():
     kill("charge-watchdog")
     end = time.monotonic() + args.hours * 3600
     pending = list(range(0, end_used, args.chunk))
+    if args.only:
+        want_offsets = [int(x, 0) for x in args.only.split(",") if x.strip()]
+        unknown = [o for o in want_offsets if o not in pending]
+        if unknown:
+            sys.exit(f"--only names offsets that are not chunk starts: "
+                     f"{[hex(o) for o in unknown]}")
+        pending = sorted(want_offsets)
     passes = 0
     while pending and time.monotonic() < end:
         passes += 1

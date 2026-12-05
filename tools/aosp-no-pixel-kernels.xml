@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Exclude Pixel kernel prebuilts from the AOSP 11 sync.
+
+  Why: device/google/{bonito,coral,crosshatch}-kernel fail to check out on this
+  host ("Cannot initialize work tree"), and repo's fail fast mode turns that into
+  a dead sync. They are prebuilt kernels for Pixel devices; this project targets
+  a generic arm32 build (aosp_arm) for an MT6739 phone, so nothing here is needed.
+
+  Dropping them costs nothing and saves several GB.
+
+  Note: XML comments may not contain a double hyphen, so the flag is described
+  rather than spelled out here.
+-->
+<manifest>
+  <remove-project name="device/google/bonito-kernel" />
+  <remove-project name="device/google/coral-kernel" />
+  <remove-project name="device/google/crosshatch-kernel" />
+</manifest>

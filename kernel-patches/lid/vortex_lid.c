@@ -50,11 +50,48 @@
 
 struct vortex_lid {
 	struct device *dev;
+	struct pinctrl *pctl;
+	struct pinctrl_state *cfg;
 	void __iomem *base;
 	void __iomem *di_reg;
 	u32 mask;
 	int gpio;
+	struct delayed_work remux_work;
 };
+
+/* Put the pad back the way the driver wants it.
+ *
+ * Selecting the state once in probe is not enough on this platform: the pin is
+ * also an EINT source in the device tree, and the vendor pinctrl stack restores
+ * saved EINT pin configuration around suspend. That restore can put the mux back
+ * to what it was before probe - an unconfigured pin, with no pull-up, on a line
+ * the sensor only pulls down - after which "lid" reads 0 no matter what the
+ * magnet does.
+ *
+ * Deliberately not wired to the PM callbacks. Doing this from .resume hung the
+ * kernel: pinctrl_select_state() reaches into the pin controller, a separate
+ * device still part-way through its own resume, and the machine never came back.
+ * Userspace re-asserts it through the remux attribute instead, and a one-shot
+ * retry a few seconds after probe covers the boot path.
+ */
+static int lid_apply_pin(struct vortex_lid *lid)
+{
+	int ret = pinctrl_select_state(lid->pctl, lid->cfg);
+
+	if (ret)
+		dev_warn(lid->dev, "pin_cfg failed: %d\n", ret);
+	return ret;
+}
+
+static void lid_remux_work(struct work_struct *w)
+{
+	struct vortex_lid *lid =
+		container_of(to_delayed_work(w), struct vortex_lid, remux_work);
+
+	lid_apply_pin(lid);
+	dev_info(lid->dev, "re-applied pin_cfg, level %d\n",
+		 !!(readl(lid->di_reg) & lid->mask));
+}
 
 /*
  * Read the pin number out of pinctrl-1, whose child pins_cmd_dat carries the
@@ -125,9 +162,30 @@ static ssize_t banks_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(banks);
 
+/* Re-apply the pin configuration on demand.
+ *
+ * Bring-up lever and the fallback if some future code path clobbers the pad
+ * again: writing anything here puts the mux and pull-up back and reports the
+ * level that followed.
+ */
+static ssize_t remux_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct vortex_lid *lid = dev_get_drvdata(dev);
+	int ret = lid_apply_pin(lid);
+
+	if (ret)
+		return ret;
+	dev_info(dev, "remuxed, level %d\n",
+		 !!(readl(lid->di_reg) & lid->mask));
+	return count;
+}
+static DEVICE_ATTR_WO(remux);
+
 static struct attribute *lid_attrs[] = {
 	&dev_attr_lid.attr,
 	&dev_attr_banks.attr,
+	&dev_attr_remux.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(lid);
@@ -182,6 +240,8 @@ static int lid_probe(struct platform_device *pdev)
 
 	lid->dev = &pdev->dev;
 	lid->gpio = pin;
+	lid->pctl = pctl;
+	lid->cfg = cfg;
 	lid->base = devm_ioremap(&pdev->dev, res.start, resource_size(&res));
 	if (!lid->base) {
 		dev_err(&pdev->dev, "cannot map %pR\n", &res);
@@ -193,6 +253,8 @@ static int lid_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, lid);
 
+	INIT_DELAYED_WORK(&lid->remux_work, lid_remux_work);
+
 	ret = devm_device_add_groups(&pdev->dev, lid_groups);
 	if (ret) {
 		dev_err(&pdev->dev, "cannot add attributes: %d\n", ret);
@@ -201,6 +263,16 @@ static int lid_probe(struct platform_device *pdev)
 
 	dev_info(&pdev->dev, "gpio %d at %pR, level %d\n", pin, &res,
 		 !!(readl(lid->di_reg) & lid->mask));
+
+	schedule_delayed_work(&lid->remux_work, 3 * HZ);
+	return 0;
+}
+
+static int lid_remove(struct platform_device *pdev)
+{
+	struct vortex_lid *lid = platform_get_drvdata(pdev);
+
+	cancel_delayed_work_sync(&lid->remux_work);
 	return 0;
 }
 
@@ -212,6 +284,7 @@ MODULE_DEVICE_TABLE(of, lid_of_match);
 
 static struct platform_driver lid_driver = {
 	.probe	= lid_probe,
+	.remove	= lid_remove,
 	.driver	= {
 		.name		= LID_NAME,
 		.of_match_table	= lid_of_match,

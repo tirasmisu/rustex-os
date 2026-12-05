@@ -111,6 +111,40 @@ vbmeta_a          : 0x800000
 nvram             : 0x500000
 ```
 
+## Reaching fastboot from inside this OS (v214, measured)
+
+No button combination needed, and no framework. Two ways, both landing in the
+same 9 seconds on the handset:
+
+- Console: `fb` (aliases `bootloader`, `fastboot`).
+- UI: System screen, row 2.
+
+The mechanism is `reboot(LINUX_REBOOT_CMD_RESTART2, "bootloader")` — the same
+request `adb reboot bootloader` makes. Measured twice: `fb` from the console and
+the phone answered `fastboot devices` after 9 s, no keys held.
+
+**What does not work, and why (do not re-invent it):** writing a Bootloader
+Control Block command into `para`. This got built twice (v212, v213) and both
+premises were wrong:
+
+1. LK's string table does contain `boot-fastboot` at 0x74804, right next to the
+   `misc` literal and the log `[%s] Set misc partition to 0x%08x`. That is dead
+   code here: LK resolves the partition by the name `misc`, and this board has
+   **46 partitions and none of them is misc**.
+2. The BCB really does live in `para` (`mmcblk0p2`) — `para.live.bin` starts with
+   `bootonce-bootloader`, the string AOSP's init writes for `reboot bootloader`,
+   and the second 2048-byte slot at 0x800 holds MTK's `BCAB` block. But writing
+   `boot-fastboot` there and rebooting still booted the OS, with the command
+   intact in the partition afterwards. An armed BCB cannot survive a boot that
+   did not go to fastboot, so LK never read it.
+
+The `para` node is still created, for a different reason: offset 0x20000 holds
+MTK's `ENV_v1` boot environment (plain text), which includes
+`md1_ccb_cap_gear=2` and `md1_ccb_gear_list=1(2,20);2(2,10);3(0,0);11(2,2)` —
+the modem's CCB capability gear. **Never write to this partition**; read only.
+`build/para-clean.bin` is a full 512 KiB image with the BCB slot zeroed, for the
+case where some future experiment arms it.
+
 ## If it ever hangs
 
 - **Stuck on "entering fastboot mode"**: hold Power ~10 s. This unit's fastboot

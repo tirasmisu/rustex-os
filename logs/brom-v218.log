@@ -1,0 +1,75 @@
+[1/3] no adb device; assuming the phone is already in download mode
+[2/3] waiting up to 240s for the preloader and handshaking
+      >>> UNPLUG the cable, hold Power ~20s, then PLUG IT BACK IN <<<
+    handshake OK on COM6
+[3/3] mtkclient w boot_a C:\Users\edu09\Documents\VortexOS\build\boot_A.v218.img
+DeviceClass - Detected 0xe8d:0x2000 device at: COM6
+Preloader - Status: Waiting for PreLoader VCOM, please reconnect mobile/iot device to brom mode
+DeviceClass - Detected 0xe8d:0x2000 device at: COM6
+Preloader - Detected regular mode !
+Preloader - 	CPU:			MT6739/MT6731/MT8765()
+Preloader - 	HW version:		0x0
+Preloader - 	WDT:			0x10007000
+Preloader - 	Uart:			0x11002000
+Preloader - 	Brom payload addr:	0x100a00
+Preloader - 	DA payload addr:	0x201000
+Preloader - 	CQ_DMA addr:		0x10212000
+Preloader - 	Var1:			0xb4
+Preloader - Disabling Watchdog...
+Preloader - HW code:			0x699
+Preloader - Target config:		0x0
+Preloader - 	SBC enabled:		False
+Preloader - 	SLA enabled:		False
+Preloader - 	DAA enabled:		False
+Preloader - 	SWJTAG enabled:		False
+Preloader - 	EPP_PARAM at 0x600 after EMMC_BOOT/SDMMC_BOOT:	False
+Preloader - 	Root cert required:	False
+Preloader - 	Mem read auth:		False
+Preloader - 	Mem write auth:		False
+Preloader - 	Cmd 0xC8 blocked:	False
+Preloader - Get Target info
+Preloader - 	HW subcode:		0x8a00
+Preloader - 	HW Ver:			0xcc00
+Preloader - 	SW Ver:			0x2
+Preloader - ME_ID:			188026749940F37EAC468D09B40B277A
+Preloader - SOC_ID:			0BFF69F8A9E3C75ED5BC7BB16836325BC309892E784D97B0F023A9D3CA6B12AA
+DaHandler - Device is unprotected.
+DaHandler - Device is in Preloader-Mode.
+DAXFlash - Uploading xflash stage 1 from MTK_DA_V5.bin
+XFlashExt - Patching da1 ...
+Mtk - Patched "Patched loader msg" in preloader
+Mtk - Patched "hash_check" in preloader
+Mtk - Patched "Patched loader msg" in preloader
+Mtk - Patched "get_vfy_policy" in preloader
+XFlashExt - Patching da2 ...
+XFlashExt - Security check patched
+XFlashExt - DA version anti-rollback patched
+XFlashExt - SBC patched to be disabled
+XFlashExt - Register read/write not allowed patched
+DAXFlash - Successfully uploaded stage 1, jumping ..
+Preloader - Jumping to 0x200000
+Preloader - Jumping to 0x200000: ok.
+DAXFlash - Successfully received DA sync
+DAXFlash - Uploading stage 2...
+DAXFlash - Upload data was accepted. Jumping to stage 2...
+DAXFlash - Boot to succeeded.
+DAXFlash - Successfully uploaded stage 2
+DAXFlash - DA SLA is disabled
+DAXFlash - EMMC FWVer:      0x0
+DAXFlash - EMMC ID:         QE63MB
+DAXFlash - EMMC CID:        150100514536334d42037e6d9dae16d1
+DAXFlash - EMMC Boot1 Size: 0x400000
+DAXFlash - EMMC Boot2 Size: 0x400000
+DAXFlash - EMMC GP1 Size:   0x0
+DAXFlash - EMMC GP2 Size:   0x0
+DAXFlash - EMMC GP3 Size:   0x0
+DAXFlash - EMMC GP4 Size:   0x0
+DAXFlash - EMMC RPMB Size:  0x1000000
+DAXFlash - EMMC USER Size:  0x3ab400000
+DAXFlash - Starting DA extensions ...
+DAXFlash - Extensions were accepted. Jumping to extensions...
+DAXFlash - Boot to succeeded.
+DAXFlash - DA Extensions successfully added at 0x4fff0000
+Done |█---------| 8.3% Write: (0x200000/0x1800000),0.00 MB/sProgress: |██--------| 16.7% Write: (0x400000/0x1800000), 181.62 KB/s 01m:52s left Progress: |██--------| 25.0% Write: (0x600000/0x1800000), 90.62 KB/s 02m:15s left Progress: |███-------| 33.3% Write: (0x800000/0x1800000), 90.62 KB/s 02m:15s left Progress: |████------| 41.7% Write: (0xA00000/0x1800000), 90.52 KB/s 02m:06s left Progress: |█████-----| 50.0% Write: (0xC00000/0x1800000), 90.58 KB/s 01m:52s left Progress: |██████----| 58.3% Write: (0xE00000/0x1800000), 90.6 KB/s 01m:36s left Progress: |███████---| 66.7% Write: (0x1000000/0x1800000), 90.77 KB/s 01m:19s left Progress: |████████--| 75.0% Write: (0x1200000/0x1800000), 90.61 KB/s 60s left Progress: |████████--| 83.3% Write: (0x1400000/0x1800000), 90.62 KB/s 40s left Progress: |█████████-| 91.7% Write: (0x1600000/0x1800000), 90.54 KB/s 20s left Progress: |██████████| 100.0% Write: (0x1800000/0x1800000), 90.63 KB/s  
+Wrote C:\Users\edu09\Documents\VortexOS\build\boot_A.v218.img to sector 596096 with sector count 49152.
+waiting for the phone to return to Android...

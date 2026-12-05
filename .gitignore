@@ -37,3 +37,44 @@ shots/
 
 # Rust build output
 os/target/
+
+# Local handoff notes for the next agent session: per-device state, serial
+# numbers, partition hashes, what is currently flashed. Useful locally, wrong
+# for anyone else, and not something to publish.
+#
+# The *.local.md pattern covers any future notes of the same kind, so this does
+# not need editing again to stay out of git.
+*.local.md
+
+# Bench scratch: console transcripts, flash logs, bench screenshots. The ones
+# worth keeping are filed in logs/ with a name that says what they are.
+/*.log
+/*.txt
+/*.png
+/*.json
+
+# Build outputs from the tools
+/out/
+
+# Device dumps. The full backups (195 MB), the extracted kernel tree (36 MB) and
+# the vendor .so files are too large to version, and some carry per-device radio
+# calibration. The decoded summary that *is* worth keeping is already tracked.
+device-dump/
+!device-dump/device-dump.txt
+
+# Desktop emulator: emu/src is real source, emu/target is build output.
+emu/target/
+
+# Scratch analysis scripts from the bench. Hundreds of one-off probes; the
+# conclusions they produced live in docs/ and the durable tooling does not
+# start with an underscore.
+tools/_*
+*.bak
+
+# Windows reserves CON/PRN/AUX/NUL as device names, so git cannot index a file
+# called con.txt at all. This one is a scratch console capture.
+logs/con.txt
+
+# A kernel image at the repo root is a build artifact, not source: the canonical
+# one lives in build/kernel.v196.img and is hash-pinned by tools/mk-v*.sh.
+zImage

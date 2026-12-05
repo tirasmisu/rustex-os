@@ -1,0 +1,36 @@
+cat /sys/kernel/ccci/version => 6
+cat /sys/kernel/ccci/kcfg_setting => [modem num]:1
+[modem en]:1-0-0-0-0
+[MTK_ECCCI_C2K]:1
+[ccci_drv_ver]:V2
+[MTK_MD_CAP]:12
+total:87
+cat /sys/kernel/ccci/lk_md => LK Load MD:[Enabled](0x00000001)
+LK load MD success!
+cat /sys/kernel/ccci/mdsys1 => cat: empty or unreadable
+cat /sys/kernel/ccci/md1_postfix => 1_ulwctg_n
+VX 173s cap=50 V=3985 I=0 cc=1473000 t=250 Charging
+cat /sys/kernel/ccci/ft_info => ft_inf_ver:1
+cat /sys/kernel/ccci/md_chn => 20261124-04:09:16.988934 [    4.458640] (2)[338:ccci_mdinit]md0: port ccci_ioctl0 close close by ccci_mdinit rx_len=0 empty=1, clear_cnt=0, drop=0, usagecnt=0
+20261124-04:09:16.990665 [    4.460371] (2)[338:ccci_mdinit]md0: critical user check: 0x0
+20261124-04:09:20.601075 [    8.070781] (1)[203:ccci_fsm1]md0:MD exception HIF 0
+20261124-04:09:20.633215 [    8.102920] (2)[203:ccci_fsm1]md0:MD exception HIF 2
+20261124-04:09:20.633972 [    8.103678] (2)[203:ccci_fsm1]md0:MD exception HIF 3
+20261124-04:09:21.47
+cat /sys/kernel/ccci/debug => 3
+cat /sys/kernel/ccci/dump_max => For dump buf [0]
+  init:8192
+  bootup:17558
+  normal:8171
+  repeat:11569
+  reg_dump:491240
+  history:20045
+  register:0
+For dump buf [1]
+  init:0
+  bootup:0
+  normal:0
+  repeat:0
+  reg_dump:0
+  history:0
+  register:0

@@ -1,0 +1,15 @@
+fsdwatch 25
+fsdwatch: triggering the modem, sampling ccci_fsd
+  t+0ms syscall: 0 0xb 0xb6d9a000 0xd94 0x0 0xb 0x20 0xbec27bb0 0xb673aadc
+[D] M: check_user_load, is eng (module/mdagent/volte_imsm_93/src/volte_imsm.c:401)
+[D] M: volte_imsm (module/mdagent/volte_imsm_93/src/volte_imsm.c:98)
+[D] M: MSGQ_Init : msg_queue = 0xb6dc6000 (module/mdagent/volte_imsm_93/src/volte_imsm.c:157)
+[D] M: monitor_wifi_tech: enter (module/mdagent/volte_imsm_93/src/wireless.c:444)
+[D] M: MSGQ_Init : msg_queue = 0xb6dc6028 (module/mdagent/volte_imsm_93/src/volte_imsm.c:157)
+[D] M: send CTRL_CMD_GETFAMILY (module/mdagent/volte_imsm_93/src/wireless.c:463)
+[D] M: MSGQ_Init : msg_queue = 0xb6dc6050 (module/mdagent/volte_imsm_93/src/volte_imsm.c:157)
+[D] M: nl80211_id = 19, scan_grp_id = 3 (module/mdagent/volte_imsm_93/src/wireless.c:477)
+[D] M: MSGQ_Init : msg_queue = 0xb6dc6078 (module/mdagent/volte_imsm_93/src/volte_imsm.c:157)
+[D] M: sim_id = 0, local sim_id = 0 (module/mdagent/volte_imsm_93/src/imsm_handler.c:5997)
+[D] M: sim_id = 0 event queue = 0xb6dc6000 (module/mdagent/volte_imsm_93/src/imsm_handler.c:6002)
+[D] M: INIT [0][0] (module/mdagent/volte_imsm_93/src/imsm_handler.c:6006)

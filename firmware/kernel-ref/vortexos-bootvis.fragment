@@ -1,0 +1,17 @@
+# VortexOS boot-visibility fragment.
+#
+# The stock cmdline already says "console=tty0", but the stock kernel has no
+# VT and no fbcon, so tty0 is a null device and the panel stays black from
+# power-on until Android's boot animation. Enable the virtual terminal and the
+# framebuffer console so the kernel's own boot log is drawn on the LCD, and
+# append a loglevel to the bootloader's cmdline (LK supplies the rest).
+#
+# CONFIG_CMDLINE_FROM_BOOTLOADER is swapped for CMDLINE_EXTEND so LK's
+# arguments still win for everything we do not set.
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE_DETECT_PRIMARY=y
+CONFIG_CMDLINE="loglevel=7"
+CONFIG_CMDLINE_EXTEND=y
+# CONFIG_CMDLINE_FROM_BOOTLOADER is not set

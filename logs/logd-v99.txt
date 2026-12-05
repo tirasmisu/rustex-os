@@ -1,0 +1,11 @@
+cat /tmp/logd.log
+[?] ck: [Box]VoLTE Stack is launched (module/volte//volte_stack/src/volte_stack.c:124)
+[?] ck: capset OK in volte_stack/volte_stack.c (module/volte//volte_stack/src/volte_stack.c:115)
+[?] ck: flush ipsec SA&SP (module/volte//volte_stack/src/volte_stack.c:142)
+[W] tlink receive msg status:20
+: 
+[W] ceive netlink message: 00000020 0x00000003 0x00000002
+: 
+[I] ush_SA_SP_exist_xfrm <0 done: 
+[?] ck: [SIP] enter sip_init. MOD_SIP:65 (module/volte//volte_stack/src/sip/sip_main.c:227)
+[D] : create soc task, pid : 

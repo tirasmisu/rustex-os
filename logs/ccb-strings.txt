@@ -1,0 +1,76 @@
+strings /proc/vx_ccb 0 12582912
+0x179838   Eh)(@
+0x179cb6   b(BD [
+0x17ba71  @@#AHB)
+0x17c751  l@ @!@"@
+0x17e3b5   BD1! 
+0x17eae4   j A@@@
+0x17f1f0  "h `$ 
+0x17f677   @   8
+0x17fe2b  X`@  $
+0x17ffb0  `@<P(8
+0x18616e  H@@H h
+0x188a05  @H!IB 
+0x18b15b  @` BH 
+0x18d4cd  @""Ah$
+0x18ebf9  ,@(,A1 1
+0x18eda1  ,0 @A 
+0x194dff  T@$ "@
+0x1956df    @ AQ
+0x199916  BT0D\I
+0x1aab51  $D0DDX
+0x1abd11  @ @P)@ 
+0x1acbd8   @# @(
+0x1b15b0   P !HD
+0x1b4e56  " @  P
+0x1b50bf  " @B@@
+0x1bf7f0  &@  B@
+0x1c0c4e   D@0(D
+0x1c12ef  P )@H!
+0x1c6ddc  @! Q%D
+0x1c9225  T@@$@L
+0x1ca699  P@@@!B
+0x1d00cf  @b@( H
+0x1d0ad3  @4@Ii`
+0x1d0c8f  (B@( $@
+0x1d231a  @ @@(@
+0x1d2a71  j@1ABP
+0x1d839e   !1$@2
+0x1da62f   ,@B  
+0x1de951  @4@`KH
+0x1debd2  X@@@ +
+0x1e3c89  d  0@(
+0x1e6fa9  A @H !@`
+0x1eaaae   @@ @ 
+0x1ec3c3  $ @B@@
+0x1ee3c9  D1$B @
+0x1f56a1   b!(  
+0x1f988f  D!d )@
+0x1f9a0e  P `A @
+0x1f9b50   $`D(B
+0x1fb4f0  #B K `
+0x1fd4b6   P BH 
+strings: 51 runs
+VX 173s cap=50 V=3656 I=0 cc=1473000 t=250 Charging
+VX 183s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 193s cap=50 V=3666 I=0 cc=1473000 t=250 Charging
+VX 203s cap=50 V=3665 I=0 cc=1473000 t=250 Charging
+VX 213s cap=50 V=3664 I=0 cc=1473000 t=250 Charging
+VX 224s cap=50 V=3666 I=0 cc=1473000 t=250 Charging
+VX 234s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 244s cap=50 V=3666 I=0 cc=1473000 t=250 Charging
+VX 254s cap=50 V=3664 I=0 cc=1473000 t=250 Charging
+VX 264s cap=50 V=3662 I=0 cc=1473000 t=250 Charging
+VX 274s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 284s cap=50 V=3664 I=0 cc=1473000 t=250 Charging
+VX 294s cap=50 V=3664 I=0 cc=1473000 t=250 Charging
+VX 304s cap=50 V=3661 I=0 cc=1473000 t=250 Charging
+VX 314s cap=50 V=3662 I=0 cc=1473000 t=250 Charging
+VX 324s cap=50 V=3661 I=0 cc=1473000 t=250 Charging
+VX 334s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 344s cap=50 V=3661 I=0 cc=1473000 t=250 Charging
+VX 354s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 364s cap=50 V=3662 I=0 cc=1473000 t=250 Charging
+VX 374s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 385s cap=50 V=3663 I=0 cc=1473000 t=250 Charging
+VX 395s cap=50 V=3660 I=0 cc=1473000 t=250 Charging

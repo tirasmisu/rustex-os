@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Build a gzipped cpio (newc) ramdisk containing our own /init.
+"""Build a cpio (newc) ramdisk containing our own /init.
 
 The kernel's rootfs is whatever this archive holds, and it executes /init from
 it. So a ramdisk with exactly one executable in it is a complete, if extremely
 minimal, Android-free userspace.
+
+The archive is written *uncompressed* on purpose -- see the note near the write
+at the end of main(): this kernel rejected a gzip stream with "read error",
+which made it treat the initrd as an old-style RAM disk and panic.
 
 Only what PID 1 needs to start is included. /proc, /sys, /dev and /tmp are made
 as directory entries so they exist before mount(2) runs and so the archive looks
@@ -12,7 +16,7 @@ them at startup.
 
 Usage:
     python tools/mk-init-ramdisk.py --init os/target/.../vortex-init \
-                                    --out build/ramdisk-init.cpio.gz
+                                    --out build/ramdisk-init.cpio
 """
 import argparse
 import gzip
@@ -48,6 +52,28 @@ def entry(name, mode, data=b"", ino=1, nlink=1, rdevmajor=0, rdevminor=0):
     return out
 
 
+def check_static_elf(path, blob):
+    """Refuse a binary that cannot be PID 1 or the UI in an empty rootfs."""
+    if blob[:4] != b"\x7fELF":
+        sys.exit(f"{path} is not an ELF file")
+    if blob[4] != 1:
+        sys.exit(f"{path} is not a 32-bit ELF (class {blob[4]})")
+    if struct.unpack_from("<H", blob, 18)[0] != 40:
+        sys.exit(f"{path} is not ARM (e_machine "
+                 f"{struct.unpack_from('<H', blob, 18)[0]})")
+    phoff, = struct.unpack_from("<I", blob, 0x1C)
+    phentsize, phnum = struct.unpack_from("<HH", blob, 0x2A)
+    if not phoff or not phnum:
+        sys.exit(f"{path} has no program headers; not loadable")
+    for i in range(phnum):
+        p_type, = struct.unpack_from("<I", blob, phoff + i * phentsize)
+        if p_type == 3:
+            sys.exit(f"{path} has PT_INTERP: it is dynamically linked and "
+                     "would fail to start in an empty rootfs")
+        if p_type == 2:
+            sys.exit(f"{path} has PT_DYNAMIC: it needs a dynamic loader")
+
+
 def trailer():
     return entry("TRAILER!!!", 0, b"", ino=0, nlink=1)
 
@@ -58,37 +84,27 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--ramdisk-name", default="init",
                     help="name of the PID 1 binary inside the archive")
+    ap.add_argument("--ui", default=None,
+                    help="static ARM binary started by init as /vortex")
+    ap.add_argument("--chime", default=None,
+                    help="directory of flip_open.wav/flip_close.wav for /chime")
+    ap.add_argument("--player", default=None,
+                    help="static ARM PCM player installed as /chime/vxplay")
+    ap.add_argument("--vxsuper", default=None,
+                    help="static ARM binary installed as /vxsuper (maps the "
+                         "logical partitions inside the super partition)")
+    ap.add_argument("--gzip", action="store_true",
+                    help="compress with gzip (default is a plain, uncompressed cpio)")
     args = ap.parse_args()
 
     if not os.path.isfile(args.init):
         sys.exit(f"missing init binary: {args.init}")
     blob = open(args.init, "rb").read()
-
-    # Guard against the mistakes that would waste a flash: a dynamically linked
-    # binary finds no loader in an empty rootfs and dies before printing anything.
-    #
-    # Program headers are not the signal -- every binary has PT_LOAD segments.
-    # The signal is the presence of PT_INTERP (a request for an ELF interpreter)
-    # or PT_DYNAMIC (a need for runtime relocation), neither of which exists in
-    # an empty ramdisk.
-    if blob[:4] != b"\x7fELF":
-        sys.exit(f"{args.init} is not an ELF file")
-    if blob[4] != 1:
-        sys.exit(f"{args.init} is not a 32-bit ELF (class {blob[4]})")
-    if struct.unpack_from("<H", blob, 18)[0] != 40:
-        sys.exit(f"{args.init} is not ARM (e_machine "
-                 f"{struct.unpack_from('<H', blob, 18)[0]})")
-    phoff, = struct.unpack_from("<I", blob, 0x1C)
-    phentsize, phnum = struct.unpack_from("<HH", blob, 0x2A)
-    if not phoff or not phnum:
-        sys.exit(f"{args.init} has no program headers; not loadable")
-    for i in range(phnum):
-        p_type, = struct.unpack_from("<I", blob, phoff + i * phentsize)
-        if p_type == 3:
-            sys.exit(f"{args.init} has PT_INTERP: it is dynamically linked and "
-                     "would fail to start in an empty rootfs")
-        if p_type == 2:
-            sys.exit(f"{args.init} has PT_DYNAMIC: it needs a dynamic loader")
+    check_static_elf(args.init, blob)
+    ui = None
+    if args.ui:
+        ui = open(args.ui, "rb").read()
+        check_static_elf(args.ui, ui)
 
     out = bytearray()
     out += entry(".", 0o040755, ino=1, nlink=3)
@@ -101,17 +117,52 @@ def main():
     out += entry(args.ramdisk_name, 0o100755, data=blob, ino=6)
     out += entry("init.rc", 0o100644, data=b"# unused: vortex-init is PID 1\n",
                  ino=7)
+    if ui is not None:
+        out += entry("vortex", 0o100755, data=ui, ino=8)
+    if args.chime:
+        out += entry("chime", 0o040755, ino=9, nlink=2)
+        for i, name in enumerate(("flip_open.wav", "flip_close.wav")):
+            path = os.path.join(args.chime, name)
+            if not os.path.isfile(path):
+                sys.exit(f"missing chime asset: {path}")
+            out += entry("chime/" + name, 0o100644,
+                         data=open(path, "rb").read(), ino=10 + i)
+        if args.player:
+            player = open(args.player, "rb").read()
+            check_static_elf(args.player, player)
+            out += entry("chime/vxplay", 0o100755, data=player, ino=12)
+    if args.vxsuper:
+        blob = open(args.vxsuper, "rb").read()
+        check_static_elf(args.vxsuper, blob)
+        out += entry("vxsuper", 0o100755, data=blob, ino=13)
     out += trailer()
 
-    # gzip: the kernel sniffs the magic and decompresses a compressed cpio.
-    # mtime=0 keeps the archive byte-identical across builds, so a rebuild that
-    # changes nothing produces the same sha256 and can be detected as a no-op.
-    with gzip.GzipFile(args.out, "wb", compresslevel=9, mtime=0) as f:
-        f.write(out)
+    # Uncompressed by default, and that is not a style choice. This device's
+    # kernel refused a perfectly valid gzip cpio with
+    #
+    #   rootfs image is not initramfs (read error); looks like an initrd
+    #
+    # then fell back to mounting the initrd as a RAM disk, found no filesystem in
+    # it, and panicked ("VFS: Unable to mount root fs on unknown-block(1,0)").
+    # A plain cpio carries its own 070701 magic, so the unpacker never has to
+    # decompress anything and that failure mode cannot happen. --gzip exists for
+    # comparison only.
+    if args.gzip:
+        # mtime=0 keeps the archive byte-identical across builds, so a rebuild
+        # that changes nothing produces the same sha256 and is detectable.
+        with gzip.GzipFile(args.out, "wb", compresslevel=9, mtime=0) as f:
+            f.write(out)
+        form = "gzip"
+    else:
+        open(args.out, "wb").write(out)
+        form = "raw cpio"
 
-    print(f"init      {args.init}  ({len(blob):,} bytes)")
+    # Report init's real size. `blob` is reused for vxsuper below, so printing
+    # len(blob) here claimed init was 626 KB when it was 292 KB -- a build log
+    # that misreports the one file it exists to verify.
+    print(f"init      {args.init}  ({os.path.getsize(args.init):,} bytes)")
     print(f"cpio      {len(out):,} bytes ({len(out)//512} x 512)")
-    print(f"wrote     {args.out}  ({os.path.getsize(args.out):,} bytes gz)")
+    print(f"wrote     {args.out}  ({os.path.getsize(args.out):,} bytes, {form})")
 
 
 if __name__ == "__main__":

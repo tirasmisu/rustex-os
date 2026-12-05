@@ -1,0 +1,15 @@
+mdboot raw
+  ports: fs=-1 at=-1 mdlog=-1 mon=-1 ipc=9 ccb=-1/-1/-1
+  state: EXCEPTION
+  do_md_rst -> 0
+  boot: md1:1 | md2:n/a | md3:n/a | md4:n/a | md5:n/a
+  after reset: gated
+  get_md_type skipped after reset
+  boot data: sbp=7 mdl=983040
+  set_boot_data -> 0
+  do_start_md -> 0
+  mdlog after start: 10
+  [0s] md1 -> gated
+  [0s] md1 -> wait-hs2
+hex /dev/ccci_fs 0 64
+cat /sys/kernel/ccci/boot

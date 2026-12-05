@@ -1,0 +1,240 @@
+# Status
+
+The single source of truth for what works, what does not, what is next, and what
+has already been disproven. Everything here was measured on the handset. Where a
+number is given, it came from the console, not from a guess.
+
+Last verified: **v286** (`build/boot_A.v286.img`) on 2026-12-05.
+
+---
+
+## 1. What works
+
+### 1.1 The OS boots and owns the phone
+
+`vortex-init` is PID 1 from the ramdisk. Android never starts. The boot path:
+
+```
+bootloader (LK) -> kernel 4.14.186 -> /init (ours) -> vxsuper maps super
+  -> mounts /system + /vendor read-only (for the vendor telephony blobs only)
+  -> property area, servicemanager, hwservicemanager
+  -> console gadget (USB CDC-ACM), UI process, chamfer frames
+  -> modem stage: ccci_fsd, ccci_rpcd, ccci_mdinit -> md1:4
+  -> gsm0710muxd (basic) -> /dev/radio/atci1 + pttyims
+  -> IMS daemons (volte_md_status, volte_imcb, volte_stack, volte_ua, volte_imsm_93)
+  -> radio sequence: CFUN=1, polls, APN/IMS bring-up, PDN staging
+  -> bearer keeper holds the AT channel for the life of the boot
+```
+
+### 1.2 Display
+
+Our own kernel ioctl, triple-buffered flip, ~50 fps. Main panel 240×320 and the
+hinge panel 128×128 are both ours (`src/main.rs`, `src/sub.rs`, `src/ui.rs`).
+`/vortex` on the image is hash-pinned so a rebuild cannot silently change it.
+
+### 1.3 Input
+
+Numeric keypad and D-pad through `mtk-kpd`; the hinge through the hall sensor.
+**There is no touchscreen.** Every screen is reachable with 12 keys.
+
+### 1.4 Charging
+
+| Item | Measured |
+| --- | --- |
+| Current into the cell | **845 mA** (`current_now`) |
+| Switch state | `usb_unlimited=1`, ~800 mA on a PC port |
+| Percentage | tracks `charge_counter / charge_full` |
+| Temperature guard | back off to 500 mA at 45.0 °C, resume at 40.0 °C |
+
+The root cause of "charging is slow / stops" was in the **DTB**: `algorithm_name`
+was `LinearCharging`, which this kernel does not implement, so no watchdog kick
+happened and the PMIC stopped charging after 32 s. Changed to `SwitchCharging`
+(6 bytes, same length). `mk-v*.sh` now fails the build if it ever reads
+`LinearCharging` again.
+
+Open: `charge_counter` (`cc`) reads a constant negative `-29460` and never moves,
+while the percentage is derived from it correctly. Reported, not yet explained.
+
+### 1.5 Modem boot and registration
+
+```
+MD md1:4
++CPIN: READY
++CSQ: 10, 99
++CREG: 0,1
++COPS: 0,0,"AT&T...2",7
+```
+
+### 1.6 Packet data — IPv4 and IPv6, proven
+
+```
+AT+CGATT=1                        -> OK      attach poll 1 -> +CGATT: 1
+AT+CGDCONT=2,"IPV4V6","ims"       -> OK
+AT+CGACT=1,2                      -> OK      ims CGDCONT/CGACT: OK
+  IMS bearer cid=2 iface=ccmni2
+  default PDN cid=0 iface=ccmni0 staged=1
+```
+
+Then, from the console, no manual AT:
+
+```
+data: tcp 1.1.1.1:80              connect=0 wrote=52 read=96
+data: reply=[HTTP/1.0 301 Moved Permanently]
+data: path is up
+
+v6: local 2600:0381:c38b:6c3e:f4ef:bdff:feab:df0b/64
+v6: default_route=1
+v6: tcp 2606:4700:4700::1111:80   connect=0 read=96
+v6: reply=[HTTP/1.0 301 Moved Permanently]
+v6: path is up
+```
+
+This is real egress: a TCP handshake, a request written, and an HTTP status line
+read back, over both address families, on a bearer this OS activated itself.
+
+---
+
+## 2. What does not work yet
+
+### 2.1 IMS registration (SIP REGISTER)
+
+`v6` reports the discovered P-CSCF, but it does not answer an ICMPv6 echo:
+
+```
+v6: pcscf 2001:1890:01f8:208a::1:1 echo=0
+```
+
+`echo=0` is **not** a reachability verdict — carrier P-CSCFs routinely drop
+ICMPv6 while SIP/5060 is open. The `pcs` console command (v286) settles it with a
+TCP handshake on 5060/5061, which is the question SIP actually asks.
+
+### 2.2 VoLTE voice call
+
+Not started. Registration is the gate in front of it.
+
+### 2.3 SMS
+
+Radio is up and `+CMTI` is not yet parsed into the UI.
+
+---
+
+## 3. What is blocking a call, precisely
+
+### 3.1 The vendor stack does not take the P-CSCF from us
+
+Stock's chain is driven by **IMCB**, not by an address handed over on a socket:
+
+```
+modem IMS PDN  ->  IMSM (type 87, pcscf info num=N, network_id)
+               ->  IMCB msg_id=10051 (net name, network_id, MTU, P-CSCF list)
+               ->  IMCB msg_id=10011 (network change) to UA[3]
+               ->  Reg[0] pcscf_number = N  ->  UDP socket  ->  REGISTER
+```
+
+Writing `/tmp/ims-pcscf` is necessary bookkeeping but **nothing in the vendor
+stack consumes it**. IMCB can only build `10051` from the modem's own IMS PDN.
+
+That is why this is upstream of us:
+
+```
+logs/v285-boot-stage.txt:  no +EIMSPDN "notify", no +EIAREG
+MODEM-CALLS.md 13.23:      AP-side bearer up (+CGEV: ME PDN ACT 2) but
+                           IMSMMD still reports pdn_count=0, cause=31
+```
+
+An AP-side `CGACT` bearer does not produce the modem-side IMS attach that IMCB
+needs. That is the real remaining wall.
+
+### 3.2 What does NOT block a call
+
+Each of these was suspected and then ruled out by measurement:
+
+| Suspect | Verdict |
+| --- | --- |
+| `gsm0710muxd` framing / 128-byte wall | **false** — the full 218-byte `EAPNSET` is accepted in `-m basic` |
+| `-m advanced` needed for long commands | **false and harmful** — published zero channels, exited 8× |
+| IPv6 Router Advertisement / SLAAC broken | **false** — a global `2600:0381::/64` is acquired normally |
+| `Icmp6InRouterAdvertisements: 0` | consequence of a bearer that was never activated |
+| ccmni vendor contract / NetAgent / special ioctl | **false** — plain address staging carries both families |
+| `EAPNACT` returning 5873 means no carrier | **misread** — it means no carrier *attach*, which an ordering bug caused |
+| `volte_ua` single client slot | **not on the REG path** — IMCB owns it, and stock registered with that arrangement |
+| rild must run for REGISTER | **false** — it is not on the SIP path |
+
+### 3.3 The root cause that hid all of this
+
+rild was starting **concurrently** with the forked radio sequence and taking the
+AT channel. One mux channel has one read queue, so every reply went to rild:
+
+```
+at> AT+CSQ
+--- reply --- (nothing)
+at: no reply
+at: rild owns the AT channel; this exchange takes bytes out of its replies
+```
+
+`CFUN=1`, `CGATT=1`, `CGDCONT`, `CGACT` and the address staging therefore never
+ran, on every boot, while the logs looked like the modem was refusing. Fixed in
+v285: `start_modem` refuses to start rild while `/tmp/.radio-pid` exists, and the
+sequence withdraws that marker immediately before its own final `start_modem`
+call — so that call *is* the handover.
+
+Note this is a **deliberate trade**: `pdn_keeper` holds the single AT descriptor
+for the life of the boot to keep the bearer alive, so rild stays unstarted. It
+releases the port when a call needs it (`call_running()`).
+
+---
+
+## 4. Next gates, in order
+
+1. **`pcs`** — TCP handshake to the P-CSCF. Settles reachability in one command.
+   - If it connects: reachability is done, and the question becomes whether to
+     drive our own REGISTER or wait for modem-side IMS attach.
+   - If it times out identically to the echo: the P-CSCF is anchored to the IMS
+     PDN only, and a `/128` route pinned to `ccmni2` is futile because `ccmni2`
+     has no global address and never receives an RA. Do not build that route.
+2. **Modem-side IMS attach** — find what makes the baseband originate
+   `+EIMSPDN: "notify"` / `+EIAREG: ME ATTACH`. This is the true precondition for
+   the vendor IMS stack, and the one thing that cannot be worked around by
+   AP-side commands. Subscriber IMS provisioning is the current suspect.
+3. **SIP REGISTER** — then `+CIREG` should reach `2,1`.
+4. **VoLTE call** — then `ATD`/CLCC and the audio chain, which is already
+   verified at the mixer level (`Voice_MD1_PLayback` present, all five switches
+   flip and read back On).
+5. **SMS** — parse `+CMTI` into the UI.
+
+---
+
+## 5. The rule learned the hard way
+
+**A silent AT reply is not a modem refusal.** Before concluding anything about
+the modem, confirm who owns the AT channel:
+
+```
+rild            # NOT running, desired=0 ... owners_at=0
+pdnkeep         # is the keeper holding it
+```
+
+Five separate theories about framing, IPv6, and vendor contracts were built on
+top of "the modem ignored us". The modem was answering the whole time; someone
+else was reading it.
+
+The corollary is in `docs/MODEM-CALLS.md`: the disproven theories are kept, with
+the measurements that killed them, so they are not re-believed later.
+
+---
+
+## 6. Console commands that answer the important questions
+
+| Command | Question it answers |
+| --- | --- |
+| `data` | does IPv4 actually carry traffic? (real TCP + HTTP) |
+| `v6` | does IPv6? and what is the P-CSCF? |
+| `pcs` | is the P-CSCF reachable on 5060/5061? |
+| `rild` | is rild running, and who owns the AT channel? |
+| `pdnkeep` | is the bearer being kept alive, and is it up? |
+| `power` | battery, charge switch, per-daemon CPU |
+| `charge show` | charger state and the fast-charge switch, read back |
+| `boot-steps` | the breadcrumb trail of the boot, in order |
+| `at AT+CSQ` | one raw AT exchange |
+| `log` / `dmesg` | boot transcript / kernel ring |
+| `ps` | processes |

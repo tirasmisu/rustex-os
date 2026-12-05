@@ -1,0 +1,13 @@
+VX 93s cap=99 V=4401 I=2 cc=-29460 t=312 Charging
+=== ra ccmni2
+ra ccmni2
+ra: iface=ccmni2
+ra: pid=390
+=== child pid 390, waiting 3 s then reading its state
+=== /proc/390/syscall
+cat /proc/390/syscall
+cat: cannot open
+=== /proc/390/wchan
+cat /proc/390/wchan
+cat: cannot open
+VX 107s cap=100 V=4398 I=-73 cc=-29460 t=311 Charging

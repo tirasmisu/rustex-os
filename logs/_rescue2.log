@@ -1,0 +1,4 @@
+image : C:\Users\edu09\Documents\VortexOS\build\boot_A.v67.img
+sha256: 50b3ba7c58fc2a3d2bb657de13c9a684967877e940b3c55cc61dc5c3fb5ab6ec
+window: 600s -- unplug, hold Power ~20 s, plug back in
+

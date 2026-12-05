@@ -1,0 +1,25 @@
+--- mddiag ---
+fsm: --- begin /sys/kernel/ccci/boot ---
+md1:1 | md2:n/a | md3:n/a | md4:n/a | md5:n/a
+
+--- end /sys/kernel/ccci/boot 46 ---
+md_en: --- begin /sys/kernel/ccci/md_en ---
+E-D-D-D-D (1->5)
+
+--- end /sys/kernel/ccci/md_en 17 ---
+ccb+0x00000 (ctrl/guard):
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+ccb+0x70000 (user2):
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+ccb+0x78000 (user3):
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+    00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 
+  0x178000..
+  ccb: 1 non-zero ranges, 354677 non-zero bytes
+ccb_ctrl port:
+    <no data>
+ccb_dhl port:
+    <no data>
+--- end mddiag ---

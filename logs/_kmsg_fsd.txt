@@ -1,0 +1,37 @@
+﻿### tail /dev/kmsg
+  ad]Vbat=4406,Ibat=0,I=375,VChr=4768,T=25,Soc=-1:50,CT:1:1 hv:1 pd:0:0
+  5,4735,84233420,-;.(1)[289:charger_thread]mtk_charger_start_timer: alarm timer start:0, 94 188233096
+  5,4736,84234520,-;-(1)[289:charger_thread]alarmtimer_enqueue, 94188233096
+  5,4737,84236018,-;.(1)[289:charger_thread]tmp:25 (jeita:0 sm:0 cv:0 en:0) (sm:1) en:1 c:0 s:0 ov:0 sc:0 1 1
+  6,4738,84237195,-;.(1)[289:charger_thread]mtk_linear_charging_run [2], timer=0 70 70
+  5,4739,84238138,-;.(1)[289:charger_thread]force:0 thermal:-1 setting:500000 type:1 usb_unlimited:0 usbif:0 usbsm:2
+  6,4740,84242976,-;.(1)[289:charger_thread]ICHG = 450mA, CV = 4400mV, CHG_EN = 1
+  6,4741,84246209,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4742,84318176,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4743,84398930,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4744,84474218,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4745,84556091,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4746,84575416,-;.(0)[243:disp_check]esd alloc slots done
+  6,4747,84576201,-;.(0)[243:disp_check][DDP/DBI]ddp_dbi_set_read_sif_timing :css_r=7, csh_r = 7
+  6,4748,84585659,-;.(0)[243:disp_check][DBI esd]cmd 0xa params[0],enter cmp read_data0 byte0=0x9c byte1=0x0
+  6,4749,84586846,-;.(0)[243:disp_check]esd free slots done
+  6,4750,84587568,-;.(0)[243:disp_check][DISP][ESD]ESD check end, ret = 0
+  6,4751,84631070,-;.(1)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4752,84707564,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4753,84775722,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4754,84849848,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4755,84918218,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4756,84996129,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4757,85067650,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  4,4758,85121804,-;-(1)[0:swapper/1][name:bc&]tick broadcast enter counter cpu: 209, 379, 241, 42, success counter cpu: 34, 204, 29, 10, fail counter cpu: 0, 0, 0, 0, interrupt counter cpu: 65, 196, 36, 17, o: 2-3, p: , f: , t:  85076658159, 85076658159, 85838955297, 89649991035,
+  6,4759,85145633,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4760,85217184,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4761,85295289,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4762,85366926,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4763,85445012,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  6,4764,85519037,-;.(0)[315:vortex][DISP]mtkfb_ioctl():MTKFB_TRIG_OVERLAY_OUT
+  5,4765,85558466,-;-(0)[315:vortex]USB_ACM gs_rx_push:ttyGS0:a=15,r=0(746169)
+  4,4766,85559487,-;-(1)[5:kworker/u8:0]gs_start_tx: 16 callbacks suppressed
+  5,4767,85559494,-;-(1)[5:kworker/u8:0]USB_ACM gs_start_tx:ttyGS0:w=16,0x740x610x69
+  5,4768,85561221,-;-(1)[5:kworker/u8:0]USB_ACM gs_start_tx skipped 58 bytes
+

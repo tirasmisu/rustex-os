@@ -1,0 +1,3 @@
+﻿### ls /dev/block/by-name
+  vortex-init: ls ls = userdata super (2 entries)
+
