@@ -15220,39 +15220,71 @@ fn ims_bringup(fd: isize, log: isize) {
         // returned ERROR while `EPDN=2,"addr"` returned the link's address. Querying
         // a hardcoded 1 is what made v229-v231 look like "the modem never assigns an
         // address".
-        // PROVEN PATH, measured on the handset 2026-12-05: declare the context with
-        // 3GPP `CGDCONT`, then activate it with `CGACT`. Both answered OK,
-        // `+CGACT?` read `2,1`, and `+CGCONTRDP=2` came back with BOTH P-CSCF fields
-        // (2001:1890:1f8:21c6::1:2 and ::222a:1:3). `EAPNACT` has succeeded on one
-        // boot out of dozens and answers 5873 on the rest, so it is now the
-        // fallback rather than the primary.
+        // THE ACTIVATION ORDER, corrected in v287: the modem's own `EAPNACT` first,
+        // the 3GPP `CGDCONT`/`CGACT` pair only as a fallback. v286 and everything
+        // before it had it the other way round, and it could never have registered
+        // IMS -- see the long note at the EAPNACT call below for the measurement
+        // that settles it.
         //
         // cid 2 is not arbitrary: `+CGDCONT?` already lists `2,"IPV4V6","ims"` on
         // this firmware, and cid 1 is the profile `EIAAPN` binds, which the comment
         // below is right to protect.
         modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
         sleep_ms(400);
+        // EAPNACT FIRST, and this order is the whole point of v287.
+        //
+        // Measured live on the handset 2026-12-05: `AT+EAPNACT=1,"ims","ims",0`
+        // answered
+        //     +CGEV: ME PDN ACT 3
+        //     OK
+        // on the first try, and `+CGCONTRDP=3` then returned both P-CSCFs
+        // (2001:1890:1f8:214b::1:2 and ::2176::1:3).
+        //
+        // Every boot before this one activated the IMS bearer with the 3GPP
+        // `CGDCONT`/`CGACT` pair instead, and that pair has a fatal blind spot: it
+        // brings the packets up on ccmni but it never tells the MODEM's own IMS PDN
+        // manager. The modem therefore kept `pdn_count=0`, never emitted
+        // `+EIMSPDN: "notify"`, and never asked anyone for a P-CSCF. Our own boot
+        // transcript said it in one line:
+        //
+        //     == pcscf discovery requests answered: 0 ==
+        //
+        // with `AT+EIMSPDN="confirm",1,0` going out into a conversation the modem
+        // had never started. That is why `+CIREG` sat at `2,0,0` forever while the
+        // bearer looked perfect from the AP side.
+        //
+        // The reason EAPNACT answered 5873 for so long is now known too: the
+        // modem's APN table is PERSISTENT and earlier builds filled it with
+        // comma-delimited and `bearer_bitmask=1` profiles. Rewriting both profiles
+        // in the semicolon form directly before this call is what fixed it -- the
+        // same bytes, the same carrier, the same attach. It was never the carrier.
+        let mut actrep = [0u8; 256];
+        let actn = modem_at_logged_buf(
+            iofd,
+            log,
+            lf,
+            b"AT+EAPNACT=1,\"ims\",\"ims\",0",
+            &mut actrep,
+        );
+        let eapnact_ok = actn > 0
+            && find_bytes(&actrep[..actn as usize], b"OK").is_some()
+            && find_bytes(&actrep[..actn as usize], b"ERROR").is_none();
+        unsafe {
+            say(-1, log, "  ims EAPNACT: ");
+            say(-1, log, if eapnact_ok { "OK\n" } else { "refused, trying CGDCONT/CGACT\n" });
+        }
+        // `CGDCONT`/`CGACT` stays as the fallback, and only the fallback: on a boot
+        // where EAPNACT is refused it is still the only way to get an IMS-shaped
+        // bearer at all, even though the modem will not notice it.
         let mut cgrep = [0u8; 128];
-        let cgn = modem_at_logged_buf(iofd, log, lf, b"AT+CGACT=1,2", &mut cgrep);
+        let cgn = if eapnact_ok {
+            0
+        } else {
+            modem_at_logged_buf(iofd, log, lf, b"AT+CGACT=1,2", &mut cgrep)
+        };
         let cgact_ok = cgn > 0
             && find_bytes(&cgrep[..cgn as usize], b"OK").is_some()
             && find_bytes(&cgrep[..cgn as usize], b"ERROR").is_none();
-        unsafe {
-            say(-1, log, "  ims CGDCONT/CGACT: ");
-            say(-1, log, if cgact_ok { "OK\n" } else { "refused, trying EAPNACT\n" });
-        }
-        let mut actrep = [0u8; 256];
-        let actn = if cgact_ok {
-            0
-        } else {
-            modem_at_logged_buf(
-                iofd,
-                log,
-                lf,
-                b"AT+EAPNACT=1,\"ims\",\"ims\",0",
-                &mut actrep,
-            )
-        };
         // Stock's order, straight from `logs/cccidump-stock-full.txt`:
         //   [ 41.948] W: 27>AT+EAPNACT=1,"ims","ims",0
         //   [ 42.289] W: 28>AT+EIMSPDN= "confirm", 1, 0

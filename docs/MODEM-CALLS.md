@@ -3788,3 +3788,113 @@ source address and route come from the default PDN (`ccmni0`), so the echo never
 leaves the right interface. Reaching the P-CSCF and running SIP REGISTER needs a
 `2001:1890:...` route pinned to `ccmni2` -- that is the next gate, and it is
 routing, not modem signalling.
+
+### 13.27 v287: the IMS PDN must be activated by `EAPNACT`, and 5873 was a dirty APN table
+
+This is the gate that had been open since v209. It was not a missing daemon, a
+binder ACL, a route, or a carrier problem. It was the wrong activation command.
+
+#### What our own boot transcript said
+
+`tail /tmp/modem-at.log` on v285, after the bearer had been "working" for days:
+
+```
+> AT+CGDCONT=2,"IPV4V6","ims"
+  < OK
+> AT+CGACT=1,2
+  < OK
+> AT+EIMSPDN="confirm",1,0
+  < OK
+== pcscf discovery requests answered: 0 ==
+```
+
+Every line is `OK`, and the last one is the verdict: the modem never asked us for
+a P-CSCF, because it never believed an IMS bearer existed. `AT+EIMSPDN="confirm"`
+was being sent into a conversation the modem had not started.
+
+#### Why `CGACT` is not enough
+
+`AT+CGDCONT`/`AT+CGACT` is the 3GPP path. It brings the packets up on `ccmni` and
+it is genuinely enough for data -- that is why Gate C and Gate B passed. But it
+never tells the **modem's own IMS PDN manager** anything. The AP thinks it has an
+IMS bearer; the baseband thinks it has nothing, so `pdn_count` stays 0, no
+`+EIMSPDN: "notify"` is generated, and no `+EIMSPDIS` discovery request is made.
+
+Stock never used `CGACT` for IMS. Its CCCI dump and logcat both show `EAPNACT`:
+
+```
+[41.948] W: 27>AT+EAPNACT=1,"ims","ims",0
+[42.289] W: 28>AT+EIMSPDN= "confirm", 1, 0
+[42.331] R: +EIMSPDIS:15,1,5,"ccmni0"
+```
+
+Note `confirm` at 42.289 and discovery at 42.331 -- **42 ms apart**. The confirm has
+to be inside the window the notify opens, not seconds later.
+
+#### Measured live, 2026-12-05, no flash
+
+With rild stopped and the AT channel held by the console (`rildoff` then
+`kill mtkfusionrild`), the APN table was rewritten in the semicolon form and the
+modem was asked for the IMS PDN the way stock asks:
+
+```
+> AT+EAPNSET="ereseller",2,"type=default;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0"
+  < OK
+> AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0"
+  < OK
+> AT+EAPNACT=1,"ims","ims",0
+  < +CGEV: ME PDN ACT 3
+  < OK
+> AT+CGCONTRDP=3
+  < +CGCONTRDP: 3,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0","",
+      "32.1.24.144.1.248.33.75.0.0.0.0.0.1.0.2","32.1.24.144.1.248.33.118.0.0.0.0.0.1.0.3",1,,1430,,
+```
+
+`EAPNACT` worked **on the first attempt**. The two P-CSCF fields decode as
+
+* `32.1.24.144.1.248.33.75.0.0.0.0.0.1.0.2` -> `2001:1890:1f8:214b::1:2`
+* `32.1.24.144.1.248.33.118.0.0.0.0.0.1.0.3` -> `2001:1890:1f8:2176::1:3`
+
+(the firmware prints an IPv6 address as 16 decimal bytes, so `32.1.24.144` is
+`2001:1890` and so on).
+
+#### So what was 5873?
+
+The documented meaning of `+CME ERROR: 5873` is *the packet domain cannot carry the
+request*, and the earlier reading -- "no carrier / no attach" -- was only half of
+it. The other half is that the modem's APN table is **persistent across reboots**,
+and earlier builds filled it with comma-delimited profiles and
+`bearer_bitmask=1` profiles. Those entries are stored but unparseable, so
+`EAPNACT` resolved the `ims` name to a profile it could not use and refused with
+5873. That is why the same command, the same SIM, and the same attach answered OK
+the moment the two profiles were rewritten in the semicolon form.
+
+There was never anything wrong with the carrier, the SIM, the modem, or the
+`EAPNACT` command. The table was dirty.
+
+#### What v287 changes
+
+The activation order was inverted. v286 and every build before it did:
+
+```
+CGDCONT(2) ; CGACT(1,2)          <- primary
+EAPNACT only if CGACT failed     <- so it effectively never ran
+```
+
+v287 does what stock does:
+
+```
+EAPNACT=1,"ims","ims",0          <- primary, the only path the IMS manager sees
+CGDCONT(2)+CGACT(1,2)            <- fallback, keeps a bearer when EAPNACT is refused
+```
+
+`ims_cid` follows the `+CGEV: ME PDN ACT <n>` reply, so the P-CSCF is read from the
+cid the modem actually chose (3 in the measurement above, not the hardcoded 2).
+`pcs` from v286 is included unchanged.
+
+#### Still open after this
+
+`+CIREG` is still `2,0,0` at this point, and that is now correct: the PDN exists
+and the modem knows it, but nothing has sent a SIP REGISTER yet. The remaining work
+is to deliver the discovered P-CSCF to `volte_stack` and let it register, then
+watch `+CIREG` go to `2,1,x`.

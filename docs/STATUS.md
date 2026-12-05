@@ -142,8 +142,16 @@ MODEM-CALLS.md 13.23:      AP-side bearer up (+CGEV: ME PDN ACT 2) but
                            IMSMMD still reports pdn_count=0, cause=31
 ```
 
-An AP-side `CGACT` bearer does not produce the modem-side IMS attach that IMCB
-needs. That is the real remaining wall.
+**v287 moves this wall.** The cause was the activation command, not the vendor
+stack: `CGACT` activates packets without ever telling the modem's IMS PDN
+manager, so no `notify` was generated and no P-CSCF was ever requested. With
+`EAPNACT` as the primary (13.27) the modem answered `+CGEV: ME PDN ACT 3` and
+`+CGCONTRDP=3` returned both P-CSCF addresses on the first try.
+
+What remains is the second half of the handshake: answer `+EIMSPDN: "notify"`
+with `AT+EIMSPDN= "confirm",1,0` **inside the ~40 ms window stock uses**, let the
+modem emit `+EIMSPDIS` discovery, and answer it so IMCB can build `10051`.
+`+CIREG` going from `2,0,0` to `2,1,x` is the proof that this half works.
 
 ### 3.2 What does NOT block a call
 
@@ -156,7 +164,8 @@ Each of these was suspected and then ruled out by measurement:
 | IPv6 Router Advertisement / SLAAC broken | **false** — a global `2600:0381::/64` is acquired normally |
 | `Icmp6InRouterAdvertisements: 0` | consequence of a bearer that was never activated |
 | ccmni vendor contract / NetAgent / special ioctl | **false** — plain address staging carries both families |
-| `EAPNACT` returning 5873 means no carrier | **misread** — it means no carrier *attach*, which an ordering bug caused |
+| `EAPNACT` returning 5873 means no carrier | **misread twice** — the modem's APN table is persistent and held unparseable profiles from earlier builds; with the semicolon-form profile rewritten, `EAPNACT` succeeds on the first try (13.27) |
+| `EAPNACT` is unusable, so `CGACT` must activate IMS | **false** — `CGACT` never reaches the modem's IMS PDN manager; it kept `pdn_count=0` and `pcs` requests at zero for many builds (13.27) |
 | `volte_ua` single client slot | **not on the REG path** — IMCB owns it, and stock registered with that arrangement |
 | rild must run for REGISTER | **false** — it is not on the SIP path |
 
