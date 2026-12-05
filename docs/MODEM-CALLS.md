@@ -4713,3 +4713,86 @@ With addressing ruled out, the two remaining options are:
 
 Path A is the better bet and is the one the user chose as fallback.
 
+
+## 13.43 FOUND: the missing provisioning trigger is `AT+EIMSCFG`
+
+This closes the long-open question "what makes the baseband originate `+EIMSPDN` /
+`+EIAREG`". The answer was in the stock AT dump all along, and it is two commands this
+project had never sent.
+
+### Stock'"'"'s IMS command sequence, in order, with timings
+
+Recovered from `logs/cccidump-stock-full.txt` (write direction only):
+
+    16.281  AT+EIMSPDN= "onoff", 1
+    16.353  AT+CIREG=2
+    16.518  AT+EIMSESS=1
+    34.442  AT+CIREG=2
+    34.834  AT+EIMSGEO=0,1,0.0,0.0,0.000
+    37.452  AT+EIMSRCS=0,0
+    37.469  AT+EIMSCFG=1,0,0,0,1,1        <- 7 ms later the modem emits +EIMS: 1, +EIRS,
+                                             +EIREG, +EIWLPL
+    41.948  AT+EAPNACT=1,"ims","ims",0
+    42.289  AT+EIMSPDN= "confirm", 1, 0
+    42.334  AT+EIMSPDIS= 15, 5, 0
+    42.343  AT+EIMSPDIS= 16, 2, 0
+
+Note the ordering: the three reporting commands (`EIMSPDN onoff`, `CIREG=2`,
+`EIMSESS=1`) go out **16 s in**, long before the APN table is written at 34-37 s, and
+`EIMSRCS`/`EIMSCFG` go out **immediately before** `EAPNACT`. Everything this project
+has ever sent was either out of order or absent.
+
+### The two commands we never sent, and what they change
+
+`libmtk-ril.so` carries `AT+EIMSRCS=0,0`, `AT+EIMSCFG=%d,%d,%d,%d,%d,%d`,
+`AT+EIMSVOLTE=%d` and the guard string
+`triggerImsCfg, Do not send AT+EIMSCFG as not support ims`.
+
+Measured on v298, all accepted (`OK`): `AT+EIMSRCS=0,0`, `AT+EIMSCFG=1,0,0,0,1,1`,
+`AT+EIMSVOLTE=1`. (`AT+EIMSVILTE=1` is refused, `+CME ERROR: 100`.)
+
+With those sent first, two things that had never worked did:
+
+    AT+EIMSESS=1                     -> +EIMSESS: 3,1  + OK
+    AT+CIREG=2                       -> OK
+    AT+CIREG?                        -> +CIREG: 2,0,0     (was 0,0,0 for the whole project)
+
+and, most importantly:
+
+    AT+CGACT=0,2                     -> OK   (+CGACT: 2,0)
+    AT+EAPNACT=1,"ims","ims",0       -> +CGEV: ME PDN ACT 2  + OK
+
+**`EAPNACT` succeeded.** That is the vendor IMS activation path working for the first
+time, and it is the step whose failure has blocked this chain since v209.
+
+### Why it had always failed with 5847, and the correction
+
+On the same boot, with cid 2 **already active** from `CGDCONT`/`CGACT`, the identical
+`EAPNACT` returned `+CME ERROR: 5847`. Deactivating first and re-running it succeeded.
+So 5847 here means *that context is already up*, not *bad profile*.
+
+But deactivation alone is not sufficient: an earlier clean boot did `CGACT=0,2` (OK)
+followed by `EAPNACT` (ERROR). What changed this time was `EIMSCFG` and its companions
+having been sent first. **`AT+EIMSCFG` is the enabler; a pre-active cid 2 is a separate,
+independent blocker.**
+
+### Where this leaves the chain
+
+`+CIREG: 2,0,0` means IMS reporting is both enabled and the modality is registered, but
+CIREG'"'"'s second field is still 0 -- the AP-side SIP REGISTER has not succeeded, which
+is exactly what stock had at `service_table[0] = 0, pcscf not support` before its own
+registration completed. The modem side of provisioning is now in the state stock reach
+before its stack registered.
+
+Both halves are now identified and independent:
+
+1. **Modem provisioning** -- send the six commands above in stock'"'"'s order, with cid 2
+   down before `EAPNACT`. Measured working. This is what the boot sequence must do.
+2. **AP SIP registration** -- `volte_stack` still has to register, and that is the part
+   13.42 showed cannot be done with hand-written plaintext SIP.
+
+The remaining unknown is narrow: whether `volte_stack` picks up the modem-created IMS
+PDN and starts its own REGISTER now that `+CGEV: ME PDN ACT 2` and `+CIREG: 2,...` are
+real. That is testable on the next boot by watching the daemon logs, and it is the first
+time this question has been askable with the modem on the right side.
+

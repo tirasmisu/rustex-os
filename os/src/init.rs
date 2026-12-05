@@ -16770,23 +16770,70 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         if !attached {
             return false;
         }
-        // 2. Already up? Then there is nothing to do and no reason to touch a
-        //    table the modem may be using.
+        // 2. An IMS context that is ALREADY up has to be taken DOWN, not accepted.
+        //
+        // This branch used to `return true`, and that is why a boot could report
+        // `ims_cid=2 ims_ctx_up=1` while the modem had never run its own IMS
+        // activation at all: the context had been created by plain
+        // CGDCONT/CGACT, which is a different thing from the modem's EAPNACT
+        // path. It also meant EAPNACT was never reached -- and EAPNACT on a live
+        // context answers `+CME ERROR: 5847`, measured on v298, with the same
+        // command succeeding the instant that context was deactivated.
         let mut chk = [0u8; 320];
         if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
-            let r = &chk[..n];
             let mut cid = 1;
             while cid <= 10 {
-                if cgact_state(r, cid) == Some(1) {
-                    return true;
+                if cgact_state(&chk[..n], cid) == Some(1) {
+                    let mut down = [0u8; 48];
+                    let mut cn = 11usize;
+                    down[..11].copy_from_slice(b"AT+CGACT=0,");
+                    push_dec(&mut down, &mut cn, cid);
+                    let _ = at_once(log, lf, &down[..cn], &mut rep);
+                    say(-1, log, "  ims: deactivated stale cid ");
+                    put_dec(log, cid);
+                    say(-1, log, "\n");
+                    sleep_ms(1_000);
+                    break;
                 }
                 cid += 1;
             }
         }
+        // 2b. PROVISION THE MODEM'S IMS SUBSYSTEM. See MODEM-CALLS 13.43.
+        //
+        // These are stock's commands -- sent 16 s in, then again immediately
+        // before EAPNACT -- and this project had never sent any of them. Without
+        // EIMSCFG the modem's IMS manager stays dormant: EAPNACT answers
+        // ERROR/5847 and no IMS URC is ever emitted, which is the plateau this
+        // chain sat on from v209 until v298. Measured on v298 with these sent
+        // first:
+        //
+        //   AT+EIMSESS=1                 -> +EIMSESS: 3,1
+        //   AT+CIREG?                    -> +CIREG: 2,0,0     (was 0,0,0)
+        //   AT+EAPNACT=1,"ims","ims",0   -> +CGEV: ME PDN ACT 2   +OK
+        //
+        // The order is stock's: enable the reporting first, then configure IMS,
+        // then activate. Every result is best-effort; the verification at the end
+        // of this function is what decides success, exactly as before.
+        let _ = at_once(log, lf, b"AT+EIMSPDN=\"onoff\",1", &mut rep);
+        let _ = at_once(log, lf, b"AT+CIREG=2", &mut rep);
+        let _ = at_once(log, lf, b"AT+EIMSESS=1", &mut rep);
+        let _ = at_once(log, lf, b"AT+EIMSRCS=0,0", &mut rep);
+        let _ = at_once(log, lf, b"AT+EIMSCFG=1,0,0,0,1,1", &mut rep);
+        sleep_ms(300);
         // 3. Lock, write both halves, UNLOCK, then activate. The unlock is not
         //    housekeeping: with the table still locked `EAPNACT` returns 5841 and
         //    does nothing at all.
         let _ = at_once(log, lf, b"AT+EAPNLOCK=1", &mut rep);
+        sleep_ms(200);
+        // Stock writes the default profile too, and it matters: the run that
+        // first produced a GLOBAL IPv6 on the IMS bearer (13.42) was the one
+        // where `ereseller` was written as `type=default` alongside `ims`. A
+        // write of `ims` alone left the same context on a link-local. Cheap to
+        // mirror, so mirror it.
+        let _ = at_once(log, lf, b"AT+EAPNSET=\"ereseller\",1,\"\",\"\"", &mut rep);
+        let mut dline = [0u8; 320];
+        let dln = eapn_build_full(&mut dline, b"ereseller", b"default");
+        let _ = at_once(log, lf, &dline[..dln], &mut rep);
         sleep_ms(200);
         let _ = at_once(log, lf, b"AT+EAPNSET=\"ims\",1,\"\",\"\"", &mut rep);
         let mut line = [0u8; 320];
