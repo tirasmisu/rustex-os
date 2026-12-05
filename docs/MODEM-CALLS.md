@@ -4081,3 +4081,74 @@ OS on 5060. So the two paths are now:
 
 The honest reading is that B is entirely under our control, while A depends on a
 baseband behaviour we have failed to produce after many measured attempts.
+
+### 13.31 The first REGISTER this OS sent, and why silence is the answer
+
+v289 added `reg`: a real SIP REGISTER over the TCP socket that 13.29 proved
+reachable. It is deliberately unauthenticated, to make the anchor state its
+requirements. Measured on the handset, over a bearer this OS brought up itself:
+
+```
+pcs
+pcs: tcp 2001:1890:01f8:2046:0000:0000:0001:0001:5060
+pcs: connect=0
+pcs: the P-CSCF answers on its signalling port
+
+reg
+reg: REGISTER to ims.mnc280.mcc310.gprs as 310280213352775
+reg: from [2600:0381:e594:d290:f4ab:36ff:feba:c5ce]
+reg: sent 491 of 491 bytes
+reg: received 0 bytes, no close
+
+reg ims.mnc410.mcc310.gprs
+reg: REGISTER to ims.mnc410.mcc310.gprs as 310280213352775
+reg: sent 491 of 491 bytes
+reg: received 0 bytes, no close
+```
+
+So the message goes out, nothing comes back, and the anchor does not reset the
+connection. Both candidate home domains were tried, because they genuinely differ
+on this SIM:
+
+* **IMSI 310280213352775** -- MCC 310, MNC **280**, the reseller's own MNC. This is
+  what `AT+CIMI` returns and what an IMPI is normally built from.
+* **every APN the modem hands out** -- `ereseller.mnc410.mcc310.gprs`,
+  `ims.mnc410.mcc310.gprs` -- MCC 310, MNC **410**, the host network. The reseller
+  rides AT&T's network, so the APN domain and the IMSI domain disagree by design.
+
+Neither produced a response, so the domain is not the explanation.
+
+#### What silence on 5060 means
+
+A P-CSCF that parses plaintext SIP and dislikes it answers: `400`, `403`, `404`
+with a reason. A refusal we can read is a conversation. This anchor instead keeps
+the connection open and says nothing, which is what a port that expects something
+*other* than plaintext SIP does.
+
+The supported reading is IPsec. IMS puts the Gm interface on 5060 under ESP, and a
+plaintext TCP segment arriving on a protected port is discarded before any SIP
+parser sees it. The vendor RIL library confirms this deployment uses exactly that
+mechanism -- `libmtk-ril.so` contains
+
+```
+/system/bin/ip-wrapper-1.0 xfrm policy delete dir out src %s
+/system/bin/ip-wrapper-1.0 xfrm policy deleteall dir out src %s action block
+flush IPSEC policy, addr ***, addr_type %d, prefix %s
+AT+EIF=%d, "ipadd", %d, "%s", %d
+```
+
+so stock installs XFRM policies per bearer as part of bringing IMS up. That also
+explains, in hindsight, why `ipupdate` was refused in 13.30: the AP is expected to
+have already staged the address that the IPsec policy is keyed to.
+
+#### Consequence for the plan
+
+Path B is not "write a SIP client". It is SIP **plus AKA plus IPsec**, because the
+AKA run produces the CK/IK that the ESP security association is keyed from, and the
+`Security-Client` / `Security-Server` exchange decides the SPIs and ports. That is
+a real project, not an afternoon.
+
+It remains worth doing, and the pieces already exist here: `CSIM`/`CRSM` AT access
+for the USIM APDUs, and a kernel with XFRM. But the cost is now known rather than
+assumed, and path A -- which already implements all of it inside `volte_stack` --
+looks materially cheaper than it did before this measurement.

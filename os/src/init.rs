@@ -87,6 +87,11 @@ const SYS_BIND: usize = 282;
 const SYS_CONNECT: usize = 283;
 const SYS_LISTEN: usize = 284;
 const SYS_ACCEPT: usize = 285;
+/// ARM EABI `getsockname`. Needed so the SIP REGISTER can put a real source
+/// address in its Via and Contact headers: the kernel picks the source when the
+/// socket connects, and the P-CSCF rejects a REGISTER whose Contact names an
+/// address the packet did not arrive from.
+const SYS_GETSOCKNAME: usize = 286;
 const SYS_RECV: usize = 291;
 /// ARM EABI number, used to set the ICMPv6 hop limit to 255 (see `send_rs`).
 ///
@@ -9056,6 +9061,11 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
             unsafe { pcs_probe(tty, log) };
+        } else if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") {
+            // The first SIP the carrier sees from this OS: an unauthenticated
+            // REGISTER, whose 401 names the AKA challenge and the realm. See
+            // sip_register for why it is deliberately unauthenticated.
+            unsafe { sip_register(tty, log, cmd) };
         } else if cmd_is(cmd, b"power") {
             // Battery, the charge switch the kernel actually uses, and per-daemon
             // CPU over a fixed window. This is the measurement that "the battery
@@ -14181,6 +14191,323 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
     );
 }
 
+/// Send a real SIP REGISTER to the discovered P-CSCF and print what comes back.
+///
+/// This is the first step of owning IMS registration in Rust rather than driving
+/// the vendor stack (docs/MODEM-CALLS.md 13.30). The `pcs` probe proved the
+/// signalling port answers (13.29); this sends actual SIP on it.
+///
+/// The FIRST exchange is deliberately unauthenticated. A carrier P-CSCF answers an
+/// unauthenticated REGISTER with `401` plus a `WWW-Authenticate` header, and that
+/// header is the authoritative statement of what the network wants: the realm, the
+/// algorithm (`AKAv1-MD5` on this class of network), the AKA challenge (RAND and
+/// AUTN), and whether IPsec is demanded. Guessing any of those costs far more than
+/// one round trip, so the command prints the response verbatim and the AKA half is
+/// written against what it actually says.
+///
+/// The IMPI/IMPU pair is derived, not configured: this firmware keeps no ISIM files
+/// we have parsed, and IMS identity on a USIM-only profile is the IMSI in the home
+/// domain, `ims.mnc<MNC>.mcc<MCC>.gprs`. Both halves come from `AT+CIMI`, so the
+/// request cannot silently disagree with the SIM that is in the handset.
+unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
+    // --- the P-CSCF, exactly as `pcs` reads it -------------------------------
+    let mut txt = [0u8; 64];
+    let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
+    let mut end = n;
+    while end > 0 && matches!(txt[end - 1], b'\n' | b'\r' | b' ' | 0) {
+        end -= 1;
+    }
+    if end == 0 {
+        out2(tty, log, b"reg: no /tmp/ims-pcscf -- run pcs first\n");
+        return;
+    }
+    let mut pc = [0u8; 16];
+    if !ipv6_parse_text(&txt[..end], &mut pc) {
+        out2(tty, log, b"reg: cannot parse the stored P-CSCF\n");
+        return;
+    }
+
+    // --- the identity, from the SIM itself -----------------------------------
+    //
+    // Bring-up saves this while it owns the AT channel, because reading it here
+    // would mean killing rild, and killing rild detaches the modem and takes the
+    // bearer down with it. The AT path stays as a fallback for a hand-run session
+    // where rild has already been stopped on purpose.
+    let mut imsi = [0u8; 16];
+    let mut ilen = 0usize;
+    {
+        let mut f = [0u8; 24];
+        let fk = read_file_bytes(b"/tmp/ims-imsi\0", &mut f);
+        let mut k = fk;
+        while k > 0 && !f[k - 1].is_ascii_digit() {
+            k -= 1;
+        }
+        if k >= 6 && k <= 15 {
+            imsi[..k].copy_from_slice(&f[..k]);
+            ilen = k;
+        }
+    }
+    if ilen == 0 {
+        let mut rep = [0u8; 256];
+        if let Some(k) = at_once(log, -1, b"AT+CIMI", &mut rep) {
+            // Take the longest run of digits; the reply is "\r\n<imsi>\r\nOK\r\n".
+            let mut i = 0usize;
+            let mut best = 0usize;
+            let mut best_at = 0usize;
+            while i < k {
+                if rep[i].is_ascii_digit() {
+                    let s = i;
+                    while i < k && rep[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if i - s > best {
+                        best = i - s;
+                        best_at = s;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if best >= 6 && best <= 15 {
+                imsi[..best].copy_from_slice(&rep[best_at..best_at + best]);
+                ilen = best;
+            }
+        }
+    }
+    if ilen < 6 {
+        out2(tty, log, b"reg: no IMSI (no /tmp/ims-imsi, AT+CIMI unanswered)\n");
+        return;
+    }
+    // ims.mnc<MNC>.mcc<MCC>.gprs -- 3-digit MNC, which is what 310410 needs.
+    //
+    // It is derived from the IMSI by default, but that is only a guess at the home
+    // domain: this handset's IMSI is 310280 (the reseller's MNC) while every APN the
+    // modem hands out rides mnc410.mcc310 (the host network). The two disagree, and
+    // a P-CSCF that does not recognise the domain may drop the REGISTER without
+    // answering at all -- which is exactly what the first attempt produced. So
+    // `reg <domain>` overrides it and the guess is only the fallback.
+    let mut dom = [0u8; 48];
+    let mut dl = 0usize;
+    if cmd.len() > 3 {
+        let rest = &cmd[3..];
+        let mut s = 0usize;
+        while s < rest.len() && (rest[s] == b' ' || rest[s] == b'\t') {
+            s += 1;
+        }
+        let mut e = rest.len();
+        while e > s && matches!(rest[e - 1], b'\r' | b'\n' | b' ' | b'\t' | 0) {
+            e -= 1;
+        }
+        if e > s && e - s < dom.len() {
+            dom[..e - s].copy_from_slice(&rest[s..e]);
+            dl = e - s;
+        }
+    }
+    if dl == 0 {
+        let mut d = [0u8; 48];
+        let mut k = 0usize;
+        for &b in b"ims.mnc" {
+            d[k] = b;
+            k += 1;
+        }
+        for i in 3..6 {
+            d[k] = imsi[i];
+            k += 1;
+        }
+        for &b in b".mcc" {
+            d[k] = b;
+            k += 1;
+        }
+        for i in 0..3 {
+            d[k] = imsi[i];
+            k += 1;
+        }
+        for &b in b".gprs" {
+            d[k] = b;
+            k += 1;
+        }
+        dom[..k].copy_from_slice(&d[..k]);
+        dl = k;
+    }
+
+    // --- connect, then learn our own source address --------------------------
+    data_keep();
+    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if fd < 0 {
+        out2(tty, log, b"reg: socket failed\n");
+        return;
+    }
+    let mut sa = [0u8; 28];
+    sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+    sa[2..4].copy_from_slice(&5060u16.to_be_bytes());
+    sa[8..24].copy_from_slice(&pc);
+    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    if r == -115 {
+        let _ = wait_fd(fd, 4, 8000);
+        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    }
+    if r != 0 && r != -106 {
+        out2(tty, log, b"reg: connect failed\n");
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        return;
+    }
+    let mut me = [0u8; 16];
+    {
+        let mut ga = [0u8; 28];
+        let mut gl = 28i32;
+        if sys3(
+            SYS_GETSOCKNAME,
+            fd as usize,
+            ga.as_mut_ptr() as usize,
+            &mut gl as *mut i32 as usize,
+        ) >= 0
+        {
+            me.copy_from_slice(&ga[8..24]);
+        }
+    }
+    let mut met = [0u8; 52];
+    let metn = ipv6_to_text(&me, &mut met);
+
+    // --- the request --------------------------------------------------------
+    //
+    // Headers are the minimum a P-CSCF needs to treat this as a registration
+    // attempt rather than malformed: Via, Max-Forwards, From, To, Call-ID, CSeq,
+    // Contact. No Authorization is sent, on purpose (see the doc comment).
+    let mut req = [0u8; 640];
+    let mut rl = 0usize;
+    {
+        let mut p = |s: &[u8]| {
+            let m = s.len().min(req.len() - rl);
+            req[rl..rl + m].copy_from_slice(&s[..m]);
+            rl += m;
+        };
+        p(b"REGISTER sip:");
+        p(&dom[..dl]);
+        p(b" SIP/2.0\r\nVia: SIP/2.0/TCP [");
+        p(&met[..metn]);
+        p(b"]:5060;branch=z9hG4bK-vx1-r0;rport\r\nMax-Forwards: 70\r\n");
+        p(b"From: <sip:");
+        p(&imsi[..ilen]);
+        p(b"@");
+        p(&dom[..dl]);
+        p(b">;tag=vx-tag-1\r\nTo: <sip:");
+        p(&imsi[..ilen]);
+        p(b"@");
+        p(&dom[..dl]);
+        p(b">\r\nCall-ID: vx-");
+        p(&imsi[..ilen]);
+        p(b"-1@");
+        p(&met[..metn]);
+        p(b"\r\nCSeq: 1 REGISTER\r\nContact: <sip:");
+        p(&imsi[..ilen]);
+        p(b"@[");
+        p(&met[..metn]);
+        p(b"]:5060;transport=tcp>\r\nExpires: 600000\r\nContent-Length: 0\r\n\r\n");
+    }
+
+    out2(tty, log, b"reg: REGISTER to ");
+    out2(tty, log, &dom[..dl]);
+    out2(tty, log, b" as ");
+    out2(tty, log, &imsi[..ilen]);
+    out2(tty, log, b"\nreg: from [");
+    out2(tty, log, &met[..metn]);
+    out2(tty, log, b"]\n");
+
+    // --- send, tolerating a non-blocking socket ------------------------------
+    let mut sent = 0usize;
+    let mut guard = 0;
+    while sent < rl && guard < 40 {
+        let w = sys3(
+            SYS_WRITE,
+            fd as usize,
+            req[sent..rl].as_ptr() as usize,
+            rl - sent,
+        );
+        if w > 0 {
+            sent += w as usize;
+        } else if w == -11 {
+            let _ = wait_fd(fd, 4, 4000);
+        } else {
+            break;
+        }
+        guard += 1;
+    }
+    out2(tty, log, b"reg: sent ");
+    out_dec2(tty, log, sent as i32);
+    out2(tty, log, b" of ");
+    out_dec2(tty, log, rl as i32);
+    out2(tty, log, b" bytes\n");
+
+    // --- read the answer ----------------------------------------------------
+    let mut resp = [0u8; 1200];
+    let mut got = 0usize;
+    let mut idle = 0;
+    let mut closed = false;
+    while got < resp.len() && idle < 6 {
+        let ev = wait_fd(fd, 1, 1500);
+        if ev <= 0 {
+            idle += 1;
+            continue;
+        }
+        let k = read_fd(fd, &mut resp[got..]);
+        if k > 0 {
+            got += k as usize;
+            idle = 0;
+        } else if k == -11 {
+            idle += 1;
+        } else if k == 0 {
+            // EOF: the far end closed. That is a different fact from silence, and
+            // it is the one that distinguishes "this port does not speak plaintext
+            // SIP" from "this anchor ignored a request it understood".
+            closed = true;
+            break;
+        } else {
+            break;
+        }
+    }
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    out2(tty, log, b"reg: received ");
+    out_dec2(tty, log, got as i32);
+    out2(tty, log, b" bytes");
+    out2(tty, log, if closed { b", then EOF\n" } else { b", no close\n" });
+    if got == 0 {
+        out2(
+            tty,
+            log,
+            if closed {
+                b"reg: the port accepted TCP then closed without answering -- TLS-only, or the domain was refused\n"
+            } else {
+                b"reg: no response -- connect worked, SIP did not\n"
+            },
+        );
+        return;
+    }
+    // Verbatim, line by line: the status line and WWW-Authenticate are the whole
+    // point, and a summariser that drops a header would drop the answer.
+    out2(tty, log, b"--- response ---\n");
+    let mut a = 0usize;
+    while a < got {
+        let mut e = a;
+        while e < got && resp[e] != b'\n' {
+            e += 1;
+        }
+        let mut s = a;
+        while s < e && resp[s] == b'\r' {
+            s += 1;
+        }
+        let mut t = e;
+        while t > s && resp[t - 1] == b'\r' {
+            t -= 1;
+        }
+        if t > s {
+            out2(tty, log, &resp[s..t]);
+            out2(tty, log, b"\n");
+        }
+        a = e + 1;
+    }
+    out2(tty, log, b"--- end ---\n");
+}
+
 /// Remember the SLAAC address so a netdev bounce does not lose it.
 ///
 /// The advertisement that produced it arrives once, at bearer setup. The modem
@@ -15417,6 +15744,43 @@ fn ims_bringup(fd: isize, log: isize) {
             say(-1, log, " iface=");
             say_bytes(-1, log, &ifname[..iflen]);
             say(-1, log, "\n");
+        }
+        // --- the IMPI this SIM registers with, saved exactly once -------------
+        //
+        // `reg` needs the IMSI to build the IMPI/IMPU pair, and reading it on
+        // demand means taking the AT channel back from rild. Killing rild detaches
+        // the modem and tears down the bearer that registration needs -- measured
+        // on the handset more than once, including the cid moving from 2 to 3 and
+        // the P-CSCF changing with it. So it is read here, at the only moment this
+        // process already owns the channel, and every later reader just reads the
+        // file.
+        {
+            let mut cir = [0u8; 128];
+            let cn = modem_at_logged_buf(iofd, log, lf, b"AT+CIMI", &mut cir);
+            let cun = cn as usize;
+            let mut best = 0usize;
+            let mut best_at = 0usize;
+            let mut i = 0usize;
+            while i < cun {
+                if cir[i].is_ascii_digit() {
+                    let s = i;
+                    while i < cun && cir[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if i - s > best {
+                        best = i - s;
+                        best_at = s;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if best >= 6 && best <= 15 {
+                let _ = write_file_create(b"/tmp/ims-imsi\0", &cir[best_at..best_at + best]);
+                unsafe {
+                    say(-1, log, "  IMSI saved for REGISTER\n");
+                }
+            }
         }
         // What stock does the instant EAPNACT returns OK, and the reason the old
         // CGDCONT/CGACT fallback is gone: stock never sets CGDCONT at all (it only
