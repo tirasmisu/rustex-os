@@ -4264,3 +4264,70 @@ so there is no global on the IMS netdev to bind to. That is the next thing to
 understand: either the gateway answers RS only under conditions we have not met, or
 the IMS PDN's addressing has to be requested a different way.
 
+## 13.34 The remaining AT leads, measured and closed
+
+A theory pass proposed eight alternative routes to a usable P-CSCF. Three were
+untried and cheap; all three were run on the handset and are now closed.
+
+### `AT+EGPCORDP=<cid>,"001E"` -- read P-CSCF out of the PCO container
+
+Proposed as a way to read the P-CSCF without a data-call response. Refused in every
+state tried:
+
+```
+AT+EGPCORDP=2,"001E"   -> +CME ERROR: 5384
+AT+EGPCORDP=0,"001E"   -> +CME ERROR: 5384
+```
+
+`5384` persisted with the IMS bearer live (cid 2) and again after re-establishing
+(cid 3 default, cid 4 ims). The 3GPP response already carries both P-CSCFs, so
+nothing is lost -- this path is simply unavailable on this firmware.
+
+### `AT+EAPNACT` sub-commands
+
+The vendor library contains forms this project never sent:
+
+```
+AT+EAPNACT=2,%d,%d      -> OK
+AT+EAPNACT=3,%d         -> OK
+AT+EAPNACT=4,%d         -> 65535
+AT+EAPNACT=5,%d         -> 65535
+```
+
+`2` and `3` are accepted but change nothing observable: no `+CGEV` beyond the
+activation already in flight, no `+EIMSPDN`, no new bearer.
+
+### `AT+EIMSVOLTE=1`
+
+Accepted (`OK`), no observable effect on the bearer, the notify, or `+CIREG`.
+
+### And the closed question behind all of them
+
+Every one of these was aimed at obtaining a P-CSCF. **We already have P-CSCFs** --
+`+CGCONTRDP` returns two per activation, and 13.29 proved the anchor answers a TCP
+handshake. The blocker is not discovery. It is that the anchor accepts our TCP
+connection, reads our bytes and answers nothing, including when those bytes are
+`NOTSIP` (13.33).
+
+So the useful conclusion from this pass is negative and worth recording: there is no
+AT command left that addresses the actual blocker. The blocker is the source
+address, and that needs a global on the IMS bearer's netdev.
+
+### Where that stands, measured repeatedly
+
+```
+ccmni2 (IMS, cid 2)  -> link-local only
+ccmni4 (IMS, cid 4)  -> link-local only, ra: RS=8, "no Router Advertisement in 12 s"
+ccmni0 (default)     -> one or more globals, RA answered
+```
+
+Only the data bearer is ever given a global by SLAAC on this network. The IMS bearer
+gets none across every attempt, including five forked solicitation attempts at
+bring-up (13.33) and manual `ra` from the console. Stock's IMS call does hold a
+global (`2600:381:ad6c:34b7::/64`), which means stock obtains it by a mechanism this
+OS does not yet perform -- the two candidates being DHCPv6 on the IMS netdev (the
+advertisement can arrive with M=1, which we have seen as M=0) or an address the
+vendor RIL receives some other way and configures itself. Until that is resolved,
+`reg` cannot present the address the P-CSCF expects, and the silence in 13.33
+follows.
+
