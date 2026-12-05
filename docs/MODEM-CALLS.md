@@ -5001,3 +5001,88 @@ binary, which is not in this repository; the only copies on hand are the RIL-sid
 prerequisite for the next real attempt, and it is now the blocking item rather than any
 open question about AT commands.
 
+
+### 13.47 The vendor IMS binary, now readable, and what reading it has ruled out
+
+The blocking item in 13.46 was that answering the imsmmd question needed
+`/vendor/bin/volte_imsm_93`, which is not in the repo and could not be read off the
+device. It can now be read off the device.
+
+**v300 adds `b64 <path> [off] [len]`**, because `cat` stops at 8 KB and this binary is
+170 KB. Each call emits one CRC-checked window:
+
+    #b64 <off> <len> <crc32>
+    <base64, 76 chars per line>
+    #end
+
+`#eof` marks the end of the file. `tools/pull-file.py` drives it, verifying every window
+and retrying a corrupt one rather than writing it -- a wrong byte in a disassembly is
+worse than a missing one. Verified against `/proc/version` before use: 64 bytes decoded,
+CRC `5dbed417` matched.
+
+Result: **`device-dump/volte_imsm_93.bin`, 173,664 bytes**, complete
+(`ELF 32-bit LSB shared object, ARM, stripped, entry 0x2194`, `readelf` parses it without
+truncation anywhere).
+
+### Tooling that made it readable
+
+The binary is stripped, so there are no function names. Three traps, each cost a wrong
+turn, all now handled in `tools/`:
+
+* **`objdump` cannot help.** The WSL `objdump` has no ARM backend ("can't disassemble for
+  architecture UNKNOWN"), and there is no `arm-linux-gnueabi-objdump`. `capstone` is used
+  instead.
+* **A linear sweep stops at the first bad word.** Without `skipdata`, ARM mode decoded 29
+  instructions of a 125 KB `.text`. With it, 31,350.
+* **Strings are not referenced absolutely.** Neither the `.text` scan for the raw pointer
+  bytes nor a naive literal-pool read finds them (0 hits for all three target strings).
+  The code stores a PC-relative addend and then adds PC:
+
+        ldr r0, [pc, #imm]      ; literal word is an addend, not an address
+        add r3, pc, r0          ; == &string
+
+  `tools/xref.py` walks the ldr/add pairs and resolves 2,109 string references.
+
+**Log line numbers are searchable.** Every MTK log passes `__LINE__` as an argument, so
+`movw rN, #<line>` immediately before the log call locates a specific source line:
+
+    0x0001dc34  movw #2509   imsmmd.c:2509  ACT_DATA_CALL_CNF
+    0x0001e210  movw #2627   imsmmd.c:2627  RESET_RETRY_TMR_IND
+    0x0001e2e4  movw #2653   imsmmd.c:2653  DATA_CALL_INFO_IND
+
+All three inside one function, `imsmmd_ilm_handler`, spanning roughly 0x1dc00-0x1e300.
+
+### One trap avoided
+
+The xref at `0x1c474 -> "XXX AP_ID_D2CM_ACT_DATA_CALL_CNF"` looks like the CNF handler. It
+is not: the whole 0x1c000 region is a *string name table* being built
+(`ldr` / `add r0,pc,r0` / `str r0,[sp,#N]` in a long run). Anything derived from a ref in
+that block is a table entry, not code. The real handler is found by line number, above.
+
+### Device-side state, checked rather than assumed
+
+* `/dev/radio/pttyims` **exists**, alongside `pttycmd1..11`, `pttynoti`, `ptty2ims`,
+  `ptty3ims`, `atci1`. The PTY interface is being created, so IMSMMD'"'"'s data channel
+  setup is not the blocker.
+* `/dev/ccci_imsm` **exists**, as do `ccci_imsa`, `ccci_imsdc`, `ccci_imsem` and the rest
+  of the ccci set. Note: `ls /dev/ccci_imsm` reports "cannot open" because `ls` is
+  getdents64 and this is a character device -- that is a limitation of the `ls` command,
+  not evidence the node is missing. Do not read it as absence again.
+* `grep ccci_imsm /tmp/logd.log` -> 0 hits, so IMSMMD never logs opening it.
+* The `setup_pty_interface(): symlink done, /dev/pts/N -> /dev/radio/ptty...` lines in
+  `logd.log` are PID 242, the mux daemon, not IMSMMD.
+
+So both the PTY and the ccci nodes are present, and neither is the missing piece.
+
+### What is imported, and what that implies
+
+`volte_imsm_93` imports `posix_openpt`/`grantpt`/`unlockpt`/`ptsname`/`symlink`,
+`getifaddrs`/`if_nametoindex`/`if_indextoname`, `inet_ntop`,
+`_resolv_set_nameservers_for_net`, `property_get`/`property_set`,
+`socket_local_client`, and netlink ("Cannot open/bind netlink socket"). It manipulates
+strings `/dev/radio/pttyims`, `/dev/radio/ptty%dims`, `/dev/ccci_imsm`.
+
+That is an Android-framework-shaped daemon: it expects the property service, netlink
+routing, and local-socket peers. Those imports are the surface to keep in mind if the
+stall turns out to be a missing peer rather than a logic gate.
+

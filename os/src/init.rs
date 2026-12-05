@@ -1005,6 +1005,160 @@ fn storage_up() -> bool {
     path_ok(b"/sys/class/block/mmcblk0\0")
 }
 
+/// `b64 <path> [off] [len]` -- base64 one window of a file.
+///
+/// Added because the lone remaining question in the IMS chain (13.46) is inside
+/// `volte_imsm_93`'s imsmmd state machine, between `imsmmd.c:2653`
+/// (`DATA_CALL_INFO_IND`) and `imsmmd.c:2509` (`ACT_DATA_CALL_CNF`), and answering it
+/// needs `/vendor/bin/volte_imsm_93` on this side. There is no other way to get those
+/// bytes off this device: no adb, no network file transfer, and `cat` stops at 8 KB
+/// while the binary is far larger.
+///
+/// So the format is built to be machine-parseable and resumable rather than pretty:
+///
+///     #b64 <off> <len> <crc32>
+///     <base64, 76 chars per line>
+///     #end
+///
+/// `#eof` instead of a header means the window was empty, which is how the host loop
+/// stops without knowing the file size. The offset is echoed and the CRC covers the
+/// plaintext window, so the host verifies and resumes rather than trusting hundreds of
+/// sequential reads over a serial link.
+///
+/// The default window is 4608 bytes -> 6144 base64 chars, deliberately under the 8 KB
+/// that `cat` established as a safe console output size.
+fn b64_dump(tty: isize, arg: &[u8]) {
+    unsafe {
+        let mut i = 0usize;
+        while i < arg.len() && arg[i] == b' ' {
+            i += 1;
+        }
+        let ps = i;
+        while i < arg.len() && arg[i] != b' ' {
+            i += 1;
+        }
+        let pe = i;
+        if pe == ps {
+            write_fd(tty, b"usage: b64 <path> [off] [len]\n");
+            return;
+        }
+        let mut off: i64 = 0;
+        let mut want: usize = 4608;
+        while i < arg.len() && arg[i] == b' ' {
+            i += 1;
+        }
+        while i < arg.len() && arg[i].is_ascii_digit() {
+            off = off * 10 + (arg[i] - b'0') as i64;
+            i += 1;
+        }
+        while i < arg.len() && arg[i] == b' ' {
+            i += 1;
+        }
+        let mut k: u32 = 0;
+        while i < arg.len() && arg[i].is_ascii_digit() {
+            k = k.saturating_mul(10).saturating_add((arg[i] - b'0') as u32);
+            i += 1;
+        }
+        if k > 0 && k <= 4608 {
+            want = k as usize;
+        }
+
+        let mut p = [0u8; 160];
+        let path = match cpath(&mut p, &arg[ps..pe]) {
+            Some(x) => x,
+            None => {
+                write_fd(tty, b"b64: path too long\n");
+                return;
+            }
+        };
+        let fd = open(path, O_RDONLY, 0);
+        if fd < 0 {
+            write_fd(tty, b"b64: cannot open\n");
+            return;
+        }
+        if off > 0 {
+            let sk = sys3(SYS_LSEEK, fd as usize, off as usize, 0);
+            if sk != off as isize {
+                sys3(SYS_CLOSE, fd as usize, 0, 0);
+                write_fd(tty, b"b64: seek failed\n");
+                return;
+            }
+        }
+        let mut buf = [0u8; 4608];
+        let mut got = 0usize;
+        while got < want {
+            let n = read_fd(fd, &mut buf[got..want]);
+            if n <= 0 {
+                break;
+            }
+            got += n as usize;
+        }
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if got == 0 {
+            write_fd(tty, b"#eof\n");
+            return;
+        }
+
+        // CRC32 (IEEE) over the plaintext window.
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in &buf[..got] {
+            crc ^= b as u32;
+            let mut j = 0;
+            while j < 8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+                j += 1;
+            }
+        }
+        crc ^= 0xffff_ffff;
+
+        write_fd(tty, b"#b64 ");
+        put_dec_both(tty, -1, off as i32);
+        write_fd(tty, b" ");
+        put_dec_both(tty, -1, got as i32);
+        write_fd(tty, b" ");
+        // CRC as 8 hex digits, not decimal: the host compares it as a u32 literal.
+        let mut hex = [0u8; 8];
+        let mut h = 0usize;
+        while h < 8 {
+            let nib = ((crc >> (28 - h * 4)) & 0xf) as u8;
+            hex[h] = if nib < 10 { b'0' + nib } else { b'a' + nib - 10 };
+            h += 1;
+        }
+        write_fd(tty, &hex);
+        write_fd(tty, b"\n");
+
+        const ALPHA: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut line = [0u8; 79];
+        let mut ll = 0usize;
+        let mut idx = 0usize;
+        while idx < got {
+            // One quantum: up to three bytes -> four characters.
+            let rem = got - idx;
+            let b0 = buf[idx] as u32;
+            let b1 = if rem > 1 { buf[idx + 1] as u32 } else { 0 };
+            let b2 = if rem > 2 { buf[idx + 2] as u32 } else { 0 };
+            let q = (b0 << 16) | (b1 << 8) | b2;
+            line[ll] = ALPHA[((q >> 18) & 0x3f) as usize];
+            line[ll + 1] = ALPHA[((q >> 12) & 0x3f) as usize];
+            line[ll + 2] = if rem > 1 { ALPHA[((q >> 6) & 0x3f) as usize] } else { b'=' };
+            line[ll + 3] = if rem > 2 { ALPHA[(q & 0x3f) as usize] } else { b'=' };
+            ll += 4;
+            idx += rem.min(3);
+            if ll >= 76 {
+                line[ll] = b'\n';
+                write_fd(tty, &line[..ll + 1]);
+                ll = 0;
+            }
+        }
+        if ll > 0 {
+            line[ll] = b'\n';
+            write_fd(tty, &line[..ll + 1]);
+        }
+        write_fd(tty, b"#end\n");
+    }
+}
+
 /// List a directory's entries, comma separated, straight into the log.
 ///
 /// This exists because "mmcblk0p44 is MISSING" and "there are no block devices
@@ -8438,6 +8592,11 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
                     write_fd(tty, b"usage: cat /path\n");
                 }
             }
+        } else if starts_with(cmd, b"b64 ") {
+            // Pull a window of a file as base64. See b64_dump for why this had to
+            // exist: the imsmmd question needs /vendor/bin/volte_imsm_93 and there
+            // is no other way to get those bytes off the handset.
+            b64_dump(tty, console_arg(cmd));
         } else if starts_with(cmd, b"ls ") {            let mut p = [0u8; 160];
             match cpath(&mut p, console_arg(cmd)) {
                 Some(path) => {
