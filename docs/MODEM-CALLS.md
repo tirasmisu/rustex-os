@@ -3898,3 +3898,76 @@ cid the modem actually chose (3 in the measurement above, not the hardcoded 2).
 and the modem knows it, but nothing has sent a SIP REGISTER yet. The remaining work
 is to deliver the discovered P-CSCF to `volte_stack` and let it register, then
 watch `+CIREG` go to `2,1,x`.
+
+### 13.28 v287/v288: EAPNACT now works on its own, and what is still missing
+
+#### v287 measured on the handset
+
+The inverted order does what it was meant to. From the boot transcript:
+
+```
+> AT+EAPNACT=1,"ims","ims",0
+  < +CGEV: ME PDN ACT 2
+  < OK
+> AT+EIMSPDN="confirm",1,0
+  < OK
+> AT+CGCONTRDP=2
+  < +CGCONTRDP: 2,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0","",
+      "32.1.24.144.1.248.34.224.0.0.0.0.0.1.0.2","32.1.24.144.1.248.32.49.0.0.0.0.0.1.0.2",1,,1430,,
+...
+== pcscf discovery requests answered: 0 ==
+> AT+CIREG?
+  < +CIREG: 2,0,0
+```
+
+So the APN-table problem is genuinely solved: `EAPNACT` needs no fallback and returns
+`+CGEV: ME PDN ACT` plus both P-CSCF fields. **The modem still emits no
+`+EIMSPDN: "notify"`**, so discovery stays at 0 and `+CIREG` stays `2,0,0`.
+
+#### The missing trigger, from stock's own RIL
+
+`libmtk-ril.so` (device-dump/vendor-lib) carries the format strings:
+
+```
+AT+EIF=%d, "ipupdate", %d, "<addr>"
+AT+EIF=%d, "ipadd",    %d, "%s", %d
+AT+EIF=%d, "ipdel",    %d, "%s"
+AT+EIF=%d, "ifst",     "%s", %d
+AT+EIFCONFIG=%d
+```
+
+and stock's CCCI dump shows `AT+EIF=100, "ipupdate", 2, "` going out **7 ms before**
+`+EIMSPDN: "notify"`. That is the command nobody in this OS sends.
+
+#### It is not a blind guess that it failed
+
+Tried live, with the AT channel held by the console, on cid 3:
+
+```
+AT+EIF=100, "ipupdate", 2, "fd00:a:a::4:0"                                     -> 5636
+AT+EIF=100, "ipupdate", 2, "252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0"                -> 5636
+AT+EIF=100, "ipupdate", 1, "0.0.0.0"                                          -> 5636
+```
+
+All three refused with `+CME ERROR: 5636`. Three readings are consistent with that:
+
+* the second `%d` is the **cid**, not an address type -- stock's bearer was cid 2 and
+  every attempt above said 2 while the live bearer was cid 3;
+* `ipupdate` reports an address that the AP has **already configured**, and the IMS
+  PDN has none: every `+CGCONTRDP` in this section shows the local-address field
+  **empty**. There is nothing to update, which is exactly what the vendor string
+  "[%s] not to confirm ipupdate for invalid addrType" describes;
+* so the companion `ipadd` has to come first, or the address has to be staged on
+  `ccmniN` before an update can be reported.
+
+That last point ties back to the still-open `ccmni_addr` item: the IMS PDN is the
+only bearer whose local address is never filled in.
+
+#### v288: the console can no longer die
+
+`gadget_child` opened `/dev/ttyGS0` once and, on failure, slept 120 s and exited --
+which is how v287 booted with a working UI and a console that answered zero bytes
+forever. It now retries indefinitely, and the console loop replaces its descriptor
+on ENODEV/EIO/EINVAL/EBADF so a gadget rebind cannot leave it serving a corpse.
+Measured: the console answers \r and prints a status line every 10 s, and the whole
+modem transcript below was read off the handset after this change.
