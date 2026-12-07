@@ -6913,3 +6913,84 @@ tried, not what came back), and try one round with `AT+EAPNLOCK=0` before
   (radio off) with `CSQ 99,99` and `CREG 0,4`, and rild's reader repeated
   `+CME ERROR: 5842`. `AT+CFUN=0` then `AT+CFUN=1` restored `CFUN 1`, `CREG 0,1`,
   `CSQ 10,99` without a reboot. Any "no signal" report should check `CFUN?` first.
+## 13.54 Who kills cid 2: not imsm. The vendor bearer works, then PS detaches
+
+The question was whether `volte_imsm_93` tears cid 2 down as an orphan. Measured
+on v346: **imsm is the witness, not the killer**, and the vendor path is closer to
+working than any previous note here says.
+
+### imsm owns cid 2, and says so
+
+```
+imcb_bearer_send_imsa_pdn_act_ind()
+pdn_act_ind->emergency_indication = 1
+pdn_act_ind->pcscf_discovery_flag = 1
+pdn_act_ind->signaling_flag       = 1
+imsm_save_pdn_act_info: aid(2) -> cid(2)   (volte_imsm_93/src/imsm_handler.c:132)
+imcb_bearer_recv_imsa_pdn_act_ack_rsp()
+```
+
+`aid(2) -> cid(2)` is the ownership map. Any AP-side `CGACT=1,2` therefore creates a
+bearer imsm does not consider its own.
+
+### The vendor bearer itself activates correctly
+
+```
+cause:2, em_ind:1, v6_sgn_id:1, v4_sgn_id:0, mtu:1430, ps_cause:0
+imcb_bearer_msg_sgn_act_cnf()
+c2ReqHandler: handlePcscfAddressDiscovery pcscf tranid=16, em_ind=1, method=5, ifaceId=ccmni1
+```
+
+`ps_cause:0` is success. It is IPv6-only, `mtu 1430`, signalling bearer 1 -- the exact
+shape stock has, and P-CSCF discovery runs on `ccmni1`. `em_ind:1` appears on every
+one of these records including the successes, so it is this firmware's normal flag
+for the IMS signalling bearer, *not* an emergency mis-set. Do not read it as a fault.
+
+### What actually ends it
+
+```
+c2ReqHandler: handleImsBearerNotify deactivate pdn type is ims, slotid 0
+deact ack;send MSG_ID_WRAP_IMSA_IMCB_DEACT_ACK_RSP, transaction_id=15, p_cid=2, cid=2
+deact a bearer cid=2 ; deact a primary bearer
+PDN LOST!!!  imcb_bearer_msg_sgn_deact_ind()@0#1410
+v6_sgn_id is deleted by MT, set it to INVALID
+notify deact reason 65535
+```
+
+`MT` is the modem. It deletes the signalling id itself and reports PDN LOST; imsm only
+acknowledges. Deact reason 65535 is unspecified.
+
+### The hard gate underneath, measured after the handover
+
+```
++CGATT: 0        -- PS detached; nothing can be activated in this state
++CGACT=1,2 -> +CME ERROR: 5873   (no carrier / not attached)
++CGATT=1  -> ERROR               (needs the attach-APN gesture first)
+```
+
+So the keeper's "cid 2 down, re-activating" rounds were never going to succeed: by
+then the packet domain was detached. `AT+EIAAPN="ereseller",0` binds cid 1, and
+`CGATT=1` refuses with `ERROR` unless that gesture has been sent -- and it cannot be
+sent from the console, because the console parser strips the quotes (`chat` echoes the
+unquoted form and gets `+CME ERROR: 65535`). Only in-image code can form it, which is
+why the keeper is the right place for it.
+
+Also observed, and unexplained:
+
+```
++CGDCONT: 2,"IPV6","ereseller","",,,,,,,,,,,
++CGDCONT: 2,"IPV6","ims","",0,0,0,2,0,0,,0,1,0
+```
+
+cid 2 appears twice with two different APNs. `EIAAPN` is documented to bind cid 1, so
+this is more likely the profile table listed alongside the 3GPP table than a direct
+clobber -- but it needs settling before anything writes an APN again.
+
+### Next, in order
+
+1. The keeper must gate on `+CGATT` and restore **attach** before it touches cid 2,
+   and log the CGATT verdict and the exact result code of `CGATT=1`.
+2. Find what detaches PS after the handover. That is now the single blocker: with
+   `CGATT 0` no APN, no bearer and no IMS can exist.
+3. Then, and only then, decide whether the AP should activate cid 2 at all, given
+   imsm owns it.
