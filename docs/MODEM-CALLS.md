@@ -5720,3 +5720,77 @@ anchors, where the old single-parse yielded one.
 v309 = v308 + the anchor-list fix. `boot_A.v309.img`, md5
 `ad2acf34dd2d6a3550cfa4e834850946`, ramdisk `init` verified byte-identical to the
 built binary (`589a38ce8d29c8819e62c7da6039b601`).
+
+---
+
+### 13.57 The P-CSCF now routes out the IMS bearer -- and the bearer has no address
+
+Two real bugs fixed on hardware, and one blocker isolated.
+
+**1. The route needed no gateway (v310).** `ccmni*` reports
+
+```
+/sys/class/net/ccmni2/type   -> 519   (ARPHRD_RAWIP)
+/sys/class/net/ccmni2/flags  -> 0x81  (IFF_UP | IFF_NOARP)
+```
+
+There is no neighbour discovery on these links at all. That is consistent with
+stock's own IMS PDN, which reports `gateways=[/::]` -- **no gateway** -- and still
+reaches the anchor, because on a point-to-point raw-IP bearer the kernel transmits
+straight to the device. `ensure_pcscf_route` required an RA-learned router, and
+since the IMS bearer never answers a solicitation the function returned -1 on every
+boot, leaving the P-CSCF on the internet bearer's default route. It now installs a
+gateway-less `/128` (`if_add_route6`) when no router is known.
+
+Measured on v310, first time in this project:
+
+```
+net6: anchor 1 2001:1890:01f8:2045:0000:0000:0001:0001
+net6:   matches /128 via :: dev ccmni2
+net6:   verdict: leaves via the IMS bearer -- correct
+```
+
+**2. `/tmp/ims-addr` was the internet bearer's address (v310).** The v6
+registration path wrote it whenever the value was "stale", for *any* interface, and
+the internet bearer's global exists from the first moment while the IMS bearer has
+none. So `/tmp/ims-addr` held ccmni0's address, and everything downstream -- route,
+SIP source, diagnostics -- believed that address belonged to the IMS PDN. The write
+is now gated on the interface actually being `/tmp/ims-iface`.
+
+After the fix, honest values:
+
+```
+/tmp/ims-addr  fe80:0000:0000:0000:0000:0012:2b04:e501/64   <- link-local, ccmni2
+/tmp/data-addr 10.57.49.46                                 <- internet PDN
+```
+
+**3. The blocker, now unambiguous.** With the route correct, `reg` fails for a
+specific reason instead of silence:
+
+```
+reg: bind failed fe80:...:e501 (5060 busy, ephemeral source port)
+reg: connect failed
+```
+
+The IMS bearer has no global IPv6, so there is no valid source. Evidence:
+
+* `/proc/net/if_inet6` shows `ccmni2` with only `fe80::/64`, flags `0x80`
+  (`IFA_F_PERMANENT` -- **not** tentative, so this is not a DAD problem).
+* 13 Router Solicitations over 60 s, zero advertisements (`/tmp/ra-trace`).
+* The single RA the stack ever received was on `ccmni0`, the internet bearer.
+* Requesting the PDP type stock requests (`IPV6`, v311) changed nothing: still a
+  link-local and no global. `IPV4V6` remains the fallback, so no bearer was lost.
+
+So the IMS PDN exists, advertises a P-CSCF, and is now routed correctly -- but the
+network/modem never gives it an address. Stock's IMS bearer had one
+(`2600:381:ad6c:34b7::/64`) and it was the address its RIL received in the data
+call response, not one derived from an RA. The two remaining explanations are that
+the modem only proxies IPv6 on the bearer it *owns* (its own IMS PDN still reports
+`pdn_count=0`, so it never originates `+EIMSPDN: "notify"`), or that the IMS PDN
+must be the primary/first bearer as it is in stock (stock: IMS on `ccmni0`, internet
+on `ccmni1`; ours: the reverse, IMS on `ccmni2`).
+
+v310 md5 `9102b48da03202a33dd5939da5c6858a`; v311 md5 `86427fc9b9fa2ecee2363110be42c5d5`.
+Both verified to embed the built `init` byte-identically. The `fb` console command
+reliably enters fastboot from inside the OS, which removes the preloader juggling
+that was costing a power cycle per test.

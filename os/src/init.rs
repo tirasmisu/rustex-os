@@ -13534,14 +13534,30 @@ fn data_keep() {
                     v6_writes += 1;
                 }
             }
-            // Only replace an absent value or the modem's link-local. If the IMS
-            // netdev produced a global of its own, that one belongs to the bearer the
-            // P-CSCF is reachable over and must not be overwritten here.
+            // Only replace an absent value or the modem's link-local, AND only when
+            // this interface is the IMS bearer. If the IMS netdev produced a global
+            // of its own, that one belongs to the bearer the P-CSCF is reachable over
+            // and must not be overwritten here.
+            //
+            // The interface test is not optional. Without it this ran for the
+            // INTERNET bearer too, and because its global is present from the first
+            // moment while the IMS bearer has none, `/tmp/ims-addr` ended up holding
+            // ccmni0's address (measured on v309: 2600:0381:c388:83f6:... , exactly
+            // ccmni0's). Everything downstream then believed that address belonged to
+            // the IMS PDN -- including the route to the anchor, which is why the
+            // P-CSCF was reached over the internet bearer.
+            let mut ims_if = [0u8; 32];
+            let iin = read_file_bytes(b"/tmp/ims-iface\0", &mut ims_if);
+            let mut ie = iin;
+            while ie > 0 && (ims_if[ie - 1] == b'\n' || ims_if[ie - 1] == b'\r' || ims_if[ie - 1] == 0) {
+                ie -= 1;
+            }
+            let is_ims_bearer = ie > 0 && name.len() == ie && &name[..ie] == &ims_if[..ie];
             let mut old = [0u8; 96];
             let on = read_file_bytes(b"/tmp/ims-addr\0", &mut old);
             let stale = on == 0 || (on >= 4 && &old[..4] == b"fe80");
             let differs = on != k || &old[..k.min(on)] != &fb[..k.min(on)];
-            if stale && differs {
+            if is_ims_bearer && stale && differs {
                 let _ = write_file_create(b"/tmp/ims-addr\0", &fb[..k]);
                 v6_writes += 1;
             }
@@ -16379,13 +16395,21 @@ unsafe fn ensure_pcscf_route(log: isize) -> isize {
     {
         ge -= 1;
     }
-    if ge == 0 {
-        return -1;
-    }
+    // A gateway is OPTIONAL, and on this hardware it is normally absent.
+    //
+    // `ccmni*` reports type 519 (ARPHRD_RAWIP) with flags 0x81 = IFF_UP|IFF_NOARP,
+    // so the link has no neighbour discovery at all: there is no MAC to resolve and
+    // no link-layer address for a gateway to live at. Stock agrees -- its IMS PDN
+    // hands `gateways=[/::]` and sip still reaches the anchor, because on a
+    // point-to-point raw-IP bearer the kernel transmits to any destination with the
+    // route pointing straight at the device.
+    //
+    // Requiring an RA-learned router here is what made this function silently
+    // return -1 on every boot whose IMS bearer never answered a solicitation
+    // (15 RSes over 60 s, /tmp/ra-trace), leaving the P-CSCF on the internet
+    // bearer's default route. The gateway-less form is the correct one.
     let mut gw = [0u8; 16];
-    if !ipv6_parse_text(&g[..ge], &mut gw) {
-        return -1;
-    }
+    let have_gw = ge > 0 && ipv6_parse_text(&g[..ge], &mut gw);
     let mut f = [0u8; 32];
     let fnb = read_file_bytes(b"/tmp/ims-iface\0", &mut f);
     let mut fe = fnb;
@@ -16401,15 +16425,23 @@ unsafe fn ensure_pcscf_route(log: isize) -> isize {
     if idx < 0 {
         return -1;
     }
-    let r = if_add_route6_gw(idx, &dst, 128, &gw);
+    let r = if have_gw {
+        if_add_route6_gw(idx, &dst, 128, &gw)
+    } else {
+        if_add_route6(idx, &dst, 128)
+    };
     let mut t = [0u8; 52];
     let tn = ipv6_to_text(&dst, &mut t);
-    let mut w = [0u8; 52];
-    let wn = ipv6_to_text(&gw, &mut w);
     out2(log, log, b"route: pcscf ");
     out2(log, log, &t[..tn]);
-    out2(log, log, b"/128 via ");
-    out2(log, log, &w[..wn]);
+    if have_gw {
+        let mut w = [0u8; 52];
+        let wn = ipv6_to_text(&gw, &mut w);
+        out2(log, log, b"/128 via ");
+        out2(log, log, &w[..wn]);
+    } else {
+        out2(log, log, b"/128 direct (raw-ip link, no gateway)");
+    }
     out2(log, log, b" dev ");
     out2(log, log, &f[..fe]);
     out2(log, log, b" rc=");
@@ -17260,7 +17292,36 @@ fn ims_bringup(fd: isize, log: isize) {
         // cid 2 is not arbitrary: `+CGDCONT?` already lists `2,"IPV4V6","ims"` on
         // this firmware, and cid 1 is the profile `EIAAPN` binds, which the comment
         // below is right to protect.
-        modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
+        //
+        // PDP TYPE: IPV6 first, and this is measured, not stylistic. Stock's own
+        // IMS data call reports
+        //
+        //     protocolType=1
+        //     addresses=[2600:381:ad6c:34b7:9254:13c5:b0b1:5818/64]
+        //     pcscf list number v4(0) v6(3)
+        //
+        // i.e. an IPv6-ONLY PDN: one address, zero IPv4 anchors. Ours requested
+        // IPV4V6 and, on v309/v310, was given a link-local and no global at all --
+        // 13 Router Solicitations over 60 s went unanswered (`/tmp/ra-trace`) while
+        // the internet bearer's IPv6 came up normally. Asking for the same PDP type
+        // stock asks for is the cheapest explanation left to test.
+        //
+        // The IPV4V6 form is kept as a fallback: if this firmware refuses IPV6 for
+        // cid 2 the previous behaviour is restored exactly, so the change cannot
+        // cost the bearer.
+        {
+            let mut r = [0u8; 96];
+            let rn = modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"", &mut r);
+            let ok6 = rn > 0
+                && find_bytes(&r[..rn as usize], b"ERROR").is_none()
+                && find_bytes(&r[..rn as usize], b"OK").is_some();
+            if !ok6 {
+                say(-1, log, "  ims: CGDCONT IPV6 refused, falling back to IPV4V6\n");
+                modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
+            } else {
+                say(-1, log, "  ims: CGDCONT cid 2 = IPV6 (matches stock's IPv6-only IMS PDN)\n");
+            }
+        }
         sleep_ms(400);
         // EAPNACT FIRST, and this order is the whole point of v287.
         //
