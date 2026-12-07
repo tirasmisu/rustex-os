@@ -14927,7 +14927,69 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             k += 1;
             keeper_note(&m[..k]);
         }
-        // 0. Is the packet domain attached at all?
+        // 0. Is the radio even on?
+        //
+        // Measured on the handset 2026-12-07, and it invalidates the attach-first
+        // ordering below. Two minutes after the vendor rild starts at the
+        // handover, the baseband is at `+CFUN: 4` -- RF off -- with no command of
+        // ours in the log. Every symptom we had been treating as a modem fault
+        // follows from that one state:
+        //     +CFUN: 4   +CREG: 0,4   +CSQ: 99,99   +CGATT: 0
+        //     AT+CGATT=1 -> ERROR
+        // and none of it is repairable with attach commands, because a radio that
+        // is off cannot attach. With rild stopped the same modem, untouched,
+        // held `CFUN 1`, `CREG 0,1`, `CGATT 1`, `CSQ 9` for four minutes, and
+        // re-attached by itself -- no `EIAAPN`, no `CGATT=1`.
+        //
+        // So RF comes first in the round, and the fix is deliberately here rather
+        // than at the handover: rild sets its radio state after its own init
+        // finishes, which is later than any one-shot repair could be scheduled.
+        // A keeper that re-asserts RF every round is self-healing whoever turns
+        // it off.
+        let mut cfun = -1i32;
+        {
+            let mut rc = [0u8; 96];
+            if let Some(n) =
+                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000) }
+            {
+                let mut v = [0i32; 1];
+                if ints_after(&rc[..n], b"+CFUN:", &mut v) > 0 {
+                    cfun = v[0];
+                }
+            }
+        }
+        if cfun != 1 {
+            let mut m = [0u8; 40];
+            let mut k = 0usize;
+            m[..5].copy_from_slice(b"cfun=");
+            k = 5;
+            push_dec(&mut m, &mut k, cfun);
+            m[k] = b'\n';
+            k += 1;
+            keeper_note(&m[..k]);
+            let got = unsafe { radio_power_on(fd, log) };
+            let mut m2 = [0u8; 40];
+            let mut k2 = 0usize;
+            m2[..8].copy_from_slice(b"cfun_ok=");
+            k2 = 8;
+            push_dec(&mut m2, &mut k2, got);
+            m2[k2] = b'\n';
+            k2 += 1;
+            keeper_note(&m2[..k2]);
+            unsafe {
+                say(-1, log, "  pdn keep: radio was off (CFUN ");
+                put_dec(log, cfun);
+                say(-1, log, "), now ");
+                put_dec(log, got);
+                say(-1, log, "\n");
+            }
+            // Registration and the automatic attach are not instant: measured
+            // `CREG 0,1` ~30 s after `CFUN=1`. Reading `CGATT?` a second later
+            // would report 0 and send the round down the "detached" path for no
+            // reason, so give the radio its settle first.
+            sleep_ms(18_000);
+        }
+        // 1. Is the packet domain attached at all?
         //
         // v328 adds this. `AT+CGACT=1,<cid>` cannot succeed on a detached modem,
         // and nothing looked at `+CGATT` after the boot's 8-round window closed at
@@ -14938,10 +15000,13 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         // which is why the P-CSCF never answered anything and `ping6` transmitted
         // into nothing.
         //
-        // The repair is stock's order: bind the initial-attach profile, then ask
-        // for attach. Both are cheap and idempotent, and NEITHER rewrites the APN
-        // table -- the table rewrite under a live session is what the timer-era
-        // churn did, and it is the reason the modem detached in the first place.
+        // The repair is a plain `CGATT=1`. It used to also bind the initial-attach
+        // profile with `AT+EIAAPN`, which v348 measured to change nothing: OK on
+        // every round, `CGATT=1 -> ERROR` on every round, and the attach that
+        // mattered arrived only once RF was restored. Still: neither command
+        // rewrites the APN table -- the table rewrite under a live session is what
+        // the timer-era churn did, and it is the reason the modem detached in the
+        // first place.
         let mut rep_a = [0u8; 96];
         let mut attached = true;
         let mut seen = false;
@@ -14976,19 +15041,12 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             keeper_note(&m[..k]);
         }
         if !attached {
-            let mut r1 = [0u8; 96];
-            let o1 = unsafe {
-                at_exchange_budget(
-                    fd,
-                    -1,
-                    log,
-                    b"AT+EIAAPN=\"ereseller\",0",
-                    &mut r1[..],
-                    false,
-                    8_000,
-                )
-            };
-            keeper_result(b"eiaapn ", o1.map(|n| &r1[..n]));
+            // Only `CGATT=1`. The `AT+EIAAPN="ereseller",0` gesture that used to
+            // run first is gone because it was measured to be irrelevant: on
+            // v348 it answered `OK` on all twenty rounds while `CGATT=1` answered
+            // `ERROR` on all twenty, and once RF was actually restored the modem
+            // attached with the gesture never sent. It was a plausible theory
+            // that the logs do not support, and it cost a round trip each time.
             let mut r2 = [0u8; 96];
             let o2 = unsafe {
                 at_exchange_budget(fd, -1, log, b"AT+CGATT=1", &mut r2[..], false, 8_000)
@@ -23776,8 +23834,21 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
     if read_cfun(fd, &mut reply) == 1 {
         return 1;
     }
-    for leave in [b"AT+CFUN=0".as_ref(), b"AT+CFUN=4".as_ref()] {
-        let _ = at_io(fd, -1, leave, &mut reply, false);
+    // One shape, retried -- and no `CFUN=4` step.
+    //
+    // The old fallback list was `[CFUN=0, CFUN=4]`, and its second pass sent
+    // `CFUN=4` and then `CFUN=1`. That cannot work by construction: the doc above
+    // is exactly the finding that a bare `CFUN=1` is accepted and ignored while
+    // the baseband sits at 4, so the `CFUN=4` pass could only ever *re-assert* the
+    // state it was trying to leave. Worse than useless, it turned a recoverable
+    // radio into a stuck one whenever the first pass was too slow.
+    //
+    // Retrying `CFUN=0` -> `CFUN=1` is the measured pair (2026-12-07: it took the
+    // handset from `+CFUN: 4` to `+CREG: 0,1`, `+CGATT: 1`, `+CSQ: 9`). Three
+    // passes because the first can land while the baseband is still tearing the
+    // previous radio state down.
+    for _ in 0..3 {
+        let _ = at_io(fd, -1, b"AT+CFUN=0", &mut reply, false);
         sleep_ms(1_500);
         let _ = at_io(fd, -1, b"AT+CFUN=1", &mut reply, false);
         sleep_ms(3_000);
