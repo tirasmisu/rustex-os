@@ -14440,6 +14440,321 @@ fn stage_cgcontrdp(rep: &[u8], log: isize, cid: i32, allow_addr: bool) -> bool {
     staged
 }
 
+/// Append one line to `/tmp/ims.log`.
+///
+/// This file exists because the IMS chronology has to survive two things that ate
+/// it twice: `grep` on the console is case-sensitive (so `PCSCF` missed
+/// `handlePcscfAddressDiscovery`), and `/tmp/logd.log` interleaves four vendors.
+/// A dedicated, append-only file that only this function writes cannot be misread
+/// and cannot hide an event behind another daemon's chatter.
+fn ims_note(log: isize, text: &[u8]) {
+    let fd = unsafe { open(b"/tmp/ims.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
+    if fd >= 0 {
+        unsafe { write_fd(fd, text) };
+        unsafe { write_fd(fd, b"\n") };
+        unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    }
+    // The init log carries it as well, so one `log` dump shows boot and keep
+    // lines in order.
+    unsafe { say_bytes(-1, log, text) };
+    unsafe { say_bytes(-1, log, b"\n") };
+}
+
+/// Keep the IMS PDN up and addressed *after* the handover to rild.
+///
+/// # The ordering bug this fixes
+///
+/// Stock's order is
+///
+///     modem up -> rild up -> IMS PDN -> P-CSCF discovery -> REGISTER
+///
+/// and this system's order is
+///
+///     modem up -> IMS PDN (forced from the AP) -> handover to rild -> nothing
+///
+/// The bearer does not survive the handover. Measured on the handset 2026-12-07
+/// (v342, ~800 s uptime), after the radio sequence had handed `atci1` to rild:
+///
+///     +CGACT?            -> 0,0 1,0 2,0 ... 10,0   (every context inactive)
+///     /proc/net/if_inet6 -> ccmni1: fe80::... only  (the staged global was gone)
+///     /tmp/ims-addr      -> 2600:0381:e57f:e0fc:...  (a prefix the default
+///                           bearer no longer holds: it renumbered to c398:961e)
+///     grep 10011         -> 0 hits, i.e. IMCB never reached PCSCF_ACTIVE, so no
+///                           network-change message ever reached REG
+///
+/// Nothing watched cid 2 afterwards: `pdn_keeper` repairs cid 0 only. So a single
+/// post-handover teardown of the IMS bearer was permanent for the rest of the
+/// boot, and every "why is registration not starting" measurement since was taken
+/// against a bearer that was not there.
+///
+/// # Why it is safe to run here
+///
+/// * It uses the keeper's own descriptor (`pttycmd11`), a mux *command* channel
+///   rild never opens, so no reply is taken away from the RIL.
+/// * It never writes the APN table (`EAPNLOCK`/`EAPNSET`). That rewrite under a
+///   live session is what detached the modem on 2026-12-07 -- see `ims_ensure`
+///   step 2c -- and the table is already provisioned by `ims_bringup`.
+/// * It never deactivates anything. The only write commands are `CGDCONT` (only
+///   when cid 2 has no definition at all) and `EAPNACT`, both idempotent, and both
+///   rate-limited to one attempt a minute so a refusing modem sees no churn.
+fn ims_keep(fd: isize, log: isize) {
+    const IMS_CID: i32 = 2;
+    unsafe {
+        // 0. Is cid 2 actually up? This is a read, so it is safe every round.
+        let mut rep = [0u8; 640];
+        let mut up = false;
+        let mut known = false;
+        if let Some(n) =
+            at_exchange_budget(fd, -1, log, b"AT+CGACT?", &mut rep, false, 6_000)
+        {
+            if let Some(s) = cgact_state(&rep[..n], IMS_CID) {
+                known = true;
+                up = s == 1;
+            }
+        }
+        if !known {
+            // No usable answer is not "down": `+CGACT?` has been measured lying on
+            // this firmware. Leave the bearer alone and say so once a minute.
+            static mut LAST_UNKNOWN: i64 = 0;
+            let now = now_ms();
+            if now - LAST_UNKNOWN >= 60_000 {
+                LAST_UNKNOWN = now;
+                ims_note(log, b"ims keep: +CGACT? gave no verdict, bearer untouched");
+            }
+            return;
+        }
+        // 1. Ask for the modulus's own activation when it is down, at most once a
+        //    minute. `EAPNACT` is the activation that tells the modem's IMS PDN
+        //    manager this bearer exists; the 3GPP `CGACT` fallback does not, which
+        //    is why it is only the fallback.
+        if !up {
+            static mut LAST_TRY: i64 = 0;
+            let now = now_ms();
+            if now - LAST_TRY >= 60_000 {
+                LAST_TRY = now;
+                ims_note(log, b"ims keep: cid 2 down, re-activating after the handover");
+                // A definition has to exist for EAPNACT to name. Check first, so a
+                // healthy table is never rewritten.
+                let mut pre = [0u8; 512];
+                let mut defined = false;
+                if let Some(n) =
+                    at_exchange_budget(fd, -1, log, b"AT+CGDCONT?", &mut pre, false, 6_000)
+                {
+                    defined = find_bytes(&pre[..n], b"+CGDCONT: 2,").is_some();
+                }
+                if !defined {
+                    let mut r = [0u8; 96];
+                    let _ = at_exchange_budget(
+                        fd,
+                        -1,
+                        log,
+                        b"AT+CGDCONT=2,\"IPV6\",\"ims\"",
+                        &mut r,
+                        false,
+                        6_000,
+                    );
+                }
+                let mut ap = [0u8; 256];
+                let mut ok = false;
+                if let Some(n) = at_exchange_budget(
+                    fd,
+                    -1,
+                    log,
+                    b"AT+EAPNACT=1,\"ims\",\"ims\",0",
+                    &mut ap,
+                    false,
+                    12_000,
+                ) {
+                    ok = find_bytes(&ap[..n], b"OK").is_some()
+                        && find_bytes(&ap[..n], b"ERROR").is_none();
+                }
+                if ok {
+                    ims_note(log, b"ims keep: EAPNACT accepted");
+                } else {
+                    // The 3GPP fallback: it brings packets up on the bare interface
+                    // but the modem's IMS manager stays blind to it. Worth trying
+                    // only because a bearer with an address is better than none.
+                    let _ = at_exchange_budget(
+                        fd,
+                        -1,
+                        log,
+                        b"AT+CGACT=1,2",
+                        &mut ap,
+                        false,
+                        20_000,
+                    );
+                    ims_note(log, b"ims keep: EAPNACT refused, tried CGACT=1,2");
+                }
+                sleep_ms(2_000);
+            }
+            return;
+        }
+        // 2. Up. Which interface does it actually land on?
+        //
+        // 13.49: the modem names it (`+EIMSPDIS:..,"ccmni1"` for cid 2) and
+        // `ccmni<cid>` is wrong. `ims_iface_name` prefers the announced name.
+        let mut ifn = [0u8; 16];
+        let iflen = ims_iface_name(IMS_CID, &mut ifn);
+        if iflen == 0 {
+            return;
+        }
+        let iface = &ifn[..iflen];
+        // 3. Address: what the modem reports, then the kernel, then the borrow.
+        let mut addr = [0u8; 16];
+        let mut prefix = 64u32;
+        let mut have = false;
+        let mut borrowed = false;
+        let mut rep2 = [0u8; 640];
+        if let Some(n) = at_exchange_budget(
+            fd,
+            -1,
+            log,
+            b"AT+EPDN=2,\"addr\"",
+            &mut rep2,
+            false,
+            8_000,
+        ) {
+            let hay = &rep2[..n];
+            let mut from = 0usize;
+            while let Some(rel) = find_bytes(&hay[from..], b"+EPDN:") {
+                let at = from + rel;
+                let end = match find_bytes(&hay[at..], b"\n") {
+                    Some(e) => at + e,
+                    None => hay.len(),
+                };
+                let mut f: [&[u8]; 16] = [&[]; 16];
+                let nf = cgcontrdp_fields(&hay[at..end], &mut f);
+                from = at + 6;
+                if nf < 4 || trim_field(f[1]) != b"addr" || trim_field(f[3]).is_empty() {
+                    continue;
+                }
+                if leading_int(trim_field(f[2])) != 5 {
+                    continue; // family 5 is IPv6; family 1 is the v4 side
+                }
+                let val = trim_field(f[3]);
+                let (a, sl) = match find_bytes(val, b"/") {
+                    Some(k) => (&val[..k], &val[k + 1..]),
+                    None => (val, &b""[..]),
+                };
+                let mut v6 = [0u8; 16];
+                // 13.48: this field is the link-local on the IMS bearer, and
+                // accepting it ended the search that would have found a global.
+                if parse_dotted_ipv6(a, &mut v6) && !v6_is_linklocal(&v6) {
+                    addr = v6;
+                    let pv = leading_int(sl);
+                    if pv > 0 && pv <= 128 {
+                        prefix = pv as u32;
+                    }
+                    have = true;
+                }
+            }
+        }
+        if !have {
+            if let Some(p) = if_inet6_global(iface, &mut addr) {
+                prefix = p;
+                have = true;
+            }
+        }
+        if !have {
+            if let Some(p) = borrowed_ims_address(iface, &mut addr) {
+                prefix = p;
+                have = true;
+                borrowed = true;
+            }
+        }
+        if !have {
+            static mut LAST_NOADDR: i64 = 0;
+            let now = now_ms();
+            if now - LAST_NOADDR >= 60_000 {
+                LAST_NOADDR = now;
+                ims_note(log, b"ims keep: cid 2 up but still no global address");
+            }
+            return;
+        }
+        // 4. Stage it exactly as the bring-up does. EEXIST (-17) counts as done.
+        let idx = if_index(iface);
+        let _ = if_flags(iface, true);
+        let _ = if_set_mtu(iface, 1430);
+        let rc = if_add_addr6(idx, &addr, prefix);
+        if !borrowed {
+            // A borrowed address lives inside the default bearer's /64, which is
+            // already on-link there; a second connected route for it would compete
+            // with the internet's own. The P-CSCF keeps its /128 either way.
+            let mut net = addr;
+            for i in 8..16 {
+                net[i] = 0;
+            }
+            let _ = if_add_route6(idx, &net, prefix as u16);
+        }
+        let mut txt = [0u8; 48];
+        let tn = ipv6_to_text(&addr, &mut txt);
+        // Only log a staging line when the address actually changed. The keeper
+        // runs every 15 s and re-adds the same address (EEXIST), so an
+        // unconditional line would make /tmp/ims.log say "staged" forever and
+        // hide the one thing it exists to show: whether the bearer was rebuilt.
+        static mut LAST_STAGED: [u8; 16] = [0; 16];
+        static mut LAST_STAGED_SET: bool = false;
+        let changed = !LAST_STAGED_SET || LAST_STAGED != addr;
+        if changed {
+            LAST_STAGED = addr;
+            LAST_STAGED_SET = true;
+        }
+        if !changed {
+            return;
+        }
+        let mut line = [0u8; 128];
+        let mut k = 0usize;
+        // 17 = "ims keep: staged " -- counted, because a short slice here would
+        // panic in the one place that runs on every keeper round.
+        line[..17].copy_from_slice(b"ims keep: staged ");
+        k = 17;
+        line[k..k + iflen].copy_from_slice(iface);
+        k += iflen;
+        line[k] = b' ';
+        k += 1;
+        line[k..k + tn].copy_from_slice(&txt[..tn]);
+        k += tn;
+        line[k] = b'/';
+        k += 1;
+        push_dec(&mut line, &mut k, prefix as i32);
+        line[k] = b' ';
+        k += 1;
+        line[k..k + 3].copy_from_slice(b"rc=");
+        k += 3;
+        push_dec(&mut line, &mut k, rc as i32);
+        ims_note(log, &line[..k]);
+        // 5. The files a SIP client reads, kept in the same shape the bring-up
+        //    writes them so `reg`/`net6`/`pcs` need no special case.
+        {
+            let mut f = [0u8; 96];
+            let mut j = 0usize;
+            f[..tn].copy_from_slice(&txt[..tn]);
+            j += tn;
+            f[j] = b'/';
+            j += 1;
+            push_dec(&mut f, &mut j, prefix as i32);
+            f[j] = b'\n';
+            j += 1;
+            let _ = write_file_create(b"/tmp/ims-addr\0", &f[..j]);
+            let mut g = [0u8; 32];
+            let mut gn = 0usize;
+            g[..iflen].copy_from_slice(iface);
+            gn = iflen;
+            g[gn] = b'\n';
+            gn += 1;
+            let _ = write_file_create(b"/tmp/ims-iface\0", &g[..gn]);
+        }
+        // 6. A P-CSCF without its /128 out of this bearer is matched only by the
+        //    internet default route on the other PDN -- a handshake that completes
+        //    while nothing above it answers (13.42). Re-assert it whenever the
+        //    bearer has been re-established.
+        let mut pt = [0u8; 64];
+        if read_file_bytes(b"/tmp/ims-pcscf\0", &mut pt) > 0 {
+            let _ = ensure_pcscf_route(log);
+        }
+    }
+}
+
 /// Keep the default packet data connection alive for the life of the boot.
 ///
 /// Why this exists: the bring-up activates the bearer once and then walks away.
@@ -14598,6 +14913,14 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         // 4. Let the V6 side repair itself: address, prefix route and, if it is
         //    missing, a default route learned from a fresh advertisement.
         data_keep();
+        // 4b. And do the same for the IMS bearer.
+        //
+        // This is the ordering fix. Everything above is cid 0; the IMS PDN that
+        // the boot activated before the handover is not watched by anything, and
+        // measured 2026-12-07 it does not survive that handover: every context
+        // came back inactive, `ccmni1` kept only its link-local, and no network
+        // change (msg 10011) was ever sent to REG for the rest of the boot.
+        ims_keep(fd, log);
         if reactivated || round % 4 == 0 {
             unsafe {
                 say(-1, log, "  pdn keep ");

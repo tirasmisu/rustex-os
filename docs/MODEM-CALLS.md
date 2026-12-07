@@ -6643,28 +6643,31 @@ Three separate problems, all visible in that block:
    were torn down and re-activated -- so whatever was staged went with it. Without a
    global on the IMS netdev the vendor cannot hold an address and PCSCF discovery has
    nothing to run on.
-2. **All PDNs report inactive.** The bring-up sequence ran twice this boot
-   (`start-modem, mux-wait-fail` then `start-modem, mux-wait-ok, ...`), and a modem
-   restart tears down every bearer. Anything staged before that pass is gone.
+2. **All PDNs report inactive.** `+CGACT?` reads 0 for every context, including the
+   default bearer whose netdev still carries a global -- so the reply is partly
+   untrustworthy, but it agrees with the missing IMS address. The gateway renumbered
+   the default PDN (`e57f:e0fc::/64` -> `c398:961e::/64`) inside one boot, so at
+   least that bearer *was* torn down and rebuilt; the IMS bearer was not rebuilt
+   with it.
 3. **`msg_id 10011` is never sent**, which is now the single line to look for. That is
    downstream of (1)+(2): IMCB cannot reach PCSCF_ACTIVE with an unaddressed bearer
    and an empty P-CSCF account.
 
-### The log is rotating out its own evidence
+### How this was almost misread: two grep traps on this console
 
-`/tmp/logd.log` is opened `O_APPEND` and never truncated, yet `+EIMSPDIS` and every
-`PCSCF` line are absent while `AddressUpdated` survives. The reason is the tail:
+`/tmp/logd.log` is `O_APPEND` and never truncated, so nothing is lost in it. Two
+things made these greps say "0 hits" and nearly produced a false conclusion:
 
-```
-[F] orkStateChangedInd: radioService[0]->mRadioIndication == NULL
-[?] stemSuspend::getService() failed.
-```
+* the console's `grep` is **case-sensitive** and has no `-i`, so `grep PCSCF` misses
+  `handlePcscfAddressDiscovery` and `grep pcscf` misses the `VoLTE IMCB:` tag lines.
+  Always try both spellings before believing a zero.
+* `grep 10011` matches `100118` and `100111` as substrings. The message id is only
+  proven absent by looking for `msg_id=10011(` specifically.
 
-That pair repeats every few milliseconds from `mtkfusionrild` and fills the file. The
-console filter already hides them; nothing removes them from `/tmp/logd.log`, so the
-boot's IMS transcript rotates out within minutes. **This is why two passes in a row
-ended with "0 hits" for lines that provably existed earlier in the same boot.** Any
-further IMS work needs those lines in their own file, not in the shared one.
+With those fixed, the absence is real and it means what it says: this boot never
+produced the discovery transaction, so there is nothing to grep for. To make that
+chronology survive without depending on a vendor's spelling, v343 writes its own
+lines to `/tmp/ims.log` (`ims keep: ...`), which only this OS writes.
 
 ### A fact that reframes the endgame: stock's IMS is IPsec
 
@@ -6686,3 +6689,73 @@ Also note stock's IMS PDN address is `2600:381:e54d:3fb1:...` from prefix
 `2600:381:e54d:3fb1::/64` and its P-CSCF is `2001:1890:1f8:217e::1:2` -- the same
 `2001:1890:1f8::/48` family this build already parses (`2001:1890:1f8:21d2::1:2`), so
 the P-CSCF addresses are not the discrepancy.
+
+## 13.51 v343: the IMS bearer is watched after the handover, not only before it
+
+13.50 ended with "the bearer has no address and `10011` is never sent". This is the
+change that addresses it.
+
+### The restart in `/tmp/boot-steps` is not the culprit
+
+The duplicated stage list
+
+```
+start-modem, mux-wait-fail, start-modem, mux-wait-ok, ..., rild-deferred
+start-modem, mux-wait-ok, ..., rild-ok
+```
+
+looks like a modem restart that could have killed the bearer, and it is not: the
+first pass runs at the very start (`mux_channels_up()` did not see the symlinks
+inside its 3 s wait), long before `AT+CFUN=1` and therefore before any PDN existed.
+The order of the boot is unchanged and correct.
+
+The event that actually disturbs the IMS PDN is the **handover to rild**: the radio
+sequence activates the bearer at round 2 (t+30 s after CFUN), finishes its eight
+rounds, and only then calls `start_modem`, which starts rild and the vendor IMS
+daemons. Measured on v342, after that handover the default PDN had renumbered
+(`e57f:e0fc::/64` -> `c398:961e::/64`, i.e. it came back) and the IMS thread was
+gone. Nothing watched cid 2: `pdn_keeper` repairs cid 0 only, so one teardown was
+permanent for the rest of the boot.
+
+So the ordering fix is not to move the bring-up earlier or later by a few seconds;
+it is to **keep the IMS bearer the way the default bearer is kept**, from the one
+component that stays alive after the handover.
+
+### What v343 does
+
+`pdn_keeper` (one descriptor on `pttycmd11`, 15 s rounds) now also runs
+`ims_keep`:
+
+1. `AT+CGACT?` -> is cid 2 up? A reply with no verdict is treated as "leave it
+   alone", because `+CGACT?` has been measured lying on this firmware.
+2. If down, at most once a minute: `AT+CGDCONT?` to see whether the cid 2
+   definition survives (only write it if it does not), then
+   `AT+EAPNACT=1,"ims","ims",0` -- the modem's own activation, the one that tells
+   its IMS PDN manager the bearer exists. `AT+CGACT=1,2` only if that is refused.
+3. If up: the address comes from `AT+EPDN=2,"addr"` (family 5, link-local
+   rejected -- 13.48), then `if_inet6_global`, then the borrowed-prefix synthesis;
+   it is staged on the netdev the modem **names** (`ims_iface_name`, 13.49), with
+   mtu 1430, the on-link route only when the address was not borrowed, and the
+   P-CSCF `/128` re-asserted whenever the bearer has been rebuilt.
+4. A staging line is written to `/tmp/ims.log` only when the address changes, so
+   the file reads as a chronology of rebuilds rather than a heartbeat.
+
+Deliberately absent: any `EAPNLOCK`/`EAPNSET` write. The table is provisioned once
+by `ims_bringup` before the handover, and rewriting it under a live session is the
+action measured on 2026-12-07 to detach the modem and leave all contexts at 0.
+
+### What to look for on the handset
+
+```
+cat /tmp/ims.log        -> "ims keep: cid 2 down, re-activating after the handover"
+                           then "ims keep: EAPNACT accepted"
+                           then "ims keep: staged ccmni1 <addr>/64 rc=0"
+grep 10011 /tmp/logd.log -> now the line to confirm REG was told the network
+                           changed: msg_id=10011(0x0000271B), len=128
++CIREG?                  -> 2,0,0 means still nothing; 1,x or 2,1 means registered
+```
+
+If the keeper reports `EAPNACT refused, tried CGACT=1,2` and then
+`cid 2 up but still no global address`, the bearer is back but the modem is not
+the one provisioning it -- that is the state 13.42-13.48 explored, and it points at
+the vendor path (`+EIMSPDN: "notify"`) rather than at the AP-side keeper.
