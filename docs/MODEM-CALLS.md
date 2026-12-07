@@ -7051,3 +7051,110 @@ copy added in v347.
 Note also that the binary cannot be grepped for these short literals to prove the
 build: LLVM folds `b"cgatt=1"` and friends into immediate stores, so they leave no
 ASCII in `.rodata`. `/tmp/keeper.log` is the proof, and it is why it exists.
+## 13.56 The cause of the "detach": the radio was simply OFF. rild turns it off.
+
+13.55 concluded that a post-handover PS detach could not be repaired with
+`AT+CGATT=1`, and went looking for an MTK-specific re-attach control. That search
+was unnecessary, because the premise was wrong: the modem was not detached by the
+network while the radio was up. The radio was down.
+
+The first thing that ever asked was one read:
+
+```
+$ atx AT+CFUN?
+   +CFUN: 4          <- minimum functionality / RF off
+$ atx AT+CGREG?
+   +CGREG: 0,4       <- stat 4 = unknown, i.e. not searching
+```
+
+At `+CFUN: 4` a modem cannot attach, so `AT+CGATT=1` answering `ERROR` is not an
+attach refusal at all. It is a command being rejected because there is no radio to
+attach with. Every other symptom follows from the same state:
+
+```
++CFUN: 4   +CREG: 0,4   +CSQ: 99,99   +CGATT: 0   CGATT=1 -> ERROR
+```
+
+and so does `+CGEV: ME DETACH`, which is what this baseband *reports* when its RF
+goes down rather than a network-initiated detach. Nothing was ever rejecting us.
+
+### The controlled measurement
+
+Same handset, same SIM, same boot pattern; the only variable is whether the vendor
+RIL is running.
+
+| rild      | `+CFUN`               | `+CREG` | `+CGATT` | `+CSQ`   |
+|-----------|-----------------------|---------|----------|----------|
+| stopped   | `1`, held 4+ minutes  | `0,1`   | `1`      | `9`      |
+| running   | `4` within ~2 minutes | `0,4`   | `0`      | `99,99`  |
+
+With rild stopped, the modem also **re-attached on its own** -- no
+`AT+EIAAPN="ereseller",0`, no `AT+CGATT=1` -- about 30 s after `CFUN=0 -> CFUN=1`.
+That single result retires the whole attach-repair line of investigation: 13.55
+recorded twenty rounds of `eiaapn OK` next to twenty rounds of `cgatt1 ERROR`, and
+the reason the gesture never helped is that attach was never the broken part.
+
+`mtkfusionrild` does not send `AT+CFUN=4` as one of the commands its trace prints,
+and that caused a wrong first conclusion here: **the trace only records responses**
+(`[I] < ...`), never the commands rild sends, so grepping it for `CFUN` proves
+nothing. What settles it is the on/off control above, not a string search. This is
+the same class of mistake as the log-mirroring trap in 13.52: the instrument was
+believed instead of being tested.
+
+The mechanism is the MTK RIL's default. After its init, rild leaves the radio in
+`RADIO_STATE_OFF` and waits for the framework to send
+`RIL_REQUEST_RADIO_POWER(ON)`. Stock has a Java telephony stack that does exactly
+that. This OS has no such caller, and no RIL client of its own, so nothing ever
+asks -- the radio stays off for the life of the boot. The radio state lives in the
+baseband, so it also survives an AP reboot, which is why "no signal" persisted
+across flashes and looked like a hardware or SIM fault.
+
+### Correction to 13.55
+
+13.55 noted that a `CFUN 0 -> 1` cycle restored registration but left `+CGATT` at 0,
+and concluded a cycle cannot bring PS back. That measurement was confounded: it was
+taken through `atx`, and `atx` **kills `mtkfusionrild` and then re-arms its
+supervisor** (`/tmp/rild-off` is created, rild is killed, the file is removed again).
+So rild restarted seconds later and put the radio back to `CFUN: 4`, and the
+`CGATT?` that followed was read from a radio that had just been switched off again.
+Measured correctly, with rild genuinely stopped and left stopped, the same cycle
+does restore attach -- and does so by itself.
+
+This is worth keeping in mind for every future probe: `at` and `atx` are not
+observations of a radio that is otherwise idle. `atx` restarts the thing that owns
+the radio.
+
+### v349
+
+The fix is to keep the radio on, at the one place that survives rild changing its
+mind after its own init:
+
+- `pdn_keeper` reads `AT+CFUN?` **first** each round. If it is not 1 it repairs with
+  a verified `CFUN=0 -> CFUN=1`, waits 18 s for registration, and only then looks at
+  attach. A repair at the handover would be a one-shot racing rild's own init; a
+  repair every round is self-healing no matter who turns the radio off.
+- `radio_power_on` lost its `CFUN=4` fallback. That pass sent `CFUN=4` then
+  `CFUN=1`, which by this file's own documentation cannot work from 4, so a slow
+  first pass could *create* the stuck state it was trying to leave. Three verified
+  `CFUN=0 -> CFUN=1` passes instead.
+- The keeper no longer sends `AT+EIAAPN="ereseller",0`. The boot sequence still does,
+  because stock does (four times across the bring-up).
+
+rild itself is unchanged and still runs: it owns the relay socket the vendor IMS
+clients use. It simply no longer gets to leave the phone in flight mode.
+
+### What is still unproven
+
+v349 was flashed (`9d106db770a58e4c0460c32473ed6a30`) and booted, and at ~5.8 minutes
+of uptime `/tmp/modem-state` read `9 1` -- CSQ 9 and registered -- while rild owned
+the AT channel, which is precisely the state that used to read `-1 0`. That is the
+fix visible in telemetry, but it is not yet the full confirmation: the USB console
+gadget died before `/tmp/keeper.log` could be read, so the first `cfun=4` ->
+`cfun_ok=1` repair line has not been seen on the handset. The next session should
+read `/tmp/keeper.log` and confirm a repair line appears after the handover, and
+that `at AT+CFUN?` (with rild stood down) reads 1 at t+10 min.
+
+The console dying is the known gadget failure, unrelated to this change: COM9
+enumerates but both directions are silent, and DTR/RTS does not revive it. It needs
+a power cycle.
+
