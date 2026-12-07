@@ -5878,3 +5878,95 @@ provisions IMS".
 
 v313 md5 `5c53aac26aa0783ffadd2fb76d263cf3` (booted, console fine, route correct);
 v315 md5 `7c329d98e337ae806d581b1bc3ecf23e` (v313 boot path + `atx` + `imsprim`).
+
+### 13.61 The drain works, the order is now stock's, and `notify` still does not come
+
+Three builds, three measured results.
+
+**v316 (`dec34b201545e18ac002d70bcb0e8780`) -- the URC drain is correct.**
+`AT+EIMSCFG=1,1,0,0,1,1` in the boot produced, live:
+
+```
+> AT+EIMSCFG=1,1,0,0,1,1
+  < OK
++EIMS: 1
+  urc +EIWLPL: "notify","ims",2,2,2,"cellular"
+```
+
+So the command does wake the IMS side and `+EIWLPL: "notify","ims"` now arrives at
+boot. No hang: the drain consumed the burst exactly as designed, which settles that
+v314's freeze was undrained chatter and not the command itself.
+
+**v317/v318 -- the ordering was wrong, and now it is stock's.**
+The transcript showed the default PDN block activating first and the whole
+announcement window (`EIMSRCS` + `EIMSCFG=1,0,0,0,1,1`) landing *after*
+`+CGEV: ME PDN ACT 0` -- i.e. after the arming, which undid it. Stock's order, from
+its own timestamps, is:
+
+```
+[37.452] AT+EIMSRCS=0,0
+[37.469] AT+EIMSCFG=1,0,0,0,1,1
+[37.476] < +EIMS: 1
+[37.509] < +EIWLPL: "notify","default",...
+[40.055] AT+EIMSCFG=1,1,0,0,1,1        <- arm
+[40.236] AT+EAPNACT=1,"ereseller","default",0
+[41.512] < +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+[46.553] AT+EIAAPN="ereseller",0
+[46.761] AT+EAPNACT=1,"ims","ims",0
+[46.978] AT+EIMSPDN="confirm", 1, 0
+```
+
+v318 reproduces that order exactly. Result: still no `+EIMSPDN: "notify"`. So
+ordering alone is not the trigger -- but it had to be right before anything else
+could be judged, and it is now.
+
+**The default PDN does activate properly, and by the right command.**
+`AT+EAPNACT` first argument must be `1` on this firmware (`2` and `0` both answer
+`ERROR`), and it then reports the success we want:
+
+```
+> AT+EAPNACT=1,"ereseller","default",0
+  < +EIWLPL: "notify","default",2,2,2,"cellular"
+  < +EIWLPL: "notify","ims",2,2,2,"cellular"
+  < +CGEV: ME PDN ACT 0
+  < OK
+> AT+EPDN=0,"addr"
+  < +EPDN: 0, "addr", 1, "10.127.141.118"
+```
+
+The earlier note in this file that "`EAPNACT` answered 5873 for the default profile"
+is stale: with the profile actually written, it works.
+
+**`+EIAREG: ME ATTACH` has still never been observed.**
+Checked in `/tmp/modem-at.log` and `/tmp/logd.log`; zero hits. Stock has it 7 ms
+after `+EIMSESS: 3,1`, and it names the attach APN
+(`"ereseller.mnc410.mcc310.gprs",IPV4V6,0`). It is the one event in stock's window
+this OS has never seen, and it sits immediately before `notify`.
+
+**`AT+CGATT=0` is destructive on this firmware -- do not use it to force a re-attach.**
+Tried on the handset, hoping the re-attach would emit `+EIAREG: ME ATTACH`. It does
+not recover: after `AT+CGATT=0` returned OK and `+CIREGU: 0`, `AT+CGATT=1` answers
+`ERROR` and `AT+CGATT?` stays `0`. Only a full OS reboot (which replays the bring-up)
+restored `+CGATT: 1`. Useful side data from the detach, though: the modem emitted
+`+EIREG=0,0,0,2,1,5,0`, `+EIMCFLAG: 0`, `+EMULTIIMS: 2`, `+ES3G: 1`, `+EPSB: 511`,
+and `+EIWLPL: "notify","default",1,1,1,"null"` -- the last one being IMS dropping to
+network preference `"null"` with IMS off.
+
+**Where that leaves the question.** Everything the AP can say, we now say in stock's
+order: `EIAAPN`, `EIMSRCS`, both `EIMSCFG` forms, `EIMSESS`, `EIAREG`, `EIMSPDN`
+onoff, `EAPNACT` for default and ims, `CIREG=2`, and a correct `+EIMSPDIS` answer.
+The modem still never proposes the IMS PDN. The remaining candidates are all on the
+modem's side of the line and each is separately testable:
+
+1. `+ESIMS: 1` / IMS provisioning the modem expects from the subscriber or NVRAM
+   (the `+EIMSV`-class family) -- the modem may be waiting for a provisioning record
+   the AP never supplies because on stock it came from carrier config in NV.
+2. The attach itself: stock's `+EIAREG: ME ATTACH` is what precedes `notify`, and the
+   attach APN is bound by `EIAAPN` at 46.553 in stock -- *after* the notify, which
+   makes the notify more likely an attach-time event than an AP-requested one.
+3. `AT+EIMSRCS=4` and `AT+EIMSRCSCONN=254`, which stock sends at 45.064 and 47.637
+   from an OEM-hook path and this OS has never sent.
+
+Next probe: replay `AT+EIMSRCS=4` and `AT+EIMSRCSCONN=254` live (they are harmless
+`OK`-answering config writes), then watch for `+EIMSPDN: "notify"` before deciding
+whether to go after modem-side IMS provisioning.

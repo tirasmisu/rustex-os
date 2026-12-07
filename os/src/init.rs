@@ -2664,6 +2664,9 @@ static mut MODEM_PROBE_DEADLINE: i64 = 0;
 /// configuration applied at activation does not stay applied.
 static mut DATA_KEEP_NEXT: i64 = 0;
 
+/// Next time the USB gadget's bind should be re-checked. See `gadget_warden`.
+static mut GADGET_CHECK_NEXT: i64 = 0;
+
 /// Whether this boot is supposed to have a RIL running.
 ///
 /// A file, not a static, because `start_modem` is not always called from PID 1:
@@ -7509,6 +7512,59 @@ fn force_usb_on(out: isize, log: isize) {
     }
 }
 
+/// Keep the USB gadget bound for the life of the boot.
+///
+/// This is the console's own failure mode, and it has now cost four test cycles.
+/// The symptoms are always the same: Windows shows VID_0525/PID_A4A7 on a COM port,
+/// the port opens, and every read returns zero bytes. The UDC is bound at that
+/// moment (or the port would not exist), so `setup_gadget` -- which runs exactly
+/// once, before this loop -- cannot be the thing that fixes it: nothing ever
+/// re-checks the binding after boot.
+///
+/// The specific hazard is a UDC that loses its binding without the tty going away:
+/// a cable event, a host reset, or `musb` re-enumerating leaves
+/// `/sys/kernel/config/usb_gadget/vx/UDC` empty, the configfs function still linked,
+/// and the acm port still present. Writing the controller name back into `UDC`
+/// re-binds it, which is cheap and idempotent -- writing the name it already has is
+/// accepted, so an over-eager check costs nothing.
+///
+/// Runs from the console loop every 20 s and never blocks on the tty, so it cannot
+/// be the reason a command goes unanswered.
+fn gadget_warden(tty: isize, log: isize) -> bool {
+    let mut b = [0u8; 64];
+    let n = read_file_bytes(b"/sys/kernel/config/usb_gadget/vx/UDC\0", &mut b);
+    let mut e = n.min(48);
+    while e > 0 && (b[e - 1] == b'\n' || b[e - 1] == b'\r' || b[e - 1] == 0 || b[e - 1] == b' ') {
+        e -= 1;
+    }
+    if e > 0 {
+        return true;
+    }
+    // Unbound. Name the controller again.
+    let mut name = [0u8; 32];
+    let len = match udc_name(&mut name) {
+        Some(l) => l,
+        None => {
+            let fb = b"musb-hdrc";
+            name[..fb.len()].copy_from_slice(fb);
+            fb.len()
+        }
+    };
+    let mut ub = [0u8; 40];
+    ub[..len].copy_from_slice(&name[..len]);
+    ub[len] = b'\n';
+    let ok = write_str(
+        b"/sys/kernel/config/usb_gadget/vx/UDC\0",
+        core::str::from_utf8(&ub[..len + 1]).unwrap_or(""),
+    );
+    unsafe {
+        say(tty, log, "vortex-init: gadget was unbound -- rebind ");
+        say(tty, log, core::str::from_utf8(&name[..len]).unwrap_or("?"));
+        say(tty, log, if ok { " ok\n" } else { " FAILED\n" });
+    }
+    ok
+}
+
 /// How many entries a directory has, ignoring . and ..
 ///
 /// One number is enough to answer "is the device absent or merely unreadable",
@@ -8144,6 +8200,16 @@ fn gadget_child(out: isize, log: isize) -> ! {
                 let s = take_sample(false);
                 report(tty, now / 1000, -1, &s);
                 next_report = now + 10_000;
+            }
+
+            // Keep the console's own transport alive. See gadget_warden: a UDC that
+            // loses its binding leaves a port that opens and answers nothing, which
+            // is indistinguishable from a hung OS and has cost four test cycles.
+            unsafe {
+                if now >= GADGET_CHECK_NEXT {
+                    GADGET_CHECK_NEXT = now + 20_000;
+                    gadget_warden(tty, log);
+                }
             }
 
             // Publish modem state in the background, at most one probe in flight.
@@ -16677,6 +16743,97 @@ unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -
     answered
 }
 
+/// Read the modem's URC node until it goes quiet, logging every line.
+///
+/// This exists because `AT+EIMSCFG=1,1,0,0,1,1` -- stock's `triggerImsCfg` -- makes
+/// the modem talk, and nothing was listening.
+///
+/// Measured live on v313, after deactivating the bearer:
+///
+///     AT+EIMSCFG=1,1,0,0,1,1  -> OK
+///     +EIMS: 1
+///     +EPDN:=***
+///     +EDRETRY: ""
+///     +EIWLPL: "notify","default",2,2,2,"cellular"
+///     +EIWLPL: "notify","ims",2,2,2,"cellular"
+///
+/// and later, around the activation, a burst of `+CGACT: 2,1` down through cid 10,
+/// `+EPMDN`, and `+CME ERROR: 5847`. The `+EIWLPL: "notify","ims"` is the modem
+/// announcing IMS APN intent -- the step immediately before `+EIMSPDN: "notify"`,
+/// which is the step before the modem owns and provisions the IMS PDN.
+///
+/// Putting that command in the boot path without this drain hung the machine (v314):
+/// PID 1 blocked in the next AT read and the burst was never consumed, so the
+/// console went silent and even the wedge watchdog could not fire. The rule this
+/// encodes is therefore simple -- after a command that provokes chatter, consume the
+/// chatter before issuing anything else.
+///
+/// Returns the number of bytes read. `quiet_ms` is how long the node must stay
+/// silent before the burst is considered over; `max_ms` bounds the whole drain so a
+/// permanent flood cannot wedge the caller the way v314 did.
+unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64) -> u32 {
+    let mut total = 0u32;
+    let mut quiet = 0i64;
+    let mut spent = 0i64;
+    let mut buf = [0u8; 512];
+    while quiet < quiet_ms && spent < max_ms {
+        let mut pfd = [fd as i32, 1i32, 0i32];
+        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 250) <= 0 {
+            quiet += 250;
+            spent += 250;
+            continue;
+        }
+        let got = read_fd(fd, &mut buf);
+        if got <= 0 {
+            quiet += 250;
+            spent += 250;
+            continue;
+        }
+        quiet = 0;
+        let hay = &buf[..got as usize];
+        total += got as u32;
+        if lf >= 0 {
+            write_fd(lf, hay);
+        }
+        // One `urc ` line per line the modem sent, so the boot transcript shows what
+        // the burst actually contained rather than an unread byte blob.
+        let mut a = 0usize;
+        while a < hay.len() {
+            let e = match find_bytes(&hay[a..], b"\n") {
+                Some(k) => a + k,
+                None => hay.len(),
+            };
+            let mut s = a;
+            while s < e && (hay[s] == b'\r' || hay[s] == b' ' || hay[s] == b'\t') {
+                s += 1;
+            }
+            if e > s {
+                write_fd(log, b"  urc ");
+                write_fd(log, &hay[s..e]);
+                write_fd(log, b"\n");
+                if find_bytes(&hay[s..e], b"+EIMSPDN:").is_some() {
+                    write_fd(log, b"modem: IMS PDN manager spoke (+EIMSPDN)\n");
+                }
+                if find_bytes(&hay[s..e], b"+EIWLPL:").is_some()
+                    && find_bytes(&hay[s..e], b"ims").is_some()
+                {
+                    write_fd(log, b"modem: IMS APN intent announced (+EIWLPL ims)\n");
+                }
+            }
+            a = e + 1;
+        }
+    }
+    if total > 0 {
+        write_fd(log, b"modem: drained ");
+        let mut d = [0u8; 12];
+        let mut dn = 0usize;
+        push_dec(&mut d, &mut dn, total as i32);
+        write_fd(log, &d[..dn]);
+        write_fd(log, b" bytes of URC chatter\n");
+    }
+    total
+}
+
 /// Provision the modem's APN table, attach, and activate the IMS bearer.
 ///
 /// Every command here is taken from the modem's own log of a stock boot
@@ -17021,6 +17178,49 @@ fn ims_bringup(fd: isize, log: isize) {
         answer_eimspdis(iofd, log, lf, 4_000, 8);
         epdn_probe_all(fd, log, lf);
 
+        // ------------------------------------------------- arm the IMS manager
+        //
+        // THIS MUST COME BEFORE THE DEFAULT PDN IS ACTIVATED. That ordering is the
+        // whole finding of v316 and it comes straight from the stock timestamps:
+        //
+        //     [37.509] AT< +EIWLPL: "notify","default",2,2,2,"cellular"
+        //     [40.055] AT> AT+EIMSCFG=1,1,0,0,1,1        <- arm the IMS manager
+        //     [40.236] AT> AT+EAPNACT=1,"ereseller","default",0
+        //     [41.512] AT< +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...  <- PROPOSAL
+        //     [46.761] AT> AT+EAPNACT=1,"ims","ims",0
+        //     [46.978] AT> AT+EIMSPDN="confirm",1,0
+        //
+        // The modem PROPOSES the IMS PDN 1.3 s after the default PDN comes up, and
+        // only because it was armed first. Our boot had these two the other way
+        // round -- activate the default PDN, then send EIMSCFG -- so the default PDN
+        // came up while the IMS manager was still dormant and nothing was ever
+        // proposed. That is the missing `+EIMSPDN: "notify"` in one sentence.
+        //
+        // The announcement window FIRST, exactly as stock orders it:
+        //
+        //   [37.452] W: 15>AT+EIMSRCS=0,0
+        //   [37.469] W: 23>AT+EIMSCFG=1,0,0,0,1,1
+        //   [37.476] R: 18< +EIMS: 1
+        //   [37.509] R: 50< +EIWLPL: "notify","default",...
+        //   [40.055] AT>  AT+EIMSCFG=1,1,0,0,1,1      <- arm, second form
+        //   [40.236] AT>  AT+EAPNACT=1,"ereseller","default",0
+        //
+        // Both writes leave on the same modem channel 17 ms apart, so the gap is kept
+        // tight rather than rounded up. This window used to be sent AFTER the default
+        // PDN came up, and that was wrong twice over: it disarmed the manager we had
+        // just armed, and it arrived too late for the modem to react to the PDN
+        // coming up. v317 sent both arming forms, then the PDN, then this window
+        // again -- and the transcript showed `+EIMSCFG=1,0,0,0,1,1` landing after
+        // `+CGEV: ME PDN ACT 0`, undoing the arming.
+        modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
+        sleep_ms(20);
+        modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
+        sleep_ms(120);
+        modem_at_logged(iofd, log, lf, b"AT+EIMSCFG=1,1,0,0,1,1");
+        // Consume the burst this provokes before touching the PDN, or the next
+        // blocking read starves -- which is exactly how v314 hung PID 1.
+        drain_urc(iofd, log, lf, 1_200, 6_000);
+
         // ------------------------------------------------- default data PDN
         //
         // Stock's modem activates the *default* PDN on its own at attach time: its
@@ -17092,6 +17292,20 @@ fn ims_bringup(fd: isize, log: isize) {
             }
         }
         // Drain: the modem's IMS client announces itself around this point.
+        //
+        // In stock the proposal lands here -- `+EIMSPDN: "notify", 1, 1, "ims",...`
+        // 1.3 s after the default PDN came up. Its payload carries the IMS PDN's DNS
+        // (`252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0` == `fc00:a:a::400`, which is
+        // exactly the IMS dns stock's RIL reported), so this is the modem handing us
+        // the PDN's configuration and waiting for `AT+EIMSPDN="confirm"`. Report it
+        // loudly: whether it appears is the difference between the modem owning the
+        // IMS PDN and us faking one with CGACT.
+        let proposed = drain_urc(iofd, log, lf, 1_500, 5_000);
+        if proposed > 0 {
+            say(-1, log, "  ims: modem chatter after default PDN = ");
+            put_dec(log, proposed as i32);
+            say(-1, log, " bytes\n");
+        }
         answer_eimspdis(iofd, log, lf, 2_500, 4);
         if def_cid >= 0 {
             let mut name = [0u8; 16];
@@ -17263,30 +17477,18 @@ fn ims_bringup(fd: isize, log: isize) {
         // sent again here rather than assumed to have stuck from the first call.
         modem_at_logged(fd, log, lf, b"AT+EIAAPN=\"ereseller\",0");
         sleep_ms(400);
-        // The announcement window, in stock's order and spacing.
-        //
-        //   [37.452]C:176,12(1213) W: 15>AT+EIMSRCS=0,0
-        //   [37.469]C:176,12(1216) W: 23>AT+EIMSCFG=1,0,0,0,1,1
-        //   [37.476]C:176,10(1,756,0) R: 18< +EIMS: 1
-        //   [37.509]C:176,10(0,760,0) R: 50< +EIWLPL: "notify", ...
-        //
-        // Both writes leave on the SAME channel in stock (176,12) and land 17 ms
-        // apart, so EIMSRCS goes on `fd` -- not on the URC node -- and the gap is
-        // kept tight rather than rounded up to a friendly 250 ms. `EIMSRCS` was the
-        // one command in this window this OS had never sent; replaying it live
-        // returned OK and provoked `+EIMS: 1` on its own, which is as close to a
-        // proven prerequisite as anything here.
-        modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
-        sleep_ms(20);
-        // EIMSCFG, first form. Stock sends this one on the modem channel 20 ms after
-        // EIMSRCS (`W: 23>AT+EIMSCFG=1,0,0,0,1,1`), and sends a SECOND one with the
-        // second parameter set just before EAPNACT. Both are reproduced: this one
-        // here, the `1,1,0,0,1,1` form immediately before the activation.
-        modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
-        sleep_ms(600);
-        // Drain the notify window itself, 33 ms wide in stock. Reading here is what
-        // turns "no `+EIWLPL`" into a line in /tmp/modem-at.log next to the command
-        // that should have produced it, instead of a silent absence.
+        // The announcement window used to be replayed here (`AT+EIMSRCS=0,0` then
+        // `AT+EIMSCFG=1,0,0,0,1,1`). It now runs BEFORE the default PDN, which is
+        // stock's order -- sending it here again re-sent `1,0,0,0,1,1` after
+        // `+CGEV: ME PDN ACT 0` and disarmed the IMS manager that had just been
+        // armed. Only the drain remains, so anything the modem said while the PDN
+        // came up is still recorded next to the command that caused it.
+        let late = drain_urc(iofd, log, lf, 600, 3_000);
+        if late > 0 {
+            say(-1, log, "  post-default chatter = ");
+            put_dec(log, late as i32);
+            say(-1, log, " bytes\n");
+        }
         answer_eimspdis(iofd, log, lf, 1_200, 6);
         modem_at_logged(fd, log, lf, b"AT+CIREG=2");
         sleep_ms(800);
@@ -17365,15 +17567,10 @@ fn ims_bringup(fd: isize, log: isize) {
         // comma-delimited and `bearer_bitmask=1` profiles. Rewriting both profiles
         // in the semicolon form directly before this call is what fixed it -- the
         // same bytes, the same carrier, the same attach. It was never the carrier.
-        // Stock's second EIMSCFG (`1,1,0,0,1,1`, the RIL's `triggerImsCfg`) is
-        // DELIBERATELY NOT sent here. It was tried in v314 and hung the boot: no
-        // console, no watchdog reboot, COM9 enumerated and silent for minutes. The
-        // command itself does something useful -- sent live via
-        // `atx AT+EIMSCFG=1,1,0,0,1,1` it provokes `+EIWLPL: "notify","ims",2,2,2,
-        // "cellular"` where the old `1,0,0,0,1,1` alone did not -- but the modem
-        // follows it with a flood (`+CGACT` for cids 2..10, `+EPMDN`, `+CME ERROR:
-        // 5847`) that this bring-up does not drain, and the next blocking AT read
-        // never returns. Keep it on the interactive path until the drain is written.
+        // Stock's `AT+EIMSCFG=1,1,0,0,1,1` used to be sent here, immediately before
+        // the IMS activation. It now goes out BEFORE the default PDN is activated,
+        // because that is stock's order and the order is what makes the modem
+        // propose the IMS PDN at all -- see the note above the default PDN block.
         let mut actrep = [0u8; 256];
         let actn = modem_at_logged_buf(
             iofd,
