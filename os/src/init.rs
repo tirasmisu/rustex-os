@@ -14460,6 +14460,22 @@ fn ims_note(log: isize, text: &[u8]) {
     unsafe { say_bytes(-1, log, b"\n") };
 }
 
+/// Breadcrumb for the bearer keeper, in a file nothing else writes.
+///
+/// Deliberately NOT `/tmp/vortex-init.log`. That file is shared with the console,
+/// the heartbeat and every vendor daemon's stdout, and the console mirrors its
+/// own output back into it -- so `grep turning /tmp/vortex-init.log` appends its
+/// matches to the file it just searched, and each run doubles the count. That is
+/// how one boot appeared to run its radio bring-up 150 times. A file written from
+/// exactly one place cannot be inflated, which is what makes it worth having.
+fn keeper_note(text: &[u8]) {
+    let fd = unsafe { open(b"/tmp/keeper.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
+    if fd >= 0 {
+        unsafe { write_fd(fd, text) };
+        unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    }
+}
+
 /// Keep the IMS PDN up and addressed *after* the handover to rild.
 ///
 /// # The ordering bug this fixes
@@ -14793,6 +14809,30 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             return true;
         }
         round += 1;
+        // Service the IMS bearer FIRST, not last.
+        //
+        // v343 measured why this matters: `ims_keep` sat at the end of the round,
+        // after the attach check, `CGACT?`, `CGACT=1`, `EPDN`, `CGCONTRDP` and
+        // `data_keep`. The descriptor came up blocking (see the open at the
+        // handover), the first exchange hung, and the round never reached the end
+        // -- so the IMS PDN went unwatched for the whole boot while the console
+        // reported a completed bring-up. Anything that can stall in the cid-0
+        // repair must not be able to starve cid 2, so cid 2 goes first.
+        ims_keep(fd, log);
+        // A breadcrumb per round, in its own file. `/tmp/vortex-init.log` cannot
+        // answer "which round did we get to": the console mirrors its own output
+        // into that file, so a `grep` of it writes its hits back and every count
+        // read from it is inflated. This file is written only here.
+        {
+            let mut m = [0u8; 40];
+            let mut k = 0usize;
+            m[..6].copy_from_slice(b"round ");
+            k = 6;
+            push_dec(&mut m, &mut k, round as i32);
+            m[k] = b'\n';
+            k += 1;
+            keeper_note(&m[..k]);
+        }
         // 0. Is the packet domain attached at all?
         //
         // v328 adds this. `AT+CGACT=1,<cid>` cannot succeed on a detached modem,
@@ -14913,14 +14953,9 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         // 4. Let the V6 side repair itself: address, prefix route and, if it is
         //    missing, a default route learned from a fresh advertisement.
         data_keep();
-        // 4b. And do the same for the IMS bearer.
-        //
-        // This is the ordering fix. Everything above is cid 0; the IMS PDN that
-        // the boot activated before the handover is not watched by anything, and
-        // measured 2026-12-07 it does not survive that handover: every context
-        // came back inactive, `ccmni1` kept only its link-local, and no network
-        // change (msg 10011) was ever sent to REG for the rest of the boot.
-        ims_keep(fd, log);
+        // 4b. The IMS bearer is serviced at the TOP of this round, not here.
+        //     See the comment there: it used to be this line, and a blocking
+        //     descriptor meant the round never reached it.
         if reactivated || round % 4 == 0 {
             unsafe {
                 say(-1, log, "  pdn keep ");
@@ -20687,7 +20722,27 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // supervisor to stand down and never run rild, which is the
                     // opposite of what this boot wants.
                     if !exists(PDN_OFF) {
-                        let kfd = open(b"/dev/radio/pttycmd11\0", O_RDWR, 0);
+                        // `at_open_verbose_on`, not a bare `open`. Measured on
+                        // v343: the keeper was opened with `open(path, O_RDWR, 0)`
+                        // and then went permanently silent -- `keeping the data
+                        // bearer` printed once, `bearer keeper stopped` never, and
+                        // `/tmp/ims.log` was never created even though `ims_note`
+                        // creates it on every path it takes.
+                        //
+                        // The reason is the flag, not the channel. `at_exchange_
+                        // budget` begins with a flush loop that reads until the
+                        // port runs dry (`while guard < 64 { read_fd(...) }`), and
+                        // a pty slave opened without O_NONBLOCK makes that read
+                        // *block* instead of returning EAGAIN. So the keeper hung
+                        // inside its very first `AT+CGATT?`, before a single line
+                        // could be logged, and PID 1's child stayed there for the
+                        // life of the boot.
+                        //
+                        // `open_path_retry` adds O_NONBLOCK (the fix) and O_NOCTTY
+                        // (so a modem hangup cannot signal our init through this
+                        // channel), and this also retries for 2 s instead of
+                        // failing on one ENOENT while the mux rebuilds the node.
+                        let kfd = at_open_verbose_on(b"/dev/radio/pttycmd11\0", -1, log, true);
                         if kfd >= 0 {
                             say(-1, log, "vortex-init: keeping the data bearer on pttycmd11\n");
                             let took_port = pdn_keeper(kfd, log);
@@ -22344,6 +22399,14 @@ unsafe fn at_exchange_budget(
         let mut junk = [0u8; 256];
         let mut guard = 0u32;
         while guard < 64 {
+            // Check the budget inside the flush as well. It is not redundant: a
+            // descriptor opened without O_NONBLOCK blocks in `read` rather than
+            // returning EAGAIN, and this loop runs before any deadline test -- so
+            // a blocking fd hung here forever instead of timing out. That is
+            // exactly what silenced the v343 bearer keeper.
+            if now_ms() >= deadline {
+                break;
+            }
             let n = read_fd(fd, &mut junk);
             if n <= 0 {
                 break;

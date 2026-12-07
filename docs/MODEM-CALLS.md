@@ -6759,3 +6759,96 @@ If the keeper reports `EAPNACT refused, tried CGACT=1,2` and then
 `cid 2 up but still no global address`, the bearer is back but the modem is not
 the one provisioning it -- that is the state 13.42-13.48 explored, and it points at
 the vendor path (`+EIMSPDN: "notify"`) rather than at the AP-side keeper.
+## 13.52 v343 measured: the keeper hung on a blocking pty, and the log lies about counts
+
+v343 was flashed and booted. The handover worked -- `rild-ok`, pid 483,
+`owns_at=1` -- and the keeper started, but it did nothing at all. This section is
+the root cause, plus a measurement trap that nearly sent the diagnosis the wrong
+way.
+
+### The trap first: `/tmp/vortex-init.log` counts are not trustworthy
+
+The console mirrors its own output into `/tmp/vortex-init.log`, and `grep` is
+implemented with `out2(tty, log, ...)` -- it writes every matching line to both the
+console *and the log file it is reading*. So `grep turning /tmp/vortex-init.log`
+appends its hits back into that file. Each run roughly doubles the count.
+
+That is how one boot appeared to run its radio bring-up **150 times**. It cannot
+have: each pass contains a 60 s settle plus eight 15 s polls, so 150 passes is
+over five hours. The count was self-inflicted.
+
+Rules that follow:
+
+* never count events with `grep` on a file the console mirrors into;
+* `tail <file>` is safe (it takes no `log` argument, so it writes only to the tty);
+* absence is still meaningful -- a 0-hit result adds nothing to the file.
+
+Checks that cannot lie: `/tmp/ims.log` (written only by `ims_note`), `/tmp/modem-state`,
+and now `/tmp/keeper.log` (written only by `keeper_note`).
+
+### The root cause: a blocking descriptor, so the first exchange never returned
+
+The keeper's descriptor was opened
+
+```c
+kfd = open("/dev/radio/pttycmd11", O_RDWR, 0);
+```
+
+with no `O_NONBLOCK`. `at_exchange_budget` opens with a flush loop that reads until
+the port runs dry:
+
+```c
+while (guard < 64) { n = read(fd, junk); if (n <= 0) break; }
+```
+
+On a pty slave opened blocking, that `read` **waits for data** instead of returning
+`EAGAIN`. `pttycmd11` is quiet after the handover, so the keeper parked inside its
+first `AT+CGATT?` and stayed there for the rest of the boot -- before any logging
+could happen. Every symptom follows from that one flag:
+
+| probe on the handset | result | what it means |
+|---|---|---|
+| `grep stopping`/`stopped` | 0 | `pdn_keeper` never returned |
+| `grep detached` | 0 | never reached the attach check |
+| `grep untouched` | 0 | `ims_keep` never ran its first branch |
+| `cat /tmp/ims.log` | no such file | `ims_note` was never called |
+| `cat /tmp/modem-state` | `9 1 -5` | modem and publisher are healthy |
+
+`-5` is `MODEM_VAR_TTY`: the publisher is answering on the raw port, so the modem
+was never the problem. The console's own `at` command works for exactly one reason
+-- `open_path_retry` adds `O_RDWR | O_NONBLOCK | O_NOCTTY`.
+
+`O_NOCTTY` matters independently: without it this pty can become PID 1's
+controlling terminal, and a modem hangup would then signal init.
+
+### What v344 changes
+
+1. The keeper opens through `at_open_verbose_on(pttycmd11, ...)`, i.e. the same
+   `O_NONBLOCK | O_NOCTTY` opener the console path uses, with its 2 s retry while
+   the mux rebuilds the node.
+2. `at_exchange_budget`'s flush loop now tests the deadline inside the loop. With
+   `O_NONBLOCK` this is belt-and-braces, but it makes a blocking descriptor a slow
+   exchange instead of a permanent hang for every future caller.
+3. `ims_keep` moved from the **end** of the keeper round to the **top**. It used to
+   sit after `CGATT?`, `CGACT?`, `CGACT=1`, `EPDN`, `CGCONTRDP` and `data_keep`, so
+   any stall above it starved cid 2 for the whole boot. Nothing in the cid-0
+   repair is allowed to gate the IMS bearer any more.
+4. `/tmp/keeper.log` gets one line per round, so "which round did we reach" is
+   answerable without touching the mirroring log.
+
+Boot argument unchanged: `build/boot_A.v344.img`, md5
+`cbb0ccecf3a05ad8c6fa95c549223b44`, `/vortex` still `f514945adeb2622c7135d82876236d8d`.
+
+### What to read next boot
+
+```
+cat /tmp/keeper.log     -> "round 1", "round 2", ...  proves the keeper loops
+cat /tmp/ims.log        -> ims keep verdicts, i.e. cid 2 state and rebuilding
+cat /tmp/ims-iface      -> ccmni1 vs ccmni2 (naming follows activation order)
+net6                    -> does ccmni1 hold a global, is the P-CSCF routable
+```
+
+If `keeper.log` advances but `ims.log` says `cid 2 up but still no global address`,
+the keeper is healthy and the remaining gate is the modem refusing to provision the
+signalling PDN -- the vendor `imcb_bearer_recv_imsa_pdn_act_rej_rsp` / `ps_cause:31`
+path, not anything on the AP side.
