@@ -14947,6 +14947,7 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         // A keeper that re-asserts RF every round is self-healing whoever turns
         // it off.
         let mut cfun = -1i32;
+        let mut cfun_seen = false;
         {
             let mut rc = [0u8; 96];
             if let Some(n) =
@@ -14955,10 +14956,24 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
                 let mut v = [0i32; 1];
                 if ints_after(&rc[..n], b"+CFUN:", &mut v) > 0 {
                     cfun = v[0];
+                    cfun_seen = true;
                 }
             }
         }
-        if cfun != 1 {
+        // Only a *definite* reading below 1 may trigger a repair.
+        //
+        // v349's first cut tested `cfun != 1` and therefore treated a silent
+        // `AT+CFUN?` as "RF is off". Measured on the handset the same evening:
+        //
+        //     round 1  cgatt=1        <- attached and healthy
+        //     round 2  cfun=-1        <- the read gave no verdict
+        //
+        // and the keeper cycled the radio for no reason, which emitted
+        // `+CGEV: ME DETACH` in rild's trace directly afterwards. A channel that
+        // does not answer is not evidence about the radio, and acting on it built
+        // the very detach loop this repair exists to stop. Unknown means leave it
+        // alone -- the same rule the `cgatt unknown` arm below already follows.
+        if cfun_seen && cfun != 1 {
             let mut m = [0u8; 40];
             let mut k = 0usize;
             m[..5].copy_from_slice(b"cfun=");
@@ -14967,7 +14982,42 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             m[k] = b'\n';
             k += 1;
             keeper_note(&m[..k]);
-            let got = unsafe { radio_power_on(fd, log) };
+            // Repair on THIS channel, not through `radio_power_on`.
+            //
+            // `radio_power_on` cannot be used here and the reason is a trap worth
+            // remembering: its helpers call `at_io(fd, ...)`, and `at_io`'s first
+            // parameter is `tty`, not `fd` -- so it re-opens `at_port()`
+            // (`atci1`) and ignores the descriptor it was handed. On the keeper
+            // that means every repair command went to the channel *rild* owns:
+            // rild consumed the replies, the keeper read silence, and the two
+            // fought over one queue. Measured on the handset as
+            // `cfun=-1 / cfun_ok=-1` immediately followed by `+CGEV: ME DETACH`
+            // in rild's trace. Everything here uses `at_exchange_budget(fd, ...)`
+            // so it stays on the keeper's own channel (`pttynwcmd`).
+            let mut got = -1i32;
+            for _pass in 0..3 {
+                let mut rr = [0u8; 96];
+                let _ = unsafe {
+                    at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000)
+                };
+                sleep_ms(1_500);
+                let _ = unsafe {
+                    at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000)
+                };
+                sleep_ms(3_000);
+                let mut rv = [0u8; 96];
+                if let Some(n) = unsafe {
+                    at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rv, false, 6_000)
+                } {
+                    let mut v = [0i32; 1];
+                    if ints_after(&rv[..n], b"+CFUN:", &mut v) > 0 {
+                        got = v[0];
+                        if got == 1 {
+                            break;
+                        }
+                    }
+                }
+            }
             let mut m2 = [0u8; 40];
             let mut k2 = 0usize;
             m2[..8].copy_from_slice(b"cfun_ok=");
@@ -14988,6 +15038,11 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             // would report 0 and send the round down the "detached" path for no
             // reason, so give the radio its settle first.
             sleep_ms(18_000);
+        } else if !cfun_seen {
+            // Distinguishable in the log from "radio was already on", which
+            // writes nothing. Without this, a silent channel and a healthy radio
+            // look identical and the next reader repeats v349's first mistake.
+            keeper_note(b"cfun unknown\n");
         }
         // 1. Is the packet domain attached at all?
         //
