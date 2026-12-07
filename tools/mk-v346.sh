@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# v333: v332 with the `ims` profile reverted to the vendor's own literal.
+#
+# v329 rewrote the IMS profile as IPv6-only on the reasoning that AT&T's bearer
+# *ends up* IPv6-only. The request is not the result. `libmtk-ril.so` carries the
+# complete command this firmware sends, at 0x000e20c6:
+#
+#   AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;
+#   authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;
+#   bearer_bitmask=%u;inactive_timer=0"
+#
+# and it is the ONLY `type=ims` template in the library -- there is no qci, mtu or
+# signalling key in the attribute set at all, so those are derived by the modem
+# from the profile type. v333 writes that literal (182 bytes with a 10-digit
+# bitmask, 183 with the CR, matching stock's censored-length write exactly) and the
+# CGDCONT fallback row in the same family, so the profile and the row agree.
+
+# Measured on the handset 2026-12-06 from our OWN boot log: `ims_ensure()` runs on
+# every 15 s radio-poll round, and it cleared the IMS context unconditionally
+# before activating it. One boot's log carried `ims: deactivated stale cid 2`
+# fourteen times, each followed by `AT+EAPNACT=1,"ims","ims",0 -> OK`. The modem
+# answered every cycle with `+EIMSPDN: "notify", 2, 1` then `"notify", 2, 0`, and
+# `+CGEV: ME PDN ACT 2` / `NW PDN DEACT 2`, with the signal blinking to
+# `+CIEV: 3, 0` -- a self-inflicted detach loop that we had been reading as the
+# network rejecting us.
+#
+# A bearer that lives fifteen seconds never receives a Router Advertisement, which
+# is why ccmni2 kept only its link-local address and no SIP REGISTER could ever be
+# sourced from it. Stock's own log proves the address comes from SLAAC, not from a
+# static config: `addresses=[2600:381:ad6c:34b7:.../64] gateways=[::]` on an
+# IPv6-only bearer, with `NetAgentService: [updateIpv6GlobalAddress]` landing it.
+#
+# v346: the IMS bearer is watched AFTER the handover to rild, not only before it.
+#
+# Measured on the handset 2026-12-07 (v342, ~800 s uptime): the bearer the boot
+# activated did not survive the handover. `+CGACT?` read 0 for every context,
+# `ccmni1` kept only its link-local, `/tmp/ims-addr` held a prefix (e57f:e0fc::/64)
+# the default bearer no longer had (it renumbered to c398:961e::/64), and
+# `grep 10011` was 0 hits -- so IMCB never reached PCSCF_ACTIVE and REG never left
+# Disconnect for the whole boot. Nothing watched cid 2, because `pdn_keeper`
+# repairs cid 0 only.
+#
+# So `pdn_keeper` now also keeps cid 2: it re-activates with EAPNACT (CGACT only as
+# the documented fallback), re-stages the address on the netdev the modem names,
+# and re-asserts the P-CSCF /128 -- all on its own pttycmd11 channel, so no reply is
+# taken from the RIL, and with no APN-table write, which is what detached the modem
+# on 2026-12-07.
+#
+# So: activate once, then keep it. `ims_bringup` and `ims_ensure` share a
+# once-per-boot flag; the timer returns early while cid 2 is up, and the clear now
+# touches only cid 2, never 0 or 1.
+# v286: v285 plus the pcs probe (TCP handshake to the P-CSCF). v285: v284 plus the rild/AT ownership fix, was v284: v283 minus the mux-mode experiment, which failed on hardware.
+#
+# v283 started gsm0710muxd in `-m advanced` so a 183-byte EAPNSET would get the
+# two-octet length encoding (N1 = 512). Measured result: the daemon exited 8
+# times in a row, published ZERO channels, and wrote an EMPTY /tmp/gsm0710muxd.log
+# (it dies before its first line). The basic fallback then found /dev/ttyC0 still
+# claimed (EBUSY) by the corpses, so the whole boot lost the mux, rild never
+# started, and `at` answered "no reply". Advanced mode is not reachable on this
+# baseband; stock's own args are `-m basic` (docs/MODEM.md:1184).
+#
+# So v284 is basic-only, and the long-command problem is sidestepped instead of
+# solved: AT+CGDCONT=2,"IPV4V6","ims" + AT+CGACT=1,2 is a ~34-byte exchange that
+# already produced the IMS bearer and both P-CSCF addresses live, with no APN
+# profile write at all. The CFUN and CGDCONT/CGACT work below is unchanged.
+#
+# v283: the four things this session actually measured.
+#
+# 1. THE MUX MODE. Every long AT command was being destroyed by `-m basic`, which
+#    fixes N1 at 127 and puts the length in one octet. Stock is not in basic mode:
+#    its own CCCI dump carries the 183-byte EAPNSET as a single UIH frame with a
+#    TWO-octet length (`F9 07 EF 6E 01`; 218 -> `B4 01`, 191 -> `7E 01`), which is
+#    an advanced-option encoding. Ours truncated at 128 and dropped the CR, so the
+#    modem never saw a complete line and stayed silent. v283 starts the mux in
+#    advanced mode. -- WRONG, reverted in v284: see the header.
+#
+# 2. CFUN. The radio was found at `+CFUN: 4` (RF off) with `+CSQ: 99,99` and
+#    `+CREG: 0,4` -- no service at all, and it survives AP reboots because CFUN
+#    lives in the baseband. `repair` sends CFUN=4 before CFUN=1 and a kill in
+#    between leaves it there. `adopt_radio` used to restart the radio only when
+#    CFUN was 0; it now restarts it for anything that is not 1. Measured live:
+#    one `AT+CFUN=1` took the handset from `+CSQ: 99,99` to `+CSQ: 10` and
+#    `+CREG: 0,1`, `+CGATT: 1`.
+#
+# 3. THE IMS PDN. `EAPNACT` answers 5873 on this firmware; `AT+CGDCONT=2,"IPV4V6",
+#    "ims"` then `AT+CGACT=1,2` answers OK, `+CGACT?` reads `2,1`, and
+#    `+CGCONTRDP=2` returns BOTH P-CSCF fields (2001:1890:1f8:21c6::1:2 and
+#    ::222a:1:3). That is the first IMS bearer this project has had without
+#    guessing at the APN table. CGDCONT/CGACT is now primary, EAPNACT the fallback.
+#
+# 4. THE DEFAULT PDN. Same lesson: `CGACT=1,0` brought cid 0 up (`+CGACT: 0,1`)
+#    and `+EPDN=0,"addr"` returned 10.110.107.249, where every `EAPNACT` for the
+#    default profile answered 5873.
+#
+set -e
+
+REPO=/mnt/c/Users/edu09/Documents/VortexOS
+SRC=$REPO/build/boot_A.v280.img
+OUT=$REPO/build/boot_A.v346.img
+set -e
+
+REPO=/mnt/c/Users/edu09/Documents/VortexOS
+MK=/root/aosp11/system/tools/mkbootimg
+KERNEL=$REPO/build/kernel.v196.img
+DTB=$REPO/build/dtb.v221.img
+RD=$REPO/build/ramdisk-v3.cpio
+OUT=$REPO/build/boot_A.v346.img
+
+for f in "$KERNEL" "$DTB" "$RD"; do
+	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+k=$(md5sum "$KERNEL" | cut -d' ' -f1)
+echo "kernel: $k $(stat -c%s "$KERNEL") bytes"
+if [ "$k" != "4e791a833d1539de93113f0424b5f524" ]; then
+	echo "UNEXPECTED kernel (want 4e791a83...)" >&2
+	exit 1
+fi
+
+d=$(md5sum "$DTB" | cut -d' ' -f1)
+echo "dtb   : $d $(stat -c%s "$DTB") bytes"
+if ! grep -aq 'reserve-memory-ccci_md1' "$DTB"; then
+	echo "DTB has no ccci reserved-memory node -- the modem will not probe" >&2
+	exit 1
+fi
+if grep -aq 'LinearCharging' "$DTB"; then
+	echo "regression: DTB says LinearCharging again, charging would die" >&2
+	exit 1
+fi
+if ! grep -aq 'SwitchCharging' "$DTB"; then
+	echo "DTB lost its algorithm_name" >&2
+	exit 1
+fi
+
+FRESH=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-init
+FRESHFB=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-fb
+CHK=$(mktemp -d)
+( cd "$CHK" && cpio -idm --quiet < "$RD" ) || { echo "ramdisk will not extract" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/init" "$FRESH" || { echo "STALE RAMDISK: init differs" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/vortex" "$FRESHFB" || { echo "STALE RAMDISK: vortex differs" >&2; rm -rf "$CHK"; exit 1; }
+
+# /vxsuper is what maps the `super` partition through dm-linear, and /system and
+# /vendor only exist once it has run. A ramdisk built with `--init`/`--ui` and
+# without `--vxsuper` boots fine, shows a working UI, and has no modem at all:
+# /dev/radio stays empty, ccci_mdinit never runs, and the failure looks exactly
+# like the intermittent mux fault. It cost a flash and a reboot cycle to find, so
+# it is a hard failure here.
+if [ ! -x "$CHK/vxsuper" ]; then
+	echo "RAMDISK MISSING /vxsuper: super will not map, /system and /vendor will be empty" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# The guarantee the user asked for: the display binary did not change.
+WANT_FB=f514945adeb2622c7135d82876236d8d
+got=$(md5sum "$CHK/vortex" | cut -d' ' -f1)
+echo "display: /vortex $got"
+if [ "$got" != "$WANT_FB" ]; then
+	echo "DISPLAY CHANGED: /vortex is $got, want $WANT_FB" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+rm -rf "$CHK"
+echo "ramdisk: carries the current init ($(stat -c%s "$FRESH") bytes)"
+
+# The fixes this image is *for* must actually be in the shipped binary. The
+# `AT+EPDN=` literal is not greppable -- LLVM folds it into immediate stores -- so
+# the check uses the staging markers instead, which are real string constants.
+if ! grep -aq 'stage v4 ' "$FRESH"; then
+	echo "the init in the ramdisk has no v4 staging marker -- the address fix is not in it" >&2
+	exit 1
+fi
+if ! grep -aq 'stage v6 ' "$FRESH"; then
+	echo "the init in the ramdisk has no v6 staging marker" >&2
+	exit 1
+fi
+# And the v241 modem fix, so a rebuild cannot quietly drop it.
+if ! grep -aq 'platform/bootdevice' "$FRESH"; then
+	echo "the init in the ramdisk has no platform/bootdevice path -- the modem fix is not in it" >&2
+	exit 1
+fi
+# And the v263 announcement window, so an un-rebuilt init cannot ship under the
+# label "the EIMSRCS build". These three literals exist only in the new code.
+for lit in EIMSRCS EIMSGEO resellermht "pull: size=" "IMS daemons started before rild" ptytest "rdwr|noctty|nonblock" "holding /dev/radio/pttyims open" boot-steps muxd-alive imcb-alive "mux channels are up" "binder probe" "stat: " "usage: stat /path" "imsact" "/tmp/imsact.log" "ims_ctx_up=" "mux attempt " "cycling it back on" "ims EAPNACT: " "refused, trying CGDCONT/CGACT" "radio sequence owns the modem" "pcs: tcp " "default PDN activated with CGACT=1,0" "ttyGS0 not ready, retrying" "reg: REGISTER to " "--- response ---" "reg: no IMSI" "Security-Client: ipsec-3gpp" "reg: bind " "raw: verdict=" "gadget bind failed; serving ttyGS0 anyway"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no $lit -- v263's changes are not in it" >&2
+		exit 1
+	fi
+done
+
+# v332's bearer fix: the "leave a healthy bearer alone" guard and the cid-2-only
+# clear have to be in the shipped init, or this image cannot answer the question it
+# exists for ("does the IMS bearer survive a whole boot?").
+for lit in "up from our own activation, leaving it alone" "cleared pre-existing cid 2"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v332's bearer fix is not in it" >&2
+		exit 1
+	fi
+done
+
+# v332's only new command is the ICMPv6 echo, which is what separates "the P-CSCF
+# refused" from "this bearer answers nothing". If the literal is missing, this
+# image cannot answer the question it was built for.
+if ! grep -aq -- "ping6: target " "$FRESH"; then
+	echo "the init in the ramdisk has no ping6 -- v332's probe is not in it" >&2
+	exit 1
+fi
+
+# v332's fix is that provisioning is one-shot and the keeper repairs attach. Both
+# are new behaviour in the shipped init, and a build that silently lacks them would
+# look like the fix failed on the handset.
+if ! grep -aq -- "pdn keep: PS detached, re-bind+CGATT=1 -> " "$FRESH"; then
+	echo "the init in the ramdisk has no attach repair -- v332's fix is not in it" >&2
+	exit 1
+fi
+
+# v332's changes are all in the IMS provisioning path, and each has a literal.
+# A build missing any of them would look like the fix failed on the handset.
+for lit in \
+	"profile written as the vendor literal (IPV4V6)" \
+	"already defined by the profile write" \
+	"confirmed the modem's proposal, aid=" \
+	"modem made no PDN proposal" \
+	"reported up; sending ipupdate" \
+	"eif: ipupdate shape " \
+	"usage: atraw <hex bytes>"
+do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v332's IMS fix is not in it" >&2
+		exit 1
+	fi
+done
+
+# The regression guard. `-m advanced` cost a boot; if the literal reappears in the
+# shipped init, the mux will die again before it publishes a channel.
+if grep -aq 'advanced' "$FRESH"; then
+	echo "REGRESSION: the init still passes 'advanced' to the mux -- v283's bug is back" >&2
+	exit 1
+fi
+if ! grep -aq 'basic' "$FRESH"; then
+	echo "the init has no basic mux mode" >&2
+	exit 1
+fi
+
+# v342: the borrowed-prefix fallback for the IMS bearer. Without both literals the
+# image cannot answer the question it exists for -- whether an address on ccmni2 is
+# what the vendor chain is waiting for.
+for lit in "address borrowed from the default bearer's prefix" "no Router Advertisement in 12 s after "; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v342's borrowed-prefix fix is not in it" >&2
+		exit 1
+	fi
+done
+# v346: the post-handover IMS keeper. Each literal is new code, so an image that
+# lacks it would look like "the keeper ran and did nothing" on the handset.
+for lit in \
+	"ims keep: cid 2 down, re-activating after the handover" \
+	"ims keep: EAPNACT accepted" \
+	"ims keep: EAPNACT refused, tried CGACT=1,2" \
+	"ims keep: staged " \
+	"ims keep: +CGACT? gave no verdict, bearer untouched"
+do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v346's IMS keeper is not in it" >&2
+		exit 1
+	fi
+done
+# v346: the keeper's descriptor and round order. If the init in the ramdisk still
+# opens a blocking pty or still services cid 2 last, this image would reproduce
+# v343's silent hang and look like "nothing changed".
+for lit in "keeper.log" "ims keep: staged " "ims keep: cid 2 down"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v346's keeper fix is not in it" >&2
+		exit 1
+	fi
+done
+# v346: the keeper must not sit on rild's own channel. Without this literal the
+# image still binds pttycmd11 (= rild's RIL_CMD_IMS) and can only ever report
+# "gave no verdict".
+for lit in "pttynwcmd" "channel opened but did not answer" "using "; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v346's channel choice is not in it" >&2
+		exit 1
+	fi
+done
+python3 "$MK/mkbootimg.py" \
+	--kernel "$KERNEL" \
+	--ramdisk "$RD" \
+	--dtb "$DTB" \
+	--header_version 2 \
+	--os_version 11.0.0 --os_patch_level 2022-12 \
+	--cmdline "bootopt=64S3,32S1,32S1 buildvariant=userdebug" \
+	--base 0x40000000 \
+	--kernel_offset 0x00008000 \
+	--ramdisk_offset 0x05000000 \
+	--tags_offset 0x04000000 \
+	--dtb_offset 0x04000000 \
+	--pagesize 2048 \
+	--output "$OUT"
+
+echo "== $OUT"
+python3 - "$OUT" <<'PY'
+import sys
+p = sys.argv[1]
+d = open(p, 'rb').read()
+want = 25165824          # the size v218-v257 flashed successfully
+if len(d) < want:
+    d += b'\0' * (want - len(d))
+    open(p, 'wb').write(d)
+    print("padded to", len(d), "bytes")
+PY
+md5sum "$OUT"
+stat -c%s "$OUT"

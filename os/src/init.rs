@@ -14476,6 +14476,59 @@ fn keeper_note(text: &[u8]) {
     }
 }
 
+/// Open a mux command channel that rild is *not* reading.
+///
+/// Measured on v344 (rild's own log, `RfxReader <name> init, channel id = N`) and
+/// then on the handset:
+///
+/// * rild opens channel ids 1,2,3,4,6,7,8,9,10,11, which map to
+///   `pttycmd1..pttycmd4, pttycmd7..pttycmd11`. Every `pttycmdN` the mux publishes
+///   therefore belongs to rild -- there is no `pttycmd5`, `pttycmd6` or
+///   `pttycmd12` on this board at all (measured with `ls /dev/radio`).
+/// * the keeper was on `pttycmd11`, i.e. rild's channel, so rild took the replies:
+///   `ims keep: +CGACT? gave no verdict` once a minute, and worse, the shared
+///   channel desynchronised rild's own command/reply pairing (`+CME ERROR: 5842`
+///   repeating on its reader) and the modem was later found at `+CFUN: 4`, i.e.
+///   radio off and no service.
+/// * `/dev/radio/pttynwcmd` is not read by rild and carries the whole surface this
+///   keeper needs. Verified live, one command each: `AT+CSQ` -> `+CSQ: 10,99`,
+///   `AT+CREG?` -> `+CREG: 0,1`, `AT+CPIN?` -> `+CPIN: READY`, `AT+CFUN?` ->
+///   `+CFUN: 1`, and `AT+CGACT?` -> the full eleven-line context list.
+///
+/// A mux channel admits exactly one application connection, so sharing rild's is
+/// not a tuning problem -- it cannot work.
+///
+/// Each candidate is *probed* (`AT` must come back `OK`) because an opened channel
+/// that never answers is the v274 failure mode and `open()` returning a descriptor
+/// proves nothing. The chosen channel is recorded in /tmp/keeper.log.
+fn keeper_open(log: isize) -> (isize, &'static [u8]) {
+    const CANDS: [&[u8]; 2] = [
+        b"/dev/radio/pttynwcmd\0",
+        // Last resort only: rild's channel. It accepts commands, so the cid-0
+        // half limps along, but replies are usually eaten and it can desynchronise
+        // rild -- measured above.
+        b"/dev/radio/pttycmd11\0",
+    ];
+    for path in CANDS {
+        let fd = unsafe { at_open_verbose_on(path, -1, log, false) };
+        if fd < 0 {
+            keeper_note(b"open failed\n");
+            continue;
+        }
+        let mut rep = [0u8; 64];
+        let ok = match unsafe { at_exchange_budget(fd, -1, log, b"AT", &mut rep, false, 3_000) } {
+            Some(n) => n > 0 && find_bytes(&rep[..n], b"OK").is_some(),
+            None => false,
+        };
+        if ok {
+            return (fd, path);
+        }
+        keeper_note(b"channel opened but did not answer\n");
+        unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    }
+    (-1, b"")
+}
+
 /// Keep the IMS PDN up and addressed *after* the handover to rild.
 ///
 /// # The ordering bug this fixes
@@ -20722,29 +20775,35 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // supervisor to stand down and never run rild, which is the
                     // opposite of what this boot wants.
                     if !exists(PDN_OFF) {
-                        // `at_open_verbose_on`, not a bare `open`. Measured on
-                        // v343: the keeper was opened with `open(path, O_RDWR, 0)`
-                        // and then went permanently silent -- `keeping the data
-                        // bearer` printed once, `bearer keeper stopped` never, and
-                        // `/tmp/ims.log` was never created even though `ims_note`
-                        // creates it on every path it takes.
-                        //
-                        // The reason is the flag, not the channel. `at_exchange_
-                        // budget` begins with a flush loop that reads until the
-                        // port runs dry (`while guard < 64 { read_fd(...) }`), and
-                        // a pty slave opened without O_NONBLOCK makes that read
-                        // *block* instead of returning EAGAIN. So the keeper hung
-                        // inside its very first `AT+CGATT?`, before a single line
-                        // could be logged, and PID 1's child stayed there for the
-                        // life of the boot.
-                        //
-                        // `open_path_retry` adds O_NONBLOCK (the fix) and O_NOCTTY
-                        // (so a modem hangup cannot signal our init through this
-                        // channel), and this also retries for 2 s instead of
-                        // failing on one ENOENT while the mux rebuilds the node.
-                        let kfd = at_open_verbose_on(b"/dev/radio/pttycmd11\0", -1, log, true);
+                        // Pick a channel rild does not read -- see `keeper_open`.
+                        // v343/v344 used a bare `pttycmd11`, which is rild's own
+                        // `RIL_CMD_IMS`, and the keeper could only ever report
+                        // "gave no verdict".
+                        let (kfd, kname) = keeper_open(log);
                         if kfd >= 0 {
-                            say(-1, log, "vortex-init: keeping the data bearer on pttycmd11\n");
+                            // Record the chosen channel without its trailing NUL.
+                            let mut nm = [0u8; 32];
+                            let mut nn = 0usize;
+                            let mut i = 0usize;
+                            while i < kname.len() && kname[i] != 0 && nn < nm.len() {
+                                nm[nn] = kname[i];
+                                nn += 1;
+                                i += 1;
+                            }
+                            {
+                                let mut line = [0u8; 48];
+                                let mut k = 0usize;
+                                line[..6].copy_from_slice(b"using ");
+                                k = 6;
+                                line[k..k + nn].copy_from_slice(&nm[..nn]);
+                                k += nn;
+                                line[k] = b'\n';
+                                k += 1;
+                                keeper_note(&line[..k]);
+                            }
+                            say(-1, log, "vortex-init: keeping the data bearer on ");
+                            say_bytes(-1, log, &nm[..nn]);
+                            say(-1, log, "\n");
                             let took_port = pdn_keeper(kfd, log);
                             say(-1, log, "vortex-init: bearer keeper stopped\n");
                             if !took_port {
