@@ -6994,3 +6994,60 @@ clobber -- but it needs settling before anything writes an APN again.
    `CGATT 0` no APN, no bearer and no IMS can exist.
 3. Then, and only then, decide whether the AP should activate cid 2 at all, given
    imsm owns it.
+## 13.55 v348: the detach cannot be repaired with `AT+CGATT=1`
+
+v348 adds the two breadcrumbs that make this answerable, and they answered it.
+
+```
+using /dev/radio/pttynwcmd
+round 1
+cgatt=1                 <- attached at the handover
+round 2
+cgatt=0                 <- detached
+eiaapn OK               <- the attach-APN gesture is ACCEPTED
+cgatt1 ERROR            <- and CGATT=1 is still refused
+round 3
+cgatt=0 / eiaapn OK / cgatt1 ERROR
+```
+
+So:
+
+1. PS is attached when the keeper starts (`cgatt=1`).
+2. Round 1 finds cid 2 up but **with no global address**:
+   `ims keep: cid 2 up but still no global address`. The bearer exists; the network
+   never addressed it.
+3. By round 2 the modem has detached (`+CGEV: ME DETACH` in the vendor log).
+4. `AT+EIAAPN="ereseller",0` answers **OK** -- so the profile write is not the
+   problem, which rules out the "missing gesture" theory.
+5. `AT+CGATT=1` answers **ERROR** regardless. That is the wall.
+
+Also measured earlier, and important for not chasing the wrong fix: a `CFUN 0 -> 1`
+cycle restores *registration* (`CREG 0,1`, `CSQ 10`) but did NOT restore attach --
+`+CGATT` stayed 0 afterwards. So neither the APN gesture nor a radio cycle brings PS
+back once it has detached.
+
+What is left is the MTK-specific question: what makes this baseband re-attach after a
+`ME DETACH` that was not commanded? Candidates worth measuring, each one AT command
+apart: `AT+CFUN=1` with the reset form, `AT+EGPRS`/`AT+EPSB` state, `AT+EIAATTACH`-style
+attach controls, or simply whether the modem re-attaches on its own on a network
+timer longer than the keeper's window. None of that is answerable from the current
+logs; it needs one probe each.
+
+### The v347 bug, recorded so it is not repeated
+
+v347 logged `round 1` and then nothing for the rest of the boot, because:
+
+```c
+} else if attached {
+    m[..9].copy_from_slice(b"cgatt=1");   // 9-byte slot, 7-byte slice
+```
+
+`copy_from_slice` panics on a length mismatch, so the keeper child died the first
+time `CGATT?` returned a real verdict -- silently, since a panic in that child only
+reaches the init log. The tell was that the `cgatt unknown` arm never appeared: a
+silent channel would have taken it. v348 fixes the slot and audits every byte-string
+copy added in v347.
+
+Note also that the binary cannot be grepped for these short literals to prove the
+build: LLVM folds `b"cgatt=1"` and friends into immediate stores, so they leave no
+ASCII in `.rodata`. `/tmp/keeper.log` is the proof, and it is why it exists.
