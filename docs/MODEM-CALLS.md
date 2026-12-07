@@ -6539,3 +6539,150 @@ needs to open the connection.
   blocker is present in **stock's** log at a successful registration (`stock-logcat`
   23:30:18.509, state `PCSCF_ACTIVE`). It is benign there and must not be treated as
   the cause here.
+
+## 13.50 Correction: 10051 is not the P-CSCF hand-off, and 10011 is the message that starts registration
+
+13.49 said the `msg_id 10051` sends were "the P-CSCF handoff" arriving. That is wrong, and
+stock proved it on the next read.
+
+### 10051 carries the runtime-settings channel, not "the handoff"
+
+Stock sends 10051 in the same runs and at the same sizes we do:
+
+```
+23:29:50.987 IMCB: Pure Mesage Send dest=UA[3], msg_id=10051(0x00002743), len=72
+23:29:50.987 IMCB: send REQ_UPDATE_RT_SETTING from tlv_para IMC to UA
+23:29:50.987 IMCB: Pure Mesage Send dest=UA[3], msg_id=10051(0x00002743), len=32
+23:30:18.503 IMCB-0: Pure Mesage Send dest=UA[3], msg_id=10051(0x00002743), len=176
+```
+
+72/32 come from `imcb_imc_tlv_para_setting_ind_handler` -- generic TLV parameter
+updates -- and every boot has them, ours included, byte-for-byte the same shape.
+So the 72/32 sends in 13.49 were noise, not progress. The **176-byte** one is the
+interesting one, and it comes from a different function (`imcb_set_ua_runtime_addr`).
+Never sent here.
+
+### The message that actually starts registration is 10011
+
+Stock, 3 ms before `Reg[0] = Disconnect --> Connecting`:
+
+```
+IMCB-0: ENTER imcb_differ_connect_req_to_ua_timeout_handler()@0#3426
+IMCB-0: Current State: PCSCF_ACTIVATING
+IMCB-0: P-CSCF discovery conditiion satisfied for higher priority of type : 2
+IMCB-0: change state to PCSCF_ACTIVE
+IMCB-0: ENTER imcb_set_ua_runtime_addr()@0#187
+IMCB-0: Network Interface Name:            <- empty on stock too
+IMCB-0: Network ID: 983050
+IMCB-0: MTU: 1430
+IMCB-0: msg_id=10051(0x00002743), len=176                 <- P-CSCF list (3 entries)
+UA    : Update the Acct[0] VoLTE_Setting_Net_PCSCF_Number = (3)
+UA    : Update acct[0] network_id=983050
+REG   : Reg[0] pcscf_number = 3, all_available_pcscf_number = 3
+IMCB-0: ENTER imcb_send_ua_network_change()@0#3528
+IMCB-0: acct_id:0, net_state:1, rat_type:12
+IMCB-0: Pure Mesage Send dest=UA[3], msg_id=10011(0x0000271B), len=128
+REG   : Update the Reg[0] pdn_mtu =(1430)
+REG   : Reg[0] if_name = , network_id = 983050
+REG   : volte_reg_handle_network_change, state = 1, reg[0] = Disconnect, old net type = 12, new net type = 12
+REG   : **Reg[0] = Disconnect --> Connecting , cause = 0, owner = 6
+```
+
+So the trigger is **`msg_id 10011` = network change** (acct_id, net_state=1,
+rat_type=12, mtu, network_id), and it is emitted only inside
+`imcb_set_ua_runtime_addr()`, i.e. only on the PCSCF_ACTIVATING -> PCSCF_ACTIVE
+transition. Everything after it is the ordinary SIP bring-up (`Connecting` ->
+`Unregistered` -> `Registering`, dispatcher connect, `do reg`).
+
+### How stock reaches PCSCF_ACTIVE, in order
+
+```
+23:30:18.497 IMCB-0: Current State: BEARER_ACTIVATING
+23:30:18.497 IMSMx: IMCB -> IMSM : [0] PCSCF_DISCOVERY_VIA_SIM_IND
+23:30:18.498 IMSM : pcscf not support
+23:30:18.498 IMSM : Can't get pcscf from isim
+23:30:18.498 IMSM : PCSCF_DISCOVERY_VIA_SIM_REJ_RSP, cause = 31
+23:30:18.498 IMCB : ENTER imcb_bearer_recv_imsa_pcscf_discovery_via_sim_rej_rsp()
+23:30:18.500 IMCB : Current State: PCSCF_ACTIVATING
+23:30:18.500 IMCB : Try Next Method imcb_pcscf_msg_get_next_rej_fsm_handler()
+23:30:18.498 AT   : [0] AT< +EIMSPDIS:15,1,5,"ccmni0"
+23:30:18.499 RIL  : [0][handlePcscfAddressDiscovery] pcscf discovery tranid=15, em_ind=1, method = 5, ifaceId=ccmni0
+23:30:18.499 AT   : [0] AT> AT+EIMSPDIS= 15, 5, 0
+23:30:18.498 IMCB : change state to PCSCF_ACTIVATING
+23:30:18.503 IMCB : time out -> condition satisfied -> PCSCF_ACTIVE
+```
+
+Two things this settles:
+
+* **the ISIM route is expected to fail** (`pcscf not support`, cause 31) even on a
+  working stock boot, so the `PCSCF_DISCOVERY_VIA_SIM_REJ_RSP` we see is not our bug;
+* the recovery is the modem URC `+EIMSPDIS: <tranid>,<em>,5,"<iface>"` answered with
+  `AT+EIMSPDIS= <tranid>, 5, 0` -- which `answer_eimspdis` already does -- and then
+  the *deferred connect request* timer, whose expiry is what runs the condition
+  check. The condition needs P-CSCFs in the account: stock has
+  `pcscf_number = 3` by then.
+
+### What the handset reports right now (v342, ~800 s uptime)
+
+```
++CGACT?          -> 0,0  1,0  2,0 ... 10,0      (every context inactive)
+/proc/net/if_inet6 -> ccmni1  fe80::9c56:a0ff:fee3:6e5d/64     (link-local only)
+                     ccmni0  2600:0381:c398:961e:6407:45ff:fe05:fb1d/64
+/tmp/ims-addr    -> 2600:0381:e57f:e0fc:9c56:a0ff:fee3:6e5d/64   (prefix no longer live)
+/tmp/boot-steps  -> start-modem, mux-wait-fail, start-modem, mux-wait-ok, ..., rild-ok
+grep PCSCF       -> 0 hits
+grep network_change -> 0 hits
+grep 10011       -> only 100118/100111 (substring hits), no msg_id=10011(0x0000271B)
+```
+
+Three separate problems, all visible in that block:
+
+1. **The IMS bearer has no global address any more.** The address this build staged
+   borrowed prefix `2600:0381:e57f:e0fc::/64`; the live internet prefix is now
+   `2600:0381:c398:961e::/64`. The bearer's prefix changed mid-boot -- i.e. the PDNs
+   were torn down and re-activated -- so whatever was staged went with it. Without a
+   global on the IMS netdev the vendor cannot hold an address and PCSCF discovery has
+   nothing to run on.
+2. **All PDNs report inactive.** The bring-up sequence ran twice this boot
+   (`start-modem, mux-wait-fail` then `start-modem, mux-wait-ok, ...`), and a modem
+   restart tears down every bearer. Anything staged before that pass is gone.
+3. **`msg_id 10011` is never sent**, which is now the single line to look for. That is
+   downstream of (1)+(2): IMCB cannot reach PCSCF_ACTIVE with an unaddressed bearer
+   and an empty P-CSCF account.
+
+### The log is rotating out its own evidence
+
+`/tmp/logd.log` is opened `O_APPEND` and never truncated, yet `+EIMSPDIS` and every
+`PCSCF` line are absent while `AddressUpdated` survives. The reason is the tail:
+
+```
+[F] orkStateChangedInd: radioService[0]->mRadioIndication == NULL
+[?] stemSuspend::getService() failed.
+```
+
+That pair repeats every few milliseconds from `mtkfusionrild` and fills the file. The
+console filter already hides them; nothing removes them from `/tmp/logd.log`, so the
+boot's IMS transcript rotates out within minutes. **This is why two passes in a row
+ended with "0 hits" for lines that provably existed earlier in the same boot.** Any
+further IMS work needs those lines in their own file, not in the shared one.
+
+### A fact that reframes the endgame: stock's IMS is IPsec
+
+Stock, right after REG reaches `Registering`:
+
+```
+setkey: --spdadd 2600:381:e54d:3fb1:441a:7b53:83bf:672c[50000] 2001:1890:1f8:217e::1:2[6000] 17 -P out ipsec esp/transport/
+setkey: --spdadd 2600:381:e54d:3fb1:441a:7b53:83bf:672c[50001] 2001:1890:1f8:217e::1:2[32781] 17 -P out ipsec esp/transport/
+setkey: ---add ... esp ... -E aes-cbc ...
+ipsec_policy_mont: It is a new transport set[0] ...
+```
+
+Ports 50000/50001 to 6000/32781 with ESP transport SAs is the AT&T VoLTE IPsec
+profile: the SIP signalling is protected before the first REGISTER goes out. So
+`aka_live` (nonce -> USIM -> CK/IK -> XFRM SAs) is a **prerequisite for SIP**, not a
+later hardening step. Even with 10011 firing, a plaintext REGISTER would be dropped.
+
+Also note stock's IMS PDN address is `2600:381:e54d:3fb1:...` from prefix
+`2600:381:e54d:3fb1::/64` and its P-CSCF is `2001:1890:1f8:217e::1:2` -- the same
+`2001:1890:1f8::/48` family this build already parses (`2001:1890:1f8:21d2::1:2`), so
+the P-CSCF addresses are not the discrepancy.
