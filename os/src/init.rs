@@ -12955,14 +12955,35 @@ unsafe fn ra_stage(tty: isize, log: isize, name: &[u8]) -> bool {
     ra_trace(tty, log, b"ra: ll=");
     out2(tty, log, &llt[..lltn]);
     out2(tty, log, b"\n");
-    let rs = send_rs(idx);
-    ra_trace(tty, log, b"ra: RS=");
-    out_dec2(tty, log, rs as i32);
-    out2(tty, log, b"\n");
-    let pio = match ra_wait(12_000) {
+    // Three solicitations inside the same 12 s the single one used to occupy.
+    //
+    // A host is supposed to send up to MAX_RTR_SOLICITATIONS (3) at about 4 s
+    // intervals (RFC 4861 s6.3.7), and this bearer does not answer reliably on the
+    // first one: in the v306 session five consecutive single-RS attempts -- the
+    // bring-up's own 5x loop and five hand-run `ra` commands -- all reported "no
+    // Router Advertisement in 12 s", while an earlier boot answered immediately.
+    // That is the signature of a solicitation arriving before the modem is ready
+    // to answer it, so giving up after one RS and then sleeping for 12 s wastes the
+    // window that retrying would use. Same wall-clock budget, three chances.
+    let mut last_rs: isize = -1;
+    let mut got: Option<RaPio> = None;
+    let mut tries = 0;
+    while tries < 3 && got.is_none() {
+        last_rs = send_rs(idx);
+        ra_trace(tty, log, b"ra: RS=");
+        out_dec2(tty, log, last_rs as i32);
+        ra_trace(tty, log, b" try=");
+        out_dec2(tty, log, tries + 1);
+        out2(tty, log, b"\n");
+        got = ra_wait(4_000);
+        tries += 1;
+    }
+    let pio = match got {
         Some(p) => p,
         None => {
-            ra_trace(tty, log, b"ra: no Router Advertisement in 12 s\n");
+            ra_trace(tty, log, b"ra: no Router Advertisement in 12 s after ");
+            out_dec2(tty, log, tries as i32);
+            ra_trace(tty, log, b" solicitations\n");
             return false;
         }
     };

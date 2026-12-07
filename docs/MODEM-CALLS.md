@@ -5538,3 +5538,39 @@ Images: `boot_A.v304.img` e4a045132000b22f206b71b8029762f1,
 `v305.img` 5752eea5cb155f68c1321cc2cf337881, `v306.img` 939d38ce5c68731c3496e397b423259d.
 `v306` is on the handset.
 
+
+### 13.54 Retrying the Router Solicitation instead of only waiting longer
+
+13.53 left one gate: the IMS bearer often comes up link-local only, with
+`/tmp/ims-gw6` never written, so the /128 route has nothing to point at.
+
+Checking what already existed corrected an assumption. Bring-up does *not* make a
+single attempt -- it already loops five times with a 4 s gap (90 s alarm). So the
+retry count was never the gap. What each attempt did was send **one** Router
+Solicitation and then wait 12 s for an answer.
+
+That is the wrong shape. RFC 4861 s6.3.7 has a host send up to
+MAX_RTR_SOLICITATIONS (3) about 4 s apart, and the failure this project measured
+fits a solicitation arriving before the modem is ready to answer it: in the v306
+session five separate single-RS attempts -- the bring-up loop itself, plus five
+hand-run `ra` commands -- all reported "no Router Advertisement in 12 s", while an
+earlier boot on the same image answered immediately.
+
+`ra_stage` now sends three solicitations inside the same 12 s the single one used to
+occupy, and reports which attempt succeeded:
+
+    ra: RS=8 try=1
+    ra: RS=8 try=2
+    ra: RS=8 try=3
+    ra: no Router Advertisement in 12 s after 3 solicitations
+
+Same wall-clock budget, so the console `ra` command's 20 s alarm still holds and
+bring-up's loop is unchanged in duration. These are changes to *when* a solicitation
+is sent, not to what is sent -- `send_rs` itself is untouched, including the hop
+limit 255 requirement documented there.
+
+This is reasoned, not yet measured: at the time of writing the handset had stopped
+answering on both COM9 and fastboot, so it could not be flashed or tested. It is
+built and the compile is clean, but the claim "more solicitations get an
+advertisement where one did not" remains to be checked on the device.
+
