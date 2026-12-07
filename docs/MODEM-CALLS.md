@@ -6852,3 +6852,64 @@ If `keeper.log` advances but `ims.log` says `cid 2 up but still no global addres
 the keeper is healthy and the remaining gate is the modem refusing to provision the
 signalling PDN -- the vendor `imcb_bearer_recv_imsa_pdn_act_rej_rsp` / `ps_cause:31`
 path, not anything on the AP side.
+## 13.53 v346: the keeper works, and the IMS bearer reached a global address
+
+v346 is the first build where the AP-side keeper did anything at all. In order:
+
+1. `/tmp/keeper.log` says `using /dev/radio/pttynwcmd` and counts rounds. The
+   channel choice is measured at runtime, not assumed.
+2. The IMS bearer came up **with a global address**, stated on the netdev:
+
+```
+ims keep: staged ccmni1 2600:0381:c378:5d9c:4ccd:57ff:fe71:2ff2/64 rc=-17
+```
+
+   `rc=-17` is `EEXIST` -- the address was already there, so this is idempotent
+   re-staging, not a duplicate. That address is the first global IMS address this
+   project has ever held on `ccmni1`.
+3. The P-CSCF was provisioned and rotated between boots
+   (`2001:1890:1f8:20ce::1:2`, then `...:203d::1:1`), so the modem is running
+   P-CSCF discovery and the network is answering.
+
+So the AP-side half is now correct: right channel, right flags, right order,
+verifiable breadcrumbs.
+
+### What is still failing, and it is not the keeper
+
+The bearer does not stay up:
+
+```
+ims keep: cid 2 down, re-activating after the handover
+ims keep: EAPNACT refused, tried CGACT=1,2
+```
+
+repeated each round, and `net6` then reports `ccmni1` with no address at all and
+"no route at all" to the current P-CSCF anchor.
+
+Two candidates, and they are not mutually exclusive:
+
+* **`EAPNACT` is refused post-handover.** The measured rule is that `EAPNSET`
+  needs `AT+EAPNLOCK=1` and `EAPNACT` needs the lock *released*. The keeper never
+  touches the table (deliberately -- a table rewrite under a live session detached
+  the modem once). Whether `EAPNLOCK=0` is what it is missing here is unmeasured.
+* **The vendor IMS manager owns cid 2 and tears it down.** `volte_imsm_93` is
+  alive this boot and its handler logs `imsm_clear_pending_dedicated_bearer` and
+  `imcb_bearer_recv_imsa_pdn_act_rej_rsp ... ps_cause:31`. An AP-side `CGACT=1,2`
+  creates a bearer that the vendor stack does not consider *its* bearer, so it can
+  deactivate it as an orphan. That would explain a bearer that appears with a
+  valid global address and then vanishes between two rounds 15 s apart.
+
+Both are testable without another architectural decision: log the result of
+`AT+CGACT=1,2` and of `AT+CGACT?` per round (the keeper currently says what it
+tried, not what came back), and try one round with `AT+EAPNLOCK=0` before
+`EAPNACT`.
+
+### Also learned, and worth keeping
+
+* Every `pttycmdN` the mux publishes belongs to rild (ids 1-4, 7-11). There is no
+  free `pttycmdN`; `ls /dev/radio` has no `pttycmd5`, `pttycmd6` or `pttycmd12`.
+  `pttynwcmd` is the free AT channel.
+* Sharing rild's channel does active harm: on v344 the modem ended at `+CFUN: 4`
+  (radio off) with `CSQ 99,99` and `CREG 0,4`, and rild's reader repeated
+  `+CME ERROR: 5842`. `AT+CFUN=0` then `AT+CFUN=1` restored `CFUN 1`, `CREG 0,1`,
+  `CSQ 10,99` without a reboot. Any "no signal" report should check `CFUN?` first.
