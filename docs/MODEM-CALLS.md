@@ -5970,3 +5970,99 @@ modem's side of the line and each is separately testable:
 Next probe: replay `AT+EIMSRCS=4` and `AT+EIMSRCSCONN=254` live (they are harmless
 `OK`-answering config writes), then watch for `+EIMSPDN: "notify"` before deciding
 whether to go after modem-side IMS provisioning.
+
+### 13.62 The IMS stack was being murdered every 20 seconds by our own supervisor
+
+This is the largest single finding since the IMS bearer came up, and it was
+self-inflicted.
+
+`reap_daemons` reports exits by printing the **raw** wait status, not
+`WEXITSTATUS`. So `status 9` in the boot log means "terminated by signal 9",
+i.e. SIGKILL. `status 6` on `suspend-hal` is SIGABRT, which confirms the reading.
+
+On v318 the log showed this, repeating for the whole boot:
+
+```
+vortex-init: rild died, restarting it
+vortex-init: daemon volte_md_status exited, status 9
+vortex-init: daemon volte_imsm_93 exited, status 9
+```
+
+Two things were wrong at once.
+
+**1. Only two of the five daemons were visible.** `start_socket_service` (used by
+`volte_imcb`, `volte_stack`, `volte_ua`) never called `remember_daemon`, so the
+reaper had no record of them. `start_daemon` (used by `volte_md_status` and
+`volte_imsm_93`) did. All five were being killed; only two said so. That is why
+this looked for so long like "three of them survive" -- the opposite of the truth.
+`start_socket_service` now registers its child, and `reap_daemons` clears a slot
+on `ECHILD` instead of leaking it.
+
+**2. The supervisor SIGKILLed the entire IMS stack on every rild restart.** The
+justification in the comment was that the clients' retries churn the AT channel
+while there is no server. On this boot rild cannot open its AT interface at all:
+
+```
+/tmp/mtkfusionrild.log:
+  opening AT interface. retrying...: No such file or directory
+```
+
+so rild dies immediately, is restarted, and dies again about every 20 s. Each
+cycle killed all five IMS daemons. `volte_imsm_93` therefore never lived longer
+than roughly twenty seconds, and it is the process that runs `IMSM` -- the state
+machine that in stock drives IMSMMD to activate the IMS PDN. We were asking why
+the modem never proposes `+EIMSPDN: "notify"` while killing the thing that asks
+it, once per twenty seconds, forever.
+
+The teardown's own rationale did not hold either: these daemons' listening sockets
+are created by `service_socket` inside PID 1 and handed over as
+`ANDROID_SOCKET_*`. rild does not own them, so a new rild does not invalidate
+them, and `start_ims_stack` is idempotent for any daemon that did die.
+
+v319 removes the teardown. Measured on the handset afterwards:
+
+```
+grep exited /tmp/vortex-init.log
+  ... suspend-hal exited, status 6      (x many -- intentional retirement, SIGABRT)
+
+ps
+  341 ccci_fsd      342 ccci_rpcd    345 ccci_mdinit   348 gsm0710muxd
+  381 volte_md_status  382 volte_imcb  384 volte_stack  385 volte_ua  387 volte_imsm_93
+```
+
+Every IMS daemon now survives, and the ccci chain is up. What has **not** changed
+yet is `+CIREG: 2,0,0` -- still not registered -- so surviving is necessary and
+was not sufficient.
+
+### 13.63 The real gate is now unambiguous: the mux publishes nothing
+
+`/dev` on v319 contains all the ccci channels the vendor IMS stack uses
+(`ccci_imsa`, `ccci_imsc`, `ccci_imsm`, `ccci_imsv`, `ccci_imsdc`, `ccci_imsem`,
+`ccci_md_log_ctrl`, `ttyC0`..`ttyC6`, `radio`) and **no** `gsm0710` directory and
+**no** `gsmtty*` node of any kind. `gsm0710muxd` is running (pid 348) and has
+published zero channels, which is precisely the condition that produces rild's
+`opening AT interface. retrying...: No such file or directory`.
+
+After eight unsuccessful restarts the supervisor gives up (`rild gone and would
+not start, giving up`), so on a long boot there is no `mtkfusionrild` in `ps` at
+all, and therefore no IRadio for any vendor IMS client.
+
+`emdlogger1` still does not start -- `vortex-init: emdlogger1 did NOT start;
+property left unset` repeats -- but it is **not** the mux's gate after all:
+`ccci_mdinit` (345) and `gsm0710muxd` (348) are both running regardless. So the
+emdlogger1 property matters less than the docs assumed, and the mux's own
+modem-ready wait is the thing to characterise.
+
+The chain is now, in order, with no guesswork left in it:
+
+```
+gsm0710muxd publishes nothing
+  -> rild cannot open AT, exits (No such file or directory)
+    -> no IRadio  ->  vendor IMS clients have no radio service
+      -> no IMS registration  ->  +CIREG stays 2,0,0
+        -> modem never proposes +EIMSPDN: "notify"  ->  no PCSCF  ->  no REGISTER
+```
+
+Every earlier link in that chain is now either fixed or understood. The next thing
+to work on is `gsm0710muxd`'s `poll_modem_ready`, and nothing above it will move
+until that publishes `/dev/gsmtty*`.

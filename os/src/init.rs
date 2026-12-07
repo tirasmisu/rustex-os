@@ -2795,6 +2795,12 @@ fn reap_daemons(out: isize, log: isize) {
                     put_num(out, status as i64);
                     put(out, "\n");
                     DAEMONS[i] = (0, "");
+                } else if r < 0 {
+                    // Already reaped elsewhere (start_* does a WNOHANG right after
+                    // fork so a daemon that dies instantly is not left as a
+                    // zombie). Clear the slot instead of keeping a dead pid
+                    // forever, which would leak one entry per restart.
+                    DAEMONS[i] = (0, "");
                 }
             }
             i += 1;
@@ -4498,6 +4504,16 @@ unsafe fn start_socket_service(
             ok = false;
         }
         sys3(SYS_CLOSE, rd as usize, 0, 0);
+    }
+    // Register it with the reaper before the non-blocking reap below.
+    //
+    // Without this the three socket services (`volte_imcb`, `volte_stack`,
+    // `volte_ua`) were invisible in the exit report, and only the two started
+    // with plain `start_daemon` (`volte_md_status`, `volte_imsm_93`) ever
+    // appeared. That made a supervisor bug look like "the other three survive":
+    // all five were being SIGKILLed, but only two of them said so.
+    if ok {
+        remember_daemon(pid, name);
     }
     reap_nohang(pid as isize);
     ok
@@ -8367,11 +8383,40 @@ fn gadget_child(out: isize, log: isize) -> ! {
                             // churning the channel in between.
                             RILD_RESTARTS += 1;
                             say(-1, log, "vortex-init: rild died, restarting it\n");
-                            // stop the clients first: their retries are what churn
-                            // the AT channel while there is no server
-                            for d in IMS_DAEMONS {
-                                stop_daemon(d);
-                            }
+                            // The IMS stack is deliberately NOT stopped here.
+                            //
+                            // This used to SIGKILL all five vendor IMS daemons on
+                            // every rild restart, because their retries "churn the
+                            // AT channel". Measured on v318 that was far more
+                            // destructive than the churn: rild cannot open its AT
+                            // interface at all on this boot --
+                            //
+                            //     /tmp/mtkfusionrild.log:
+                            //       opening AT interface. retrying...:
+                            //       No such file or directory
+                            //
+                            // -- because the mux never publishes `gsmtty`, so it
+                            // dies, is restarted, and dies again roughly every
+                            // 20 s. Every one of those cycles killed the whole IMS
+                            // client stack, so `volte_imsm_93` and friends never
+                            // lived long enough to run their state machines. The
+                            // boot log shows the loop plainly: "rild died,
+                            // restarting it" repeating, with
+                            // "daemon volte_imsm_93 exited, status 9" (raw wait
+                            // status 9 = SIGKILL, this file's own kill) in between.
+                            //
+                            // The rationale for the teardown was also wrong on its
+                            // own terms: these daemons' listening sockets are
+                            // created by `service_socket` in this process, not by
+                            // rild, and are handed over as ANDROID_SOCKET_*. A new
+                            // rild does not invalidate them. `start_ims_stack` runs
+                            // below and is idempotent, so any daemon that did die
+                            // is simply started again.
+                            //
+                            // If the churn ever does matter, stop the clients for
+                            // the first attempt only -- never for a loop, which is
+                            // the one case where their accumulated IMS state is the
+                            // whole point.
                             sleep_ms(100);
                             prop_set(b"vendor.ril.mux.start", b"1");
                             if start_rild(-1, log) {
