@@ -6426,3 +6426,116 @@ Next: answer `handlePcscfAddressDiscovery` the way stock does. Two specific thin
 check in stock's AP log -- whether the discovery confirmation carries an interface
 *index* or a *name*, and what state the IMCB is in when stock's confirmation arrives
 (stock's ordering has the discovery confirm before the modem's own deact, not after).
+
+## 13.49 The IMS netdev is NOT `ccmni<cid>` -- and that explains every silent SIP attempt
+
+This is the correction that 13.41, 13.42 and 13.48 were all missing.
+
+### The modem numbers data interfaces by activation order, and it says which one
+
+`+EIMSPDIS` names the bearer's interface. Read on the handset, same boot:
+
+```
+c2ReqHandler: [0][handlePcscfAddressDiscovery] urc=+EIMSPDIS:16,1,5,"ccmni1"
+c2ReqHandler: [0][handlePcscfAddressDiscovery] urc=+EIMSPDIS:17,1,2,"ccmni1"
+```
+
+for an IMS PDN on **cid 2**. And the kernel agrees with the modem, not with the cid:
+
+```
+/sys/class/net/ccmni1/statistics/rx_bytes -> 352
+/sys/class/net/ccmni2/statistics/rx_bytes -> 0
+/sys/class/net/ccmni1/flags               -> 0x80   (IFF_NOARP, not up)
+```
+
+`ccmni2` -- the interface every build since 13.41 addressed because it derived the
+name from the cid -- had received **zero bytes**. `ccmni1` had 352, i.e. the modem
+pushes the IMS bearer's traffic at `ccmni1`.
+
+Stock agrees from the other side: its IMS context is 1 and its URC says
+`"ccmni0"`. So the mapping is `interface index = activation ordinal`, both cases:
+
+```
+stock:  IMS activated first  -> index 0 -> ccmni0   (this is why stock's IMS PDN
+                                                      is ccmni0, not because the
+                                                      APN lives on cid 0)
+ours:   internet first       -> index 0 -> ccmni0
+        IMS second           -> index 1 -> ccmni1
+```
+
+An address staged on `ccmni2` therefore left a netdev the modem does not bridge to
+the IMS PDN. That is a sufficient explanation for every "correct source address,
+silent P-CSCF" result in 13.42, including the boot where `ccmni2` did hold a global.
+
+### What v342 does
+
+`note_modem_iface` captures the `"ccmniN"` the modem names in `+EIMSPDIS`, and
+`ims_iface_name` prefers it, then the ordinal guess `ccmni(cid-1)` (which both
+measured mappings satisfy), and only then the old `ccmni(cid)`. Measured on the
+handset after v342:
+
+```
+/proc/net/if_inet6 -> 2600:0381:e57f:e0fc:9c56:a0ff:fee3:6e5d/64  ccmni1
+/tmp/ims-iface     -> ccmni1
+```
+
+(v341 logged `iface=ccmni2 (ordinal guess)` because the existence test passed a bare
+name to `exists()` instead of `/sys/class/net/...`; that is fixed in v342 and worth
+remembering, because it failed silently and looked like the guess was wrong.)
+
+### The vendor stack then supplied its own address, and the P-CSCF reached the UA
+
+With the bearer addressed on `ccmni1`, `/tmp/logd.log` on the same boot:
+
+```
+D ervice: [updateIpv6GlobalAddress] AddressUpdated: 2600:381:e57f:e0fc:e747:5e11:184:dd4b/64
+D ervice: [isIpv6Global] not global      (x6, earlier in the boot)
+Pure Mesage Send dest=UA[3], msg_id=10051(0x00002743), len=72 ...
+... six more 10051 sends, lengths 72/32/24
+[D] M: Receive IMCB sim_id=0 request_id=100510
+```
+
+Two things worth reading carefully:
+
+* the address the vendor applied (`...:e747:5e11:184:dd4b`) is **not** the one this
+  build borrowed (`...:9c56:a0ff:fee3:6e5d`) -- same prefix, different interface
+  identifier. So once the AP watches the right netdev, the modem/vendor path does
+  hand out a real address. The borrowed address is a scaffold, not the destination.
+* **`msg_id 10051` is the P-CSCF handoff to the UA, and it is happening** -- seven
+  times. 13.35 identified this message as the one input the vendor path was waiting
+  for. It now arrives.
+
+### Where it stops now
+
+```
+[F] : REG init (reg.c:15839)
+[F] : Init the Reg[0] (reg.c:3272)
+[F] : *Reg[0] = unknown --> Disconnect , cause = 7, owner = 0
+...
+grep Registering -> 0 hits
+grep SIPTX       -> 0 hits
+grep DISP        -> 0 hits
++CIREG?          -> 2,0,0
+```
+
+Stock, at the same point, logs `DISP: create the connection resp ... result = 0`,
+`update ua conn_id`, `volte_sip_stack_connect`, then
+`*Reg[0] = Connecting --> Unregistered`, `do reg`, `*Reg[0] = Unregistered -->
+Registering`. None of that happens here: the UA never opens its dispatcher
+connection to the SIP stack, so REG stays `Disconnect` and nothing is ever sent.
+
+The 10051 lengths differ too (stock's is 100 bytes; ours are 72/32/24), which is the
+next thing to decode: the message is arriving, but possibly without the fields the UA
+needs to open the connection.
+
+### Negative results from this pass, so they are not repeated
+
+* `ra ccmni1` -> "no Router Advertisement in 12 s after 3 solicitations". Soliciting
+  on the *correct* interfaces still gets nothing; the carrier provisions this PDN
+  through the modem, not through SLAAC (`updateIpv6GlobalAddress` is the path).
+* `ping6 <P-CSCF>` from the bearer's address -> `0/3 replies`. ICMPv6 is not a usable
+  test on this bearer; do not read "the anchor is unreachable" from it.
+* The `[Warning] Receive P-CSCF rej at un-expected FSM state` line that looked like a
+  blocker is present in **stock's** log at a successful registration (`stock-logcat`
+  23:30:18.509, state `PCSCF_ACTIVE`). It is benign there and must not be treated as
+  the cause here.

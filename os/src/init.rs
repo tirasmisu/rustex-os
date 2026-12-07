@@ -17174,6 +17174,11 @@ unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -
             continue;
         }
         let hay = &buf[..got as usize];
+        // The modem names the bearer's netdev in this same URC stream; see
+        // `note_modem_iface` for why a name derived from the cid is not enough.
+        unsafe {
+            note_modem_iface(hay);
+        }
         if lf >= 0 {
             write_fd(lf, hay);
             // One `urc ` line per line the modem sent, so the log shows what the
@@ -17695,6 +17700,81 @@ fn borrowed_ims_address(ims_if: &[u8], out: &mut [u8; 16]) -> Option<u32> {
     }
     *out = a;
     Some(prefix)
+}
+
+/// The bearer's netdev as the modem names it.
+///
+/// `+EIMSPDIS:<tranid>,<em>,<method>,"ccmni1"` carries the name, and that name is
+/// not `ccmni<cid>`. Measured 2026-12-07: the IMS PDN on cid 2 is named
+/// **`ccmni1`**, while `ccmni2` -- the interface this code derived from the cid
+/// and addressed for several builds -- had `rx_bytes = 0`, and `ccmni1` had 352.
+/// The modem pushes the bearer's traffic at `ccmni1`. Stock's log says the same
+/// thing from the other side: its IMS context is 1 and its URC names `"ccmni0"`.
+/// The modem numbers data interfaces by activation order, not by cid, so a name
+/// derived from the cid is a guess -- and on this boot it was the wrong interface.
+static mut MODEM_IFACE: [u8; 16] = [0; 16];
+static mut MODEM_IFACE_LEN: usize = 0;
+
+/// Remember the last `"ccmniN"` the modem named in this read.
+unsafe fn note_modem_iface(hay: &[u8]) {
+    let mut from = 0usize;
+    while let Some(rel) = find_bytes(&hay[from..], b"\"ccmni") {
+        let s = from + rel + 1;
+        let mut e = s;
+        while e < hay.len() && (hay[e].is_ascii_digit() || hay[e].is_ascii_alphabetic()) && e - s < 16
+        {
+            e += 1;
+        }
+        if e > s && e < hay.len() && hay[e] == b'"' && e - s >= 6 {
+            unsafe {
+                MODEM_IFACE[..e - s].copy_from_slice(&hay[s..e]);
+                MODEM_IFACE_LEN = e - s;
+            }
+        }
+        from = if e > from { e } else { from + rel + 1 };
+    }
+}
+
+/// Which netdev to address for this cid.
+///
+/// The modem's own name when it has given one, otherwise the activation-ordinal
+/// guess (`ccmni(cid-1)`, which is what both measured mappings agree on: stock's
+/// context 1 -> `ccmni0`, our context 2 -> `ccmni1`), and only then the old
+/// `ccmni<cid>`.
+fn ims_iface_name(cid: i32, out: &mut [u8; 16]) -> usize {
+    let len = unsafe { MODEM_IFACE_LEN };
+    if len > 0 && len <= 16 {
+        out[..len].copy_from_slice(unsafe { &MODEM_IFACE[..len] });
+        return len;
+    }
+    if cid > 0 {
+        // A full sysfs path, not a bare name: `exists` takes a path, and a bare
+        // "ccmni1\0" resolves to nothing, which silently fell through to the
+        // cid-derived name and put the address back on the interface the modem
+        // does not use (measured on v341: `iface=ccmni2 (ordinal guess)`).
+        let mut n = [0u8; 40];
+        n[..16].copy_from_slice(b"/sys/class/net/\0");
+        let mut k = 16usize;
+        n[k..k + 5].copy_from_slice(b"ccmni");
+        k += 5;
+        push_dec(&mut n, &mut k, cid - 1);
+        let name_end = k;
+        n[k] = 0;
+        if exists(&n[..k + 1]) {
+            let mut o = 0usize;
+            while o < name_end - 16 {
+                out[o] = n[16 + o];
+                o += 1;
+            }
+            return o;
+        }
+    }
+    let mut d = [0u8; 16];
+    let mut dn = 0usize;
+    push_dec(&mut d, &mut dn, cid);
+    out[..5].copy_from_slice(b"ccmni");
+    out[5..5 + dn].copy_from_slice(&d[..dn]);
+    5 + dn
 }
 
 fn ims_bringup(fd: isize, log: isize) {
@@ -18560,28 +18640,23 @@ fn ims_bringup(fd: isize, log: isize) {
         if ims_cid <= 0 {
             ims_cid = 1;
         }
-        // MTK names the bearer's netdev after the cid (`ccmni2` for cid 2), which is
-        // why staging ccmni0 while the PDN sat on cid 2 could never have worked.
+        // MTK numbers data interfaces by activation order, not by cid, and the
+        // modem says which one it used (see `note_modem_iface`). Both the modem's
+        // name and the ordinal guess are tried before the cid-derived name, because
+        // measured on 2026-12-07 the cid-derived name (`ccmni2`) was the one
+        // interface of the three that the modem never sent a byte to.
         let mut ifname = [0u8; 16];
-        ifname[..5].copy_from_slice(b"ccmni");
-        let mut iflen = 5usize;
-        {
-            // 16 bytes, not 8: push_dec refuses to write into a buffer smaller than
-            // its worst-case guard, so an 8-byte buffer silently produced "ccmni"
-            // with no digits (v233's whole staging pass then aimed at a netdev that
-            // does not exist).
-            let mut digits = [0u8; 16];
-            let mut dn = 0usize;
-            push_dec(&mut digits, &mut dn, ims_cid);
-            ifname[5..5 + dn].copy_from_slice(&digits[..dn]);
-            iflen = 5 + dn;
-        }
+        let mut iflen = ims_iface_name(ims_cid, &mut ifname);
         unsafe {
             say(-1, log, "  IMS bearer cid=");
             put_dec(log, ims_cid);
             say(-1, log, " iface=");
             say_bytes(-1, log, &ifname[..iflen]);
-            say(-1, log, "\n");
+            if MODEM_IFACE_LEN > 0 {
+                say(-1, log, " (named by the modem)\n");
+            } else {
+                say(-1, log, " (ordinal guess; the modem has not named one yet)\n");
+            }
         }
         // --- the IMPI this SIM registers with, saved exactly once -------------
         //
@@ -18692,6 +18767,23 @@ fn ims_bringup(fd: isize, log: isize) {
             // they can arrive any time the PDN is being set up -- including while
             // this loop is polling, which is a window nothing else is reading.
             answer_eimspdis(iofd, log, lf, 250, 4);
+            // If that read named the bearer's interface, aim there and run the pass
+            // again. Staging an address on a netdev the modem does not use is
+            // exactly how every address installed so far came to be pointless:
+            // `ccmni2` carried zero bytes while the bearer's traffic was on
+            // `ccmni1` (2026-12-07).
+            let mut named = [0u8; 16];
+            let nlen = ims_iface_name(ims_cid, &mut named);
+            if nlen > 0 && &named[..nlen] != &ifname[..iflen] {
+                ifname = named;
+                iflen = nlen;
+                unsafe {
+                    say(-1, log, "  IMS bearer iface re-aimed to ");
+                    say_bytes(-1, log, &ifname[..iflen]);
+                    say(-1, log, "\n");
+                }
+                continue;
+            }
             // Re-assert, because the driver closes the netdev when the PDN is torn
             // down and an opened-but-later-closed interface looks identical to one
             // that was never opened from the outside.
