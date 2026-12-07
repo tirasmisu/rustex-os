@@ -5794,3 +5794,87 @@ v310 md5 `9102b48da03202a33dd5939da5c6858a`; v311 md5 `86427fc9b9fa2ecee2363110b
 Both verified to embed the built `init` byte-identically. The `fb` console command
 reliably enters fastboot from inside the OS, which removes the preloader juggling
 that was costing a power cycle per test.
+
+---
+
+### 13.58 "Make IMS the primary bearer" is impossible from the AP side
+
+The last structural difference left was stock's bearer order: its IMS PDN is
+`ccmni0` (the first) and the internet PDN `ccmni1`, while ours is the reverse. That
+cannot be changed by reordering the boot, because `ccmni` is named after the **cid**,
+not creation order (`cid 0 -> ccmni0`, `cid 2 -> ccmni2` on this device).
+
+Putting the IMS APN on cid 0 was tried live as `imsprim` (a console command that
+stands rild down, drops both bearers, writes `AT+CGDCONT=0,"IPV6","ims"` and
+activates). The transcript settles it:
+
+```
+> AT+CGDCONT=0,"IPV6","ims"      < OK
+> AT+EAPNACT=1,"ims","ims",0     < +CGEV: ME PDN ACT 2
+> AT+CGACT=1,0                   < ERROR
+```
+
+`EAPNACT` put the IMS PDN on **cid 2** regardless of what cid 0 was told to be --
+the modem's own EAPN table maps the `ims` profile to cid 2. So the bearer position
+is not ours to choose, and that avenue is closed.
+
+### 13.59 The modem has no address for the IMS PDN either
+
+`atx` (new: run one AT command with rild stood down) answers the question `at`
+cannot, because `AT+CSQ` returns ERROR whenever `mtkfusionrild` owns the port:
+
+```
+> AT+EPDN=2,"addr"
++EPDN: 2, "addr", 5, "254.128.0.0.0.0.0.0.0.0.0.17.102.43.63.1/64"
+```
+
+`254.128` is `0xfe80` -- a **link-local**. One line, family 5, no global and no IPv4.
+So it is not that we fail to read the address: the network assigned the IMS PDN no
+usable address at all, while still handing back a P-CSCF in `+CGCONTRDP`. A PDN that
+offers an anchor and no address is a PDN the network did not finish provisioning.
+
+### 13.60 The missing EIMSCFG form, and why it is not in the boot yet
+
+Stock's log has exactly one EIMSCFG from the RIL:
+
+```
+[40.016] RtcImsConfigController: triggerImsCfg, +EIMSCFG:1,1,0,0,1,1
+[40.055] AT> AT+EIMSCFG=1,1,0,0,1,1
+[40.236] AT> AT+EAPNACT=1,"ereseller","default",0
+[41.512] AT< +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+```
+
+with a *second*, different write on the modem channel at 37.469
+(`W: 23>AT+EIMSCFG=1,0,0,0,1,1`). We only ever sent the second form; an older comment
+in this file claims stock sends `1,0,0,0,1,1`, which is true of the 37.469 write and
+false of the 40.055 one.
+
+The `1,1,...` form does something real. Sent live after deactivating the bearer:
+
+```
+AT+EIMSCFG=1,1,0,0,1,1  -> OK
++EIMS: 1
++EIWLPL: "notify","default",2,2,2,"cellular"
++EIWLPL: "notify","ims",2,2,2,"cellular"
+```
+
+That `+EIWLPL: "notify","ims"` is the modem announcing IMS APN intent -- it had never
+appeared before. It is the step before `+EIMSPDN: "notify"`, which is the step before
+the modem owns the IMS PDN and provisions it.
+
+**But it is not safe in the boot yet.** v314 put it in the boot path and hung: COM9
+enumerated and silent for minutes, no banner, and the wedge watchdog never restarted
+the machine -- so PID 1 itself was stuck, not the console child. The modem follows
+that command with a burst (`+CGACT` for cids 2..10, `+EPMDN`, `+CME_ERROR: 5847`) that
+this bring-up does not drain, and the next blocking AT read never returns. v315
+restores the known-good boot path and keeps the command on the interactive `atx`
+path, where it is safe and where the drain can be written against real behaviour.
+
+**So the concrete next step is the URC drain:** after `EIMSCFG=1,1,0,0,1,1`, read
+until the burst goes quiet before issuing anything else, then `EAPNACT`, then
+`EIMSPDN="confirm",1,0`, and check for `+EIMSPDN: "notify"` and a global address on
+the bearer. That is the last link between "the modem notices IMS" and "the modem
+provisions IMS".
+
+v313 md5 `5c53aac26aa0783ffadd2fb76d263cf3` (booted, console fine, route correct);
+v315 md5 `7c329d98e337ae806d581b1bc3ecf23e` (v313 boot path + `atx` + `imsprim`).

@@ -9395,6 +9395,19 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             } else {
                 write_fd(tty, b"imsact: running in a child; read /tmp/imsact.log\n");
             }
+        } else if starts_with(cmd, b"atx ") {
+            // One AT command with rild stood down. See atx.
+            if fork_child(move || atx(tty, log, console_arg(cmd))) < 0 {
+                write_fd(tty, b"atx: cannot fork\n");
+            }
+        } else if cmd_is(cmd, b"imsprim") {
+            // The "IMS APN on cid 0" experiment. Tears down the internet PDN; see
+            // imsprim. One boot to answer, `reboot` to undo.
+            if fork_child(move || imsprim(tty, log)) < 0 {
+                write_fd(tty, b"imsprim: cannot fork\n");
+            } else {
+                write_fd(tty, b"imsprim: running in a child; takes ~60 s, watch /tmp/imsprim.log\n");
+            }
         } else if starts_with(cmd, b"atwatch ") || cmd_is(cmd, b"atwatch") {
             // Hold the port and print everything, URCs included. See atwatch.
             let rest = if cmd.len() > 8 { &cmd[8..] } else { &b""[..] };
@@ -17265,8 +17278,10 @@ fn ims_bringup(fd: isize, log: isize) {
         // proven prerequisite as anything here.
         modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
         sleep_ms(20);
-        // EIMSCFG's second parameter is 0 in stock (`AT+EIMSCFG=1,0,0,0,1,1`).
-        // We were sending 1, which is a different config bit; corrected here.
+        // EIMSCFG, first form. Stock sends this one on the modem channel 20 ms after
+        // EIMSRCS (`W: 23>AT+EIMSCFG=1,0,0,0,1,1`), and sends a SECOND one with the
+        // second parameter set just before EAPNACT. Both are reproduced: this one
+        // here, the `1,1,0,0,1,1` form immediately before the activation.
         modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
         sleep_ms(600);
         // Drain the notify window itself, 33 ms wide in stock. Reading here is what
@@ -17350,6 +17365,15 @@ fn ims_bringup(fd: isize, log: isize) {
         // comma-delimited and `bearer_bitmask=1` profiles. Rewriting both profiles
         // in the semicolon form directly before this call is what fixed it -- the
         // same bytes, the same carrier, the same attach. It was never the carrier.
+        // Stock's second EIMSCFG (`1,1,0,0,1,1`, the RIL's `triggerImsCfg`) is
+        // DELIBERATELY NOT sent here. It was tried in v314 and hung the boot: no
+        // console, no watchdog reboot, COM9 enumerated and silent for minutes. The
+        // command itself does something useful -- sent live via
+        // `atx AT+EIMSCFG=1,1,0,0,1,1` it provokes `+EIWLPL: "notify","ims",2,2,2,
+        // "cellular"` where the old `1,0,0,0,1,1` alone did not -- but the modem
+        // follows it with a flood (`+CGACT` for cids 2..10, `+EPMDN`, `+CME ERROR:
+        // 5847`) that this bring-up does not drain, and the next blocking AT read
+        // never returns. Keep it on the interactive path until the drain is written.
         let mut actrep = [0u8; 256];
         let actn = modem_at_logged_buf(
             iofd,
@@ -18208,6 +18232,11 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         let _ = at_once(log, lf, b"AT+EIMSRCS=0,0", &mut rep);
         let _ = at_once(log, lf, b"AT+EIMSCFG=1,0,0,0,1,1", &mut rep);
         sleep_ms(300);
+        // The `1,1,0,0,1,1` form stock's RIL sends is NOT added to this sequence:
+        // it hung the boot in v314 (see the note at the boot's EAPNACT). It provokes
+        // `+EIWLPL: "notify","ims"` when sent live, so it is worth finishing -- but
+        // only once the URC flood it triggers is drained instead of left to starve
+        // the next blocking read.
         // 3. Lock, write both halves, UNLOCK, then activate. The unlock is not
         //    housekeeping: with the table still locked `EAPNACT` returns 5841 and
         //    does nothing at all.
@@ -18352,6 +18381,157 @@ fn imsact(tty: isize, log: isize) {
         if lf >= 0 {
             sys3(SYS_CLOSE, lf as usize, 0, 0);
         }
+    }
+}
+
+/// `imsprim`: the "make the IMS PDN the primary bearer" experiment.
+///
+/// Stock's IMS bearer is the FIRST data connection (`ccmni0`) and the internet
+/// bearer is the second (`ccmni1`). Ours is the reverse: internet on `ccmni0`
+/// (which is the only bearer the network ever provisions IPv6 on -- one RA, a
+/// global address) and IMS on `ccmni2` (link-local only, no RA after 13
+/// solicitations). Stock's IMS bearer also carried a global address
+/// (`2600:381:ad6c:34b7::/64`), so this is the one structural difference left that
+/// could explain why ours never gets one.
+///
+/// Names follow the cid, not creation order (our cid 0 is ccmni0 and cid 2 is
+/// ccmni2), so reordering the boot would rename nothing. The only way to put IMS
+/// on `ccmni0` is to put the IMS APN on cid 0, which is exactly what this does.
+///
+/// THIS TEARS DOWN THE INTERNET PDN for the rest of the boot -- it is an
+/// experiment, not a bring-up. `reboot` restores everything.
+unsafe fn imsprim(tty: isize, log: isize) {
+    let lf = open(
+        b"/tmp/imsprim.log\0",
+        O_WRONLY | O_CREAT | O_APPEND,
+        0o644,
+    );
+    write_file_create(RILD_OFF, b"1\n");
+    let killed = kill_named("mtkfusionrild");
+    out2(tty, log, b"imsprim: stood down rild (");
+    put_dec_both(tty, log, killed as i32);
+    out2(tty, log, b")\n");
+    let mut waited = 0i64;
+    while rild_owns_at() && waited < 5_000 {
+        sleep_ms(200);
+        waited += 200;
+    }
+    let mut b = [0u8; 640];
+    out2(tty, log, b"imsprim: pre  +CGDCONT?\n");
+    at_once(tty, lf, b"AT+CGDCONT?", &mut b);
+    // Drop both bearers so cid 0 is free to take the IMS APN.
+    at_once(tty, lf, b"AT+CGACT=0,0", &mut b);
+    at_once(tty, lf, b"AT+CGACT=0,2", &mut b);
+    // IPv6-only, as stock's IMS PDN is.
+    out2(tty, log, b"imsprim: cid 0 = IPV6 ims\n");
+    at_once(tty, lf, b"AT+CGDCONT=0,\"IPV6\",\"ims\"", &mut b);
+    // EAPNACT is the path that tells the MODEM's own IMS PDN manager, and it is
+    // the one that actually establishes the bearer on this firmware.
+    out2(tty, log, b"imsprim: EAPNACT\n");
+    at_once(tty, lf, b"AT+EAPNACT=1,\"ims\",\"ims\",0", &mut b);
+    at_once(tty, lf, b"AT+CGACT=1,0", &mut b);
+    out2(tty, log, b"imsprim: waiting 45 s for an address or an RA\n");
+    let mut t = 0i64;
+    while t < 45_000 {
+        sleep_ms(5_000);
+        t += 5_000;
+        out2(tty, log, b"imsprim: .\n");
+    }
+    // The verdict: does cid 0 / ccmni0 still get a global now that it carries the
+    // IMS APN? If yes, the network provisions IPv6 for the primary PDN whatever its
+    // APN is, and the whole bring-up should be reordered around that.
+    let mut v6 = [0u8; 1024];
+    let n6 = read_file_bytes(b"/proc/net/if_inet6\0", &mut v6);
+    out2(tty, log, b"imsprim: --- if_inet6 ---\n");
+    let mut i = 0usize;
+    while i < n6 {
+        let mut e = i;
+        while e < n6 && v6[e] != b'\n' {
+            e += 1;
+        }
+        if e > i {
+            out2(tty, log, b"imsprim: ");
+            out2(tty, log, &v6[i..e]);
+            out2(tty, log, b"\n");
+        }
+        i = e + 1;
+    }
+    let mut sn = [0u8; 2048];
+    let snn = read_file_bytes(b"/proc/net/snmp6\0", &mut sn);
+    let mut p = 0usize;
+    while p < snn {
+        let mut e = p;
+        while e < snn && sn[e] != b'\n' {
+            e += 1;
+        }
+        let line = &sn[p..e];
+        p = e + 1;
+        let key = b"Icmp6InRouterAdvertisements";
+        if line.len() > key.len() && &line[..key.len()] == key {
+            out2(tty, log, b"imsprim: ");
+            out2(tty, log, line);
+            out2(tty, log, b"\n");
+        }
+    }
+    let mut rt = [0u8; 2048];
+    let rtn = read_file_bytes(b"/proc/net/ipv6_route\0", &mut rt);
+    out2(tty, log, b"imsprim: --- ipv6_route ---\n");
+    let mut j = 0usize;
+    while j < rtn {
+        let mut e = j;
+        while e < rtn && rt[e] != b'\n' {
+            e += 1;
+        }
+        if e > j {
+            out2(tty, log, b"imsprim: ");
+            out2(tty, log, &rt[j..e]);
+            out2(tty, log, b"\n");
+        }
+        j = e + 1;
+    }
+    out2(tty, log, b"imsprim: internet PDN is down until `reboot`\n");
+    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    if lf >= 0 {
+        sys3(SYS_CLOSE, lf as usize, 0, 0);
+    }
+}
+
+/// `atx <cmd>`: run one AT command with rild stood down.
+///
+/// `at` answers ERROR for everything while `mtkfusionrild` owns atci1 and the
+/// pttycmd* channels -- including `AT+CSQ`, which is how the whole modem looked
+/// dead during the v310 session when it was merely contended. `imsact` already
+/// contains the correct stand-down/use/re-arm sequence but only for its fixed
+/// script. This exposes the same sequence for one arbitrary command, which is what
+/// makes questions like "does the modem know an IPv6 address for the IMS PDN"
+/// answerable without a flash each.
+unsafe fn atx(tty: isize, log: isize, arg: &[u8]) {
+    if arg.is_empty() {
+        write_fd(tty, b"usage: atx AT+COMMAND\n");
+        return;
+    }
+    let lf = open(
+        b"/tmp/atx.log\0",
+        O_WRONLY | O_CREAT | O_APPEND,
+        0o644,
+    );
+    write_file_create(RILD_OFF, b"1\n");
+    let _ = kill_named("mtkfusionrild");
+    let mut waited = 0i64;
+    while rild_owns_at() && waited < 5_000 {
+        sleep_ms(200);
+        waited += 200;
+    }
+    let mut b = [0u8; 512];
+    let n = at_once(tty, lf, arg, &mut b).unwrap_or(0);
+    out2(tty, log, b"atx: reply\n");
+    if n > 0 {
+        out2(tty, log, &b[..n]);
+        out2(tty, log, b"\n");
+    }
+    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    if lf >= 0 {
+        sys3(SYS_CLOSE, lf as usize, 0, 0);
     }
 }
 
