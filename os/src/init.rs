@@ -14476,6 +14476,41 @@ fn keeper_note(text: &[u8]) {
     }
 }
 
+/// Record what an AT command *answered*, not just that it was sent.
+///
+/// v346 logged "cid 2 down, re-activating" without the result of the activation,
+/// which hid the one fact that mattered (`+CME ERROR: 5873` = not attached). A
+/// silent channel and a refusal are different faults with different fixes, so they
+/// get different words here.
+fn keeper_result(label: &[u8], rep: Option<&[u8]>) {
+    let mut line = [0u8; 64];
+    let mut k = 0usize;
+    let n = label.len().min(line.len() - 16);
+    line[..n].copy_from_slice(&label[..n]);
+    k += n;
+    match rep {
+        None => {
+            line[k..k + 6].copy_from_slice(b"silent");
+            k += 6;
+        }
+        Some(r) => {
+            if find_bytes(r, b"ERROR").is_some() {
+                line[k..k + 5].copy_from_slice(b"ERROR");
+                k += 5;
+            } else if find_bytes(r, b"OK").is_some() {
+                line[k..k + 2].copy_from_slice(b"OK");
+                k += 2;
+            } else {
+                line[k..k + 7].copy_from_slice(b"no-final");
+                k += 7;
+            }
+        }
+    }
+    line[k] = b'\n';
+    k += 1;
+    keeper_note(&line[..k]);
+}
+
 /// Open a mux command channel that rild is *not* reading.
 ///
 /// Measured on v344 (rild's own log, `RfxReader <name> init, channel id = N`) and
@@ -14862,16 +14897,22 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             return true;
         }
         round += 1;
-        // Service the IMS bearer FIRST, not last.
+        // Order inside a round, and why it is this way.
         //
-        // v343 measured why this matters: `ims_keep` sat at the end of the round,
-        // after the attach check, `CGACT?`, `CGACT=1`, `EPDN`, `CGCONTRDP` and
-        // `data_keep`. The descriptor came up blocking (see the open at the
-        // handover), the first exchange hung, and the round never reached the end
-        // -- so the IMS PDN went unwatched for the whole boot while the console
-        // reported a completed bring-up. Anything that can stall in the cid-0
-        // repair must not be able to starve cid 2, so cid 2 goes first.
-        ims_keep(fd, log);
+        // `ims_keep` used to be LAST, after `CGATT?`, `CGACT?`, `CGACT=1`, `EPDN`,
+        // `CGCONTRDP` and `data_keep`; on v343 the descriptor came up blocking, the
+        // first exchange hung, and cid 2 went unwatched for the whole boot. So it
+        // moved to the top.
+        //
+        // v346 then measured what actually stops cid 2 being useful: with the
+        // packet domain DETACHED (`+CGATT: 0`), nothing else can succeed --
+        // `AT+CGACT=1,2` answers `+CME ERROR: 5873` and `AT+CGATT=1` answers
+        // `ERROR` until the attach-APN gesture has been sent. The logs name the
+        // cause of the detach and it is not a command: `+CGEV: ME DETACH` from the
+        // modem itself, followed by `+CGEV: NW PDN DEACT 2` as the network cleans
+        // up, with no `CGATT` ever sent by rild. So the first thing each round must
+        // do is find out whether PS is attached and repair it, and cid 2 can only
+        // be serviced after that.
         // A breadcrumb per round, in its own file. `/tmp/vortex-init.log` cannot
         // answer "which round did we get to": the console mirrors its own output
         // into that file, so a `grep` of it writes its hits back and every count
@@ -14903,29 +14944,56 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         // churn did, and it is the reason the modem detached in the first place.
         let mut rep_a = [0u8; 96];
         let mut attached = true;
+        let mut seen = false;
         if let Some(n) = unsafe {
             at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut rep_a, false, 6_000)
         } {
             let mut vals = [0i32; 1];
             if ints_after(&rep_a[..n], b"+CGATT:", &mut vals) > 0 {
                 attached = vals[0] == 1;
+                seen = true;
             }
         }
+        // Record the verdict itself, not just the repair. v346's ims.log said "cid
+        // 2 down, re-activating" every round while the reason was `+CGATT: 0`, and
+        // nothing in that file could show it: a silent `CGATT?` and an attached
+        // modem looked identical.
+        {
+            let mut m = [0u8; 40];
+            let mut k = 0usize;
+            if !seen {
+                m[..13].copy_from_slice(b"cgatt unknown");
+                k = 13;
+            } else if attached {
+                m[..9].copy_from_slice(b"cgatt=1");
+                k = 7;
+            } else {
+                m[..9].copy_from_slice(b"cgatt=0");
+                k = 7;
+            }
+            m[k] = b'\n';
+            k += 1;
+            keeper_note(&m[..k]);
+        }
         if !attached {
-            let _ = unsafe {
+            let mut r1 = [0u8; 96];
+            let o1 = unsafe {
                 at_exchange_budget(
                     fd,
                     -1,
                     log,
                     b"AT+EIAAPN=\"ereseller\",0",
-                    &mut rep_a,
+                    &mut r1[..],
                     false,
                     8_000,
                 )
             };
-            let _ = unsafe {
-                at_exchange_budget(fd, -1, log, b"AT+CGATT=1", &mut rep_a, false, 8_000)
+            keeper_result(b"eiaapn ", o1.map(|n| &r1[..n]));
+            let mut r2 = [0u8; 96];
+            let o2 = unsafe {
+                at_exchange_budget(fd, -1, log, b"AT+CGATT=1", &mut r2[..], false, 8_000)
             };
+            keeper_result(b"cgatt1 ", o2.map(|n| &r2[..n]));
             sleep_ms(5_000);
             let mut rep_b = [0u8; 96];
             let mut back = false;
@@ -14950,6 +15018,11 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             sleep_ms(60_000);
             continue;
         }
+        // Now cid 2 can be serviced. Everything above is a precondition, not a
+        // peer: with `+CGATT: 0` the IMS bearer cannot exist, so asking about it
+        // first (as v346 did) produces "cid 2 down, re-activating" every round
+        // while the real fault was the detach.
+        ims_keep(fd, log);
         // 1. Is it still up?
         let mut up = false;
         if let Some(n) =
