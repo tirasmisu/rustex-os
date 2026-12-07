@@ -12477,13 +12477,10 @@ fn eapn_build_full(line: &mut [u8], name: &[u8], ty: &[u8]) -> usize {
 
 /// The same attribute string with a chosen protocol pair.
 ///
-/// Only the `ims` profile is not dual-stack. Stock's IMS bearer comes back as one
-/// IPv6 address with zero IPv4 anchors (`protocolType=1`, `pcscf list number
-/// v4(0) v6(3)`), and this project had always asked for IPV4V6 here. The profile is
-/// what `EAPNACT` activates, so the bearer requested from AT&T was dual-stack on an
-/// APN that is IPv6-only -- while the `AT+CGDCONT=2,"IPV6"` written afterwards
-/// changed a row `EAPNACT` never consults. Measured on v328: cid 2 up, P-CSCF
-/// returned, no prefix assigned, zero bytes received on `ccmni2` all boot.
+/// Kept for the diagnostic paths (`imsprim` and the CGDCONT fallbacks), not for the
+/// `ims` profile itself: that one is written from the vendor literal
+/// (`AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;...`) at 0x000e20c6 in
+/// `libmtk-ril.so`, and `eapn_build_full` is exactly it.
 fn eapn_build_proto(line: &mut [u8], name: &[u8], ty: &[u8], proto: &[u8]) -> usize {
     let mut ln = 0usize;
     let mut put = |s: &[u8], ln: &mut usize| {
@@ -17811,29 +17808,26 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(300);
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ims\",1,\"\",\"\"");
         sleep_ms(300);
-        // The `ims` profile is written IPv6-only.
+        // The `ims` profile is written exactly as this firmware's own RIL writes it.
         //
-        // Stock's IMS bearer is one IPv6 address and zero IPv4 anchors
-        // (`protocolType=1`, `pcscf list number v4(0) v6(3)`), and every build so
-        // far asked for IPV4V6 here -- while the `AT+CGDCONT=2,"IPV6"` written a
-        // few commands later changed a row `EAPNACT` never consults. The profile is
-        // what `EAPNACT` activates, so the request AT&T received was dual-stack on
-        // an IPv6-only APN. Measured on v328: cid 2 up, P-CSCF handed back, no
-        // prefix assigned, `ccmni2` zero received bytes for the whole boot.
+        // `libmtk-ril.so` carries the literal it sends, complete, at 0x000e20c6:
         //
-        // The IPV4V6 form stays as a fallback: if this firmware refuses IPV6 the
-        // previous profile is written exactly as before, so the change cannot cost
-        // the bearer.
-        {
-            let mut v6 = [0u8; 320];
-            let v6n = eapn_build_proto(&mut v6, b"ims", b"ims", b"IPV6");
-            if modem_at_logged(fd, log, lf, &v6[..v6n]) {
-                say(-1, log, "  ims: profile written IPv6-only (matches stock)\n");
-            } else {
-                say(-1, log, "  ims: IPv6-only profile refused, keeping IPV4V6\n");
-                eapnset_profile(fd, log, lf, b"ims", b"ims");
-            }
-        }
+        //   AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;
+        //   authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;
+        //   bearer_bitmask=%u;inactive_timer=0"
+        //
+        // That is the whole attribute set -- there is no qci, mtu or signalling key
+        // in it, and no other `type=ims` template anywhere in the library, so the
+        // modem derives those from the profile type rather than from the string.
+        //
+        // v329 changed this to IPv6-only on the reasoning that AT&T's IMS bearer
+        // *ends up* IPv6-only (`protocolType=1`, three v6 anchors and no v4). The
+        // request is not the result, and every boot since has come up on cid 2 with
+        // no prefix, zero received bytes and no RA -- a bearer the network never
+        // provisioned. The profile is the request; this literal is what stock
+        // requests, so it is what goes out. `eapnset_profile` builds exactly this.
+        eapnset_profile(fd, log, lf, b"ims", b"ims");
+        say(-1, log, "  ims: profile written as the vendor literal (IPV4V6)\n");
         sleep_ms(300);
         // The empty-name and `sos` emergency slots. Both credential halves are
         // byte-exact (22 and 25 bytes) and `EIMSGEO` sits between them in stock's
@@ -17976,7 +17970,14 @@ fn ims_bringup(fd: isize, log: isize) {
         // the default PDN and returns ERROR -- measured twice, on v236 and v237, both
         // before and after the profile was written. 2 is IPv4v6, which is what the
         // ereseller profile is declared as.
+        // v335's switch, left in place as a documented diagnostic. It was set to
+        // `false` for one build to let the cid 0 experiment run; the experiment is
+        // over (see the note below), so the modem's own activation is back.
+        let try_eapnact_default = true;
         for first in [2i32, 0, 1] {
+            if !try_eapnact_default {
+                break;
+            }
             let mut c = [0u8; 56];
             let mut n = 0usize;
             c[..11].copy_from_slice(b"AT+EAPNACT=");
@@ -18008,6 +18009,18 @@ fn ims_bringup(fd: isize, log: isize) {
         // `0,1`, and `+EPDN=0,"addr"` returned 10.110.107.249. Every `EAPNACT` for
         // the same profile answered 5873, which is why the default PDN has been
         // down on every boot and nothing downstream could stage an address.
+        //
+        // v335 measured this and it failed: with cid 0 declared as
+        // `AT+CGDCONT=0,"IPV6","ims"` and brought up by `AT+CGACT=1,0` (which answers
+        // OK), `AT+CGCONTRDP=0` came back with the whole IMS configuration --
+        // `ims.mnc410.mcc310.gprs`, dnses `fc00:a:a::400`, three P-CSCFs, mtu 1430 --
+        // and the modem created **no ccmni0 interface at all**, so there was nothing
+        // to address and no RA to receive. The IMS APN is bound to its own data
+        // channel (cid 2 -> ccmni2): the modem only builds a network interface for
+        // the *default* APN at cid 0, and that interface is the one that answers
+        // Router Solicitations. Moving the IMS APN into cid 0 therefore cannot carry
+        // IMS traffic; it is reverted, and the default PDN is the internet profile
+        // again.
         if def_cid < 0 {
             modem_at_logged(fd, log, lf, b"AT+CGDCONT=0,\"IPV4V6\",\"ereseller\"");
             sleep_ms(400);
@@ -18302,17 +18315,20 @@ fn ims_bringup(fd: isize, log: isize) {
                     "  ims: cid 2 already defined by the profile write, not adding a CGDCONT row\n");
             } else {
                 let mut r = [0u8; 96];
+                // Same family as the profile above: the modem's own literal asks for
+                // IPV4V6, and a row that disagrees with the profile EAPNACT reads is
+                // the inconsistency that produced a duplicate cid 2 in v329.
                 let rn =
-                    modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"", &mut r);
+                    modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"", &mut r);
                 let ok6 = rn > 0
                     && find_bytes(&r[..rn as usize], b"ERROR").is_none()
                     && find_bytes(&r[..rn as usize], b"OK").is_some();
                 if !ok6 {
-                    say(-1, log, "  ims: CGDCONT IPV6 refused, falling back to IPV4V6\n");
-                    modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
+                    say(-1, log, "  ims: CGDCONT IPV4V6 refused, falling back to IPV6\n");
+                    modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"");
                 } else {
                     say(-1, log,
-                        "  ims: CGDCONT cid 2 = IPV6 (no profile row existed)\n");
+                        "  ims: CGDCONT cid 2 = IPV4V6 (no profile row existed)\n");
                 }
             }
         }

@@ -6195,3 +6195,74 @@ one forced from the AP side does not.
 Next: make the vendor IMS path run -- publish `gsmtty`, keep `emslogger1` up, and let
 `mtkfusionrild`/`volte_imsm_93` start IMSMMD -- then the proposal is expected to
 arrive without any further AT work, because everything before it is already exact.
+
+## 13.46 The `ims` profile had drifted from the vendor's literal -- and the APN is bound to its own channel
+
+Three builds of measurement on 2026-12-07, chasing the factory IMS APN attributes.
+
+### The profile attribute set is not a guess: the RIL carries it whole
+
+`libmtk-ril.so` has the complete command it sends at `0x000e20c6`, as a literal:
+
+```
+AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;
+carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=%u;
+inactive_timer=0"
+```
+
+It is the only `type=ims` template in the library. There is no `qci`, `mtu` or
+`signalling_flag` key in the attribute set at all, so those are derived by the modem
+from the profile type, not requested in the string -- which closes the "chase qci 5 /
+signaling_flag / mtu 1430 as APN attributes" line: they are not profilable here.
+182 bytes with a 10-digit bitmask, 183 with the CR, which is exactly stock's censored
+length.
+
+v329 had rewritten this profile as **IPv6-only**, reasoning from the result (AT&T's
+bearer comes back `protocolType=1` with three v6 anchors). The request is not the
+result: v333 writes the vendor literal again, and with it `+CGCONTRDP=2` changed shape
+-- `dnses=[fc00:a:a::400]`, `mtu=1430` and the signalling field all present, where
+earlier boots returned empty fields. So the profile was meaningfully wrong, but not
+the address-blocking part.
+
+### The modem only builds a data interface for the *default* slot
+
+The IMS APN is bound to its own data channel. Declaring it on cid 0 and bringing it up
+answers OK and gets the whole configuration from the network:
+
+```
+AT+CGDCONT=0,"IPV6","ims"  -> OK
+AT+CGACT=1,0               -> OK
+AT+CGCONTRDP=0 ->
+  0,6,"ims.mnc410.mcc310.gprs","","","252.0.0.10.0.10.0.0.0.0.0.0.0.0.4.0","","32.1.24.144.1.248.33.135.0.0.0.0.0.1.0.2",...
+```
+
+-- IMS APN, IMS DNS, three P-CSCFs, mtu 1430 -- and **no `ccmni0` interface is created
+at all**, so there is nothing to address and no RA to receive. The default APN at cid 0
+does create that interface, and it is the only interface on this host that answers
+Router Solicitations. So the APN name decides both the channel and whether the modem
+builds an interface, and moving the IMS APN into cid 0 cannot carry IMS traffic.
+
+Measured in the same session, for the record:
+
+* stock's only interface name in its whole log is `ccmni0`, and its IMS `SETUP_DATA_CALL`
+  reports `cid=100 ifname=ccmni0 protocolType=1 addresses=[2600:381:e54d:3fb1:.../64]
+  dnses=[/fc00:a:a::400] gateways=[/::]` -- i.e. an addressed IMS bearer;
+* our ccmni2 had three rounds of three Router Solicitations answered by nothing this
+  boot (`ra: no Router Advertisement in 12 s after 3 solicitations` x3), while ccmni0
+  formed a global from the only two RAs the host saw. Per 13.42 this is **intermittent**,
+  not absolute: the same bearer has held `2600:0381:c346:1495::/64` on other boots;
+* `AT+EAPNACT=1,"ereseller","default",0` returned **OK** for the first time on record
+  (`+CGEV: ME PDN ACT 0`), so the modem attacher is not permanently refused, and the
+  cid 0 fallback did not run on that boot at all.
+
+### Where this leaves the call path
+
+Addressing is intermittent and, per 13.42, not the blocker: with a correct source and
+route, plaintext SIP to the P-CSCF gets no answer even for deliberate garbage. The APN
+attribute line is therefore closed -- the profile is now byte-exact with the vendor's,
+nothing else is profilable, and the IMS APN cannot be moved to an addressed channel.
+
+The remaining path is the one 13.45 names: make the vendor IMS stack run. Publish
+`gsmtty`, keep `emslogger1`/`emdlogger1` up, and let `mtkfusionrild`/`volte_imsm_93`
+start IMSMMD, which is what makes the modem propose `+EIMSPDN: "notify"` and bind the
+IMS PDN to a channel it will actually address.
