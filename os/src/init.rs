@@ -14965,10 +14965,10 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
                 m[..13].copy_from_slice(b"cgatt unknown");
                 k = 13;
             } else if attached {
-                m[..9].copy_from_slice(b"cgatt=1");
+                m[..7].copy_from_slice(b"cgatt=1");
                 k = 7;
             } else {
-                m[..9].copy_from_slice(b"cgatt=0");
+                m[..7].copy_from_slice(b"cgatt=0");
                 k = 7;
             }
             m[k] = b'\n';
