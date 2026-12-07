@@ -6066,3 +6066,66 @@ gsm0710muxd publishes nothing
 Every earlier link in that chain is now either fixed or understood. The next thing
 to work on is `gsm0710muxd`'s `poll_modem_ready`, and nothing above it will move
 until that publishes `/dev/gsmtty*`.
+
+### 13.64 The mux publishes the full channel set for the first time (v320)
+
+Two bugs kept it from ever getting here, both in `start_mux`, and the second one
+was hiding the first.
+
+**A competing mux, and a trunced log.** `start_mux` forked a new `gsm0710muxd`
+unconditionally, even when `spawn_early_mux` already had one alive and holding
+`ttyC0`. That cannot work -- the daemon opens the port once and exits on EBUSY --
+and it also destroyed the evidence: each attempt's `daemon_log` opens with
+`O_TRUNC`, so every retry erased the early mux's account of what it was waiting
+for. That is why `/tmp/gsm0710muxd.log` was **empty** on v319 while `ps` clearly
+showed `gsm0710muxd` alive and publishing nothing.
+
+`start_mux` now checks for a live mux first (`pid_alive`, not the raw pid -- an
+unreaped corpse keeps its `/proc` entry, and `MUX_HOLD` deliberately is not
+consulted because it holds the supervisor's pid, not the daemon's). A live mux
+gets an 8 s grace window to publish; if it does not, its log is copied to
+`/tmp/gsm0710muxd.prev.log` before anything truncates it, and only then is it
+killed and replaced.
+
+Measured on v320, `/dev/radio` holds the complete set for the first time in this
+project:
+
+```
+atci1
+pttycmd1  pttycmd2  pttycmd3  pttycmd4  pttycmd7  pttycmd8
+pttycmd9  pttycmd10 pttycmd11
+pttyims   ptty2ims  ptty3ims
+pttynoti  pttynwcmd pttynwurc
+```
+
+Note what this corrects: `mux_channels_up()` is satisfied by
+`/dev/radio/pttycmd1`, **not** by `/dev/gsmtty*`. There is no `gsmtty` node and
+there is no `/dev/gsm0710` directory on this platform -- the channels are PTY
+symlinks under `/dev/radio`. Earlier notes that spoke of "publishes gsmtty" were
+describing the wrong node, and a test that looked only for `gsmtty` would call
+this state "not published" when it is in fact published.
+
+`gsm0710muxd` (pid 349) and all five vendor IMS daemons
+(`volte_md_status`, `volte_imcb`, `volte_stack`, `volte_ua`, `volte_imsm_93`)
+are alive at the same time, and `ps` shows `ccci_mdinit` 346 alongside them.
+
+**What is still wrong: the modem stage now loops.** The boot log repeats, more
+than 150 times in one boot:
+
+```
+vortex-init: chk vendor rild ok
+vortex-init: IMS daemons started before rild
+vortex-init: radio sequence owns the modem; rild deferred to its handover
+vortex-init: mux attempt 1 mode=basic
+vortex-init: mux up, channels are /dev/radio/*
+```
+
+`mtkfusionrild` is still absent from `ps` and `/tmp/mtkfusionrild.log` does not
+exist, so the handover the third line refers to never happens. With the mux
+finally up, the AT channel exists (`/dev/radio/atci1`), so rild *can* now open
+something -- the next thing to find is why the radio sequence re-enters instead
+of handing over, which is the one remaining piece between "channels published"
+and "IRadio registered". That loop also burns battery every iteration, so it
+wants fixing before anything else is measured.
+
+v320 md5 `d15f8292b1f99239f6c5d06fc95c7ec1`.

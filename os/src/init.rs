@@ -5366,6 +5366,61 @@ fn fmt_u64(mut v: u64, buf: &mut [u8]) -> usize {
 /// without a mux there is no gsmtty1, and rild without gsmtty1 is a SIGBUS.
 fn start_mux(out: isize, log: isize) {
     let path = b"/vendor/bin/gsm0710muxd\0";
+    // ---- one mux at a time, and let the one already there be heard -------------
+    //
+    // If a mux is already alive and holding ttyC0, it is the early mux from
+    // `spawn_early_mux` -- the process that claimed the port before the modem was
+    // released, and therefore the one the modem's one-shot `+EIND: 64/128` boot
+    // URCs were meant for. Forking a second mux cannot work here, for two
+    // independent reasons:
+    //
+    //   1. `gsm0710muxd` opens ttyC0 exactly once and exits on EBUSY. Measured
+    //      before: `open_serial_device: Device or resource busy (16)`.
+    //   2. Each attempt's `daemon_log` opens the file with O_TRUNC, so a second
+    //      attempt erases the first process's account of what it is waiting on.
+    //
+    // (2) is why /tmp/gsm0710muxd.log was EMPTY on v319 while `gsm0710muxd` was
+    // demonstrably alive in `ps` (pid 348) and publishing nothing. The evidence we
+    // most needed -- "wait for modem boot up" versus a timeout versus a failed
+    // grantpt -- had been truncated away by our own retry before anyone could read
+    // it. The early mux's log is therefore preserved as .prev.log, and its account
+    // is kept instead of being overwritten by a competitor that was always going to
+    // fail on EBUSY.
+    let existing = proc_pid_named("gsm0710muxd");
+    // `pid_alive`, not the bare pid: `/proc/<pid>` survives until PID 1 reaps it,
+    // so an unreaped dead mux would otherwise win an 8 s grace window it cannot use.
+    // The MUX_HOLD marker is deliberately not consulted here -- it holds the pid of
+    // the *supervisor* that called this function, not of the daemon holding the
+    // port, so a live daemon could be missed by a marker that had gone stale.
+    if existing > 0 && pid_alive(existing as i32) {
+        let mut g = 0i64;
+        while g < 8_000 {
+            if mux_channels_up() {
+                unsafe {
+                    say(out, log, "vortex-init: existing mux published the channels\n");
+                }
+                return;
+            }
+            sleep_ms(200);
+            g += 200;
+        }
+        unsafe {
+            say(out, log,
+                "vortex-init: existing mux held ttyC0 without publishing; replacing it\n");
+        }
+        // Preserve its account before the first attempt truncates the file.
+        let mut copied = 0i64;
+        let _ = copy_file(
+            b"/tmp/gsm0710muxd.log\0",
+            b"/tmp/gsm0710muxd.prev.log\0",
+            &mut copied,
+        );
+        unsafe {
+            let _ = kill_named("gsm0710muxd");
+            sleep_ms(300);
+        }
+    }
+
     // Mode matters, and it cost this project weeks.
     //
     // `-m basic` fixes N1 at 127 and puts the length field in ONE octet. Measured
