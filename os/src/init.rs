@@ -9327,6 +9327,10 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
         } else if cmd_is(cmd, b"v6") {
             // Same question for IPv6, which is the family IMS actually runs on.
             v6_probe(tty, log);
+        } else if cmd_is(cmd, b"net6") {
+            // Where would a SIP packet actually go? Reads the kernel's own answer
+            // instead of inferring it from a connect() result. See net6_report.
+            unsafe { net6_report(tty, log) };
         } else if cmd_is(cmd, b"pcs") {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
@@ -9343,7 +9347,7 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // One malformed request, to tell "this port does not parse plaintext
             // SIP" apart from "it parsed ours and dropped it". See sip_raw.
             unsafe { sip_raw(tty, log) };
-        } else if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") {
+        } else if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") || starts_with(cmd, b"reg6 ") {
             // The first SIP the carrier sees from this OS: an unauthenticated
             // REGISTER, whose 401 names the AKA challenge and the realm. See
             // sip_register for why it is deliberately unauthenticated.
@@ -14444,6 +14448,333 @@ unsafe fn v6_probe(tty: isize, log: isize) {
 /// itself is open. A correct bearer behind a filtering P-CSCF and a broken route
 /// look exactly the same to an echo timeout, and they need opposite responses --
 /// so ask the question SIP actually asks: a TCP handshake on the signalling port.
+/// Parse 32 hex characters into 16 bytes.
+fn hex32_to_bytes(s: &[u8], out: &mut [u8; 16]) -> bool {
+    let mut i = 0usize;
+    while i < 16 {
+        let hi = hexval(s.get(i * 2).copied().unwrap_or(b'?'));
+        let lo = hexval(s.get(i * 2 + 1).copied().unwrap_or(b'?'));
+        match (hi, lo) {
+            (Some(a), Some(b)) => out[i] = (a << 4) | b,
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn hexval(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Longest-prefix match for `dst` in `/proc/net/ipv6_route`.
+///
+/// This answers the only question that matters before any SIP is sent: **which
+/// interface will a packet to this address leave through, and via which gateway**.
+/// Every earlier conclusion about the P-CSCF was an inference from `connect=0`;
+/// this reads the kernel's actual answer. Rows are
+/// `dst dstlen src srclen gateway metric refcnt use flags dev`, all hex, with
+/// `dstlen` as hex too (`40` = 64, `80` = 128).
+///
+/// Entries whose metric is `ffffffff` are the kernel's synthetic "no route"
+/// records; they are skipped, so a lookup that finds nothing correctly means
+/// "unreachable" rather than "destined for lo".
+/// Returns the prefix length, filling `gw` and `dev` (with `dev_len`).
+fn route6_lookup(dst: &[u8; 16], dev: &mut [u8; 16], dev_len: &mut usize, gw: &mut [u8; 16]) -> Option<u16> {
+    let mut buf = [0u8; 4096];
+    let n = read_file_bytes(b"/proc/net/ipv6_route\0", &mut buf);
+    if n == 0 {
+        return None;
+    }
+    let mut best_len: i32 = -1;
+    let mut best_dev = [0u8; 16];
+    let mut best_dev_len = 0usize;
+    let mut best_gw = [0u8; 16];
+    let mut cur = 0usize;
+    while cur < n {
+        let mut end = cur;
+        while end < n && buf[end] != b'\n' {
+            end += 1;
+        }
+        let line = &buf[cur..end];
+        cur = end + 1;
+        // Collect the ten whitespace-separated fields.
+        let mut f: [[u8; 32]; 10] = [[0u8; 32]; 10];
+        let mut fl: [usize; 10] = [0usize; 10];
+        let mut nf = 0usize;
+        let mut i = 0usize;
+        while i < line.len() && nf < 10 {
+            while i < line.len() && (line[i] == b' ' || line[i] == b'\t') {
+                i += 1;
+            }
+            let s = i;
+            while i < line.len() && line[i] != b' ' && line[i] != b'\t' {
+                i += 1;
+            }
+            if i > s {
+                let take = (i - s).min(32);
+                f[nf][..take].copy_from_slice(&line[s..s + take]);
+                fl[nf] = take;
+                nf += 1;
+            }
+        }
+        if nf < 10 || fl[0] < 32 {
+            continue;
+        }
+        // metric == ffffffff means "no route".
+        if fl[5] >= 8 && &f[5][..8] == b"ffffffff" {
+            continue;
+        }
+        let mut r_dst = [0u8; 16];
+        if !hex32_to_bytes(&f[0][..32], &mut r_dst) {
+            continue;
+        }
+        // dstlen is hex: "00".."80".
+        let mut plen: u32 = 0;
+        let mut ok = fl[1] > 0;
+        for k in 0..fl[1].min(4) {
+            match hexval(f[1][k]) {
+                Some(v) => plen = (plen << 4) | v as u32,
+                None => ok = false,
+            }
+        }
+        if !ok || plen > 128 {
+            continue;
+        }
+        // Prefix compare.
+        let full = (plen / 8) as usize;
+        let rem = (plen % 8) as u8;
+        let mut m = true;
+        let mut k = 0usize;
+        while k < full {
+            if r_dst[k] != dst[k] {
+                m = false;
+                break;
+            }
+            k += 1;
+        }
+        if m && rem > 0 {
+            let mask = 0xffu8 << (8 - rem);
+            if (r_dst[full] & mask) != (dst[full] & mask) {
+                m = false;
+            }
+        }
+        if !m {
+            continue;
+        }
+        if plen as i32 > best_len {
+            best_len = plen as i32;
+            let mut g = [0u8; 16];
+            if fl[4] >= 32 {
+                let _ = hex32_to_bytes(&f[4][..32], &mut g);
+            }
+            best_gw = g;
+            let dl = fl[9].min(16);
+            best_dev = [0u8; 16];
+            best_dev[..dl].copy_from_slice(&f[9][..dl]);
+            best_dev_len = dl;
+        }
+    }
+    if best_len < 0 {
+        return None;
+    }
+    *gw = best_gw;
+    *dev = best_dev;
+    *dev_len = best_dev_len;
+    Some(best_len as u16)
+}
+
+/// `net6`: everything needed to answer "would a SIP packet even leave the right
+/// interface", in one command.
+///
+/// Written because the previous four images each ended with the same ambiguity:
+/// `connect=0` proved a handshake happened but not which PDN carried it, and the
+/// P-CSCF route was inferred rather than read. The last block here is the one that
+/// settles it -- a longest-prefix lookup of the P-CSCF in the kernel's own table.
+unsafe fn net6_report(tty: isize, log: isize) {
+    let mut buf = [0u8; 2048];
+    let n = read_file_bytes(b"/proc/net/if_inet6\0", &mut buf);
+    out2(tty, log, b"net6: --- addresses ---\n");
+    let mut i = 0usize;
+    while i < n {
+        let mut e = i;
+        while e < n && buf[e] != b'\n' {
+            e += 1;
+        }
+        let line = &buf[i..e];
+        i = e + 1;
+        if line.len() < 32 {
+            continue;
+        }
+        let mut a = [0u8; 16];
+        if !hex32_to_bytes(&line[..32], &mut a) {
+            continue;
+        }
+        let mut t = [0u8; 52];
+        let tn = ipv6_to_text(&a, &mut t);
+        // The device name is the last field.
+        let mut ds = line.len();
+        while ds > 0 && line[ds - 1] == b' ' {
+            ds -= 1;
+        }
+        let mut de = ds;
+        while de > 0 && line[de - 1] != b' ' {
+            de -= 1;
+        }
+        out2(tty, log, b"net6: ");
+        out2(tty, log, &t[..tn]);
+        out2(tty, log, b"  ");
+        out2(tty, log, &line[de..ds]);
+        out2(tty, log, b"\n");
+    }
+
+    // Per-interface IPv6 knobs, for the bearer that carries IMS.
+    let mut f = [0u8; 32];
+    let fnb = read_file_bytes(b"/tmp/ims-iface\0", &mut f);
+    let mut fe = fnb;
+    while fe > 0 && (f[fe - 1] == b'\n' || f[fe - 1] == b'\r' || f[fe - 1] == 0) {
+        fe -= 1;
+    }
+    out2(tty, log, b"net6: --- ipv6 conf ---\n");
+    if fe > 0 {
+        out2(tty, log, b"net6: ims bearer ");
+        out2(tty, log, &f[..fe]);
+        out2(tty, log, b"\n");
+        for key in ["accept_ra", "autoconf", "disable_ipv6", "accept_ra_defrtr"] {
+            let mut path = [0u8; 96];
+            let pre = b"/proc/sys/net/ipv6/conf/";
+            let mut k = 0usize;
+            path[..pre.len()].copy_from_slice(pre);
+            k += pre.len();
+            if k + fe + key.len() + 2 > path.len() {
+                continue;
+            }
+            path[k..k + fe].copy_from_slice(&f[..fe]);
+            k += fe;
+            path[k] = b'/';
+            k += 1;
+            path[k..k + key.len()].copy_from_slice(key.as_bytes());
+            k += key.len();
+            path[k] = 0;
+            k += 1;
+            let mut v = [0u8; 16];
+            let vn = read_file_bytes(&path[..k], &mut v);
+            let mut ve = vn;
+            while ve > 0 && (v[ve - 1] == b'\n' || v[ve - 1] == b'\r') {
+                ve -= 1;
+            }
+            out2(tty, log, b"net6: ");
+            out2(tty, log, key.as_bytes());
+            out2(tty, log, b"=");
+            if ve > 0 {
+                out2(tty, log, &v[..ve]);
+            } else {
+                out2(tty, log, b"?");
+            }
+            out2(tty, log, b"\n");
+        }
+    } else {
+        out2(tty, log, b"net6: no /tmp/ims-iface\n");
+    }
+
+    // Router Advertisement counters. A rising Icmp6InRouterAdvertisements with no
+    // global address is a completely different bug from no advertisement at all,
+    // and only these counters separate them.
+    out2(tty, log, b"net6: --- icmpv6 ---\n");
+    {
+        let mut s = [0u8; 4096];
+        let sn = read_file_bytes(b"/proc/net/snmp6\0", &mut s);
+        for key in [
+            "Icmp6InMsgs",
+            "Icmp6InRouterAdvertisements",
+            "Icmp6InRouterSolicits",
+            "Icmp6OutMsgs",
+            "Ip6InReceives",
+        ] {
+            let mut p = 0usize;
+            let mut shown = false;
+            while p < sn && !shown {
+                let mut e = p;
+                while e < sn && s[e] != b'\n' {
+                    e += 1;
+                }
+                let line = &s[p..e];
+                p = e + 1;
+                // "<key><spaces><value>"
+                if line.len() > key.len() && &line[..key.len()] == key.as_bytes() {
+                    out2(tty, log, b"net6: ");
+                    out2(tty, log, key.as_bytes());
+                    out2(tty, log, b"=");
+                    let mut v = line.len();
+                    while v > key.len() && (line[v - 1] == b' ' || line[v - 1] == b'\r') {
+                        v -= 1;
+                    }
+                    out2(tty, log, &line[key.len()..v]);
+                    out2(tty, log, b"\n");
+                    shown = true;
+                }
+            }
+        }
+    }
+
+    // The decisive block: where does the P-CSCF actually go?
+    out2(tty, log, b"net6: --- route to P-CSCF ---\n");
+    let mut pc = [0u8; 64];
+    let pn = read_file_bytes(b"/tmp/ims-pcscf\0", &mut pc);
+    let mut pe = pn;
+    while pe > 0 && (pc[pe - 1] == b'\n' || pc[pe - 1] == b'\r' || pc[pe - 1] == 0 || pc[pe - 1] == b' ') {
+        pe -= 1;
+    }
+    if pe == 0 {
+        out2(tty, log, b"net6: no /tmp/ims-pcscf -- nothing to resolve\n");
+        return;
+    }
+    let mut dst = [0u8; 16];
+    if !ipv6_parse_text(&pc[..pe], &mut dst) {
+        out2(tty, log, b"net6: cannot parse the stored P-CSCF\n");
+        return;
+    }
+    let mut pt = [0u8; 52];
+    let ptn = ipv6_to_text(&dst, &mut pt);
+    out2(tty, log, b"net6: dst ");
+    out2(tty, log, &pt[..ptn]);
+    out2(tty, log, b"\n");
+    let mut dev = [0u8; 16];
+    let mut dev_len = 0usize;
+    let mut gw = [0u8; 16];
+    match route6_lookup(&dst, &mut dev, &mut dev_len, &mut gw) {
+        Some(plen) => {
+            let mut gt = [0u8; 52];
+            let gtn = ipv6_to_text(&gw, &mut gt);
+            out2(tty, log, b"net6: matches /");
+            out_dec2(tty, log, plen as i32);
+            out2(tty, log, b" via ");
+            out2(tty, log, &gt[..gtn]);
+            out2(tty, log, b" dev ");
+            out2(tty, log, &dev[..dev_len]);
+            out2(tty, log, b"\n");
+            let bearer_is_ims = dev_len == fe && &dev[..dev_len] == &f[..fe];
+            out2(
+                tty,
+                log,
+                if bearer_is_ims {
+                    b"net6: VERDICT leaves via the IMS bearer -- correct\n"
+                } else {
+                    b"net6: VERDICT leaves via a DIFFERENT interface -- SIP will not work\n"
+                },
+            );
+        }
+        None => {
+            out2(tty, log, b"net6: VERDICT no route at all -- the packet never leaves\n");
+        }
+    }
+}
+
 /// One non-blocking TCP connect attempt, returning the connect result.
 ///
 /// Split out of `pcs_probe` so the real ports and the control port go through
@@ -14903,21 +15234,57 @@ unsafe fn sip_raw(tty: isize, log: isize) {
 /// domain, `ims.mnc<MNC>.mcc<MCC>.gprs`. Both halves come from `AT+CIMI`, so the
 /// request cannot silently disagree with the SIM that is in the handset.
 unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
-    // --- the P-CSCF, exactly as `pcs` reads it -------------------------------
-    let mut txt = [0u8; 64];
-    let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
-    let mut end = n;
-    while end > 0 && matches!(txt[end - 1], b'\n' | b'\r' | b' ' | 0) {
-        end -= 1;
-    }
-    if end == 0 {
-        out2(tty, log, b"reg: no /tmp/ims-pcscf -- run pcs first\n");
-        return;
-    }
+    // --- the P-CSCF -----------------------------------------------------------
+    //
+    // `reg` uses the stored anchor. `reg6 <ipv6>` overrides it, which exists so the
+    // other candidates can be tried without a flash: the modem reports three P-CSCFs
+    // (stock logs `pcscf list number v4(0) v6(3)`) and every attempt so far has used
+    // only the first, so "the anchor ignored us" may simply be "that one anchor did".
     let mut pc = [0u8; 16];
-    if !ipv6_parse_text(&txt[..end], &mut pc) {
-        out2(tty, log, b"reg: cannot parse the stored P-CSCF\n");
-        return;
+    let mut txt = [0u8; 64];
+    let mut end = 0usize;
+    {
+        let override_arg = if starts_with(cmd, b"reg6 ") {
+            let rest = &cmd[5..];
+            let mut s = 0usize;
+            while s < rest.len() && (rest[s] == b' ' || rest[s] == b'\t') {
+                s += 1;
+            }
+            let mut e = rest.len();
+            while e > s && matches!(rest[e - 1], b' ' | b'\t' | b'\r' | b'\n' | 0) {
+                e -= 1;
+            }
+            if e > s {
+                Some(&rest[s..e])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(a) = override_arg {
+            if !ipv6_parse_text(a, &mut pc) {
+                out2(tty, log, b"reg6: cannot parse that address\n");
+                return;
+            }
+            out2(tty, log, b"reg6: explicit anchor ");
+            out2(tty, log, a);
+            out2(tty, log, b"\n");
+        } else {
+            let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
+            end = n;
+            while end > 0 && matches!(txt[end - 1], b'\n' | b'\r' | b' ' | 0) {
+                end -= 1;
+            }
+            if end == 0 {
+                out2(tty, log, b"reg: no /tmp/ims-pcscf -- run pcs first\n");
+                return;
+            }
+            if !ipv6_parse_text(&txt[..end], &mut pc) {
+                out2(tty, log, b"reg: cannot parse the stored P-CSCF\n");
+                return;
+            }
+        }
     }
 
     // --- the identity, from the SIM itself -----------------------------------
@@ -15276,19 +15643,31 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         p(b" SIP/2.0\r\nVia: SIP/2.0/TCP [");
         p(&met[..metn]);
         p(b"]:5060;branch=z9hG4bK-vx1-r0;rport\r\nMax-Forwards: 70\r\n");
-        // From/To/Contact carry the tel: IMPU stock uses, "+" prefixed exactly as
-        // its own messages do. See the msisdn block above for why this is the IMPU
-        // and the ISIM IMPI is not.
-        p(b"From: <tel:+");
-        p(&msisdn[..mlen]);
-        p(b">;tag=vx-tag-1\r\nTo: <tel:+");
-        p(&msisdn[..mlen]);
+        // The identity is the IMPI, a sip: URI built from the IMSI.
+        //
+        // v302 changed this to `tel:+<MSISDN>` on the strength of `tel:` messages
+        // found in the stock log -- but those are RCS PRESENCE messages travelling
+        // over ccmni0 (their Via carries ccmni0's address), not the IMS REGISTER.
+        // The IMS private identity is measured separately in that same log:
+        //
+        //     17.182 SimManager: modId=1, impi=***************@****ate.att.net
+        //
+        // i.e. sip:<IMSI>@private.att.net, obtained from the ISIM. So the tel: form
+        // was a regression and is reverted here. --v303-tel-form for the history.
+        p(b"From: <sip:");
+        p(&imsi[..ilen]);
+        p(b"@");
+        p(&dom[..dl]);
+        p(b">;tag=vx-tag-1\r\nTo: <sip:");
+        p(&imsi[..ilen]);
+        p(b"@");
+        p(&dom[..dl]);
         p(b">\r\nCall-ID: vx-");
         p(&imsi[..ilen]);
         p(b"-1@");
         p(&met[..metn]);
-        p(b"\r\nCSeq: 1 REGISTER\r\nContact: <sip:+");
-        p(&msisdn[..mlen]);
+        p(b"\r\nCSeq: 1 REGISTER\r\nContact: <sip:");
+        p(&imsi[..ilen]);
         p(b"@[");
         p(&met[..metn]);
         p(b"]:5060;transport=TCP>");

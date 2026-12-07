@@ -5574,3 +5574,70 @@ answering on both COM9 and fastboot, so it could not be flashed or tested. It is
 built and the compile is clean, but the claim "more solicitations get an
 advertisement where one did not" remains to be checked on the device.
 
+
+---
+
+### 13.55 Three corrections from the stock log, and `net6` to stop guessing
+
+The stock ramdisk was extracted from `build/boot_A.gt-stockrd.img` and read
+(`out/stockrd/root`), and the stock logcat was re-read against it. Three things
+had been assumed wrongly.
+
+**1. The `tel:` identity was RCS, not IMS.** `docs/MODEM-CALLS.md` §13.50 adopted
+`tel:+<MSISDN>` for From/To/Contact on the strength of `tel:` messages in the
+stock log. Those messages are RCS PRESENCE over `ccmni0` -- their
+`Via: SIP/2.0/TCP [2600:381:ad6c:34b7:...]` carries `ccmni0`'s address, and they
+go out with a `Route:` header to the anchor. The IMS private identity is measured
+separately, from the ISIM:
+
+```
+17.182 SimManager: modId=1, impi=***************@****ate.att.net
+```
+
+so it is `sip:<IMSI>@private.att.net`. v302's `tel:` form was therefore a
+regression; **v308 reverts it** to the `sip:` IMPI form, keeping the two changes
+that were right (local port 5060, and `Require`/`Proxy-Require: sec-agree`).
+
+**2. The IMS PDN is modem cid 1, and there is no IPv4 anchor.** From the stock log:
+
+```
+46.981 VoLTE IMSM: type = 87, cid = 1, p_cid = 1, ebi = 6, ..., signaling_flag = 1
+47.029 VoLTE IMCB-0: pcscf list number v4(0) v6(3)
+47.161 Send SIP [131073:196610] ==> { REGISTER }     <- first, plaintext
+47.457 Send SIP [131073:262147] ==> { REGISTER }     <- second, over IPsec
+47.637 change state to REGISTERED imcb_change_fsm_state()
+```
+
+`v4(0) v6(3)` settles the IPv6 question: there is no IPv4 anchor to fall back to,
+and the modem offers **three** IPv6 anchors. Every attempt so far used only the
+first one read out of `+CGCONTRDP`. v308 adds `reg6 <ipv6>` so the other two can
+be tried against a running phone instead of costing a flash each.
+
+**3. Stock never uses `ccmni2`.** Its IMS call is `cid 201` (RIL numbering) on
+`ccmni1`, with an IPv4 `10.123.103.207/32` from the modem and its IPv6 from the
+RA. Ours lands on `ccmni1` or `ccmni2` run to run, which is a symptom of the cid
+assignment differing from stock's, not a cause in itself.
+
+**`net6`.** Six images in a row ended on the same ambiguity: `connect=0` proved a
+TCP handshake happened but not which PDN carried it, and the P-CSCF's route was
+inferred from that rather than read. `net6` removes the inference. It dumps the
+interface addresses, the bearer's `accept_ra`/`autoconf`/`disable_ipv6`/
+`accept_ra_defrtr`, the ICMPv6 counters, and then the one line that matters: a
+longest-prefix lookup of the stored P-CSCF in `/proc/net/ipv6_route`, reported as
+
+```
+net6: matches /96 via <gateway> dev ccmni1
+net6: VERDICT leaves via the IMS bearer -- correct
+```
+
+Rows whose metric is `ffffffff` are the kernel's synthetic no-route records and
+are skipped, so "no route at all" is reported honestly instead of as `lo`. The
+counter that separates two very different bugs is
+`Icmp6InRouterAdvertisements`: a rising count with no global address means the
+advertisement arrives and our parsing is wrong, while a flat count means the
+network never answers a solicitation and no amount of retrying will help. Those
+are not the same problem and had not previously been distinguished.
+
+v308 = v307 + these three changes. `boot_A.v308.img`, md5
+`b65edffb3abc05e33c84a01721ee6c26`, and the ramdisk's `init` was verified
+byte-identical to the newly built binary (`1ee7e49fd589d695982af281be1c240e`).
