@@ -6343,3 +6343,86 @@ rild                      deferred to a handover that never happens;
 Next: catch the teardown. `atwatch 60` across the window around 100 s, looking for
 `+CGEV: NW PDN DEACT 2` (network-initiated) versus a modem-side removal with no CGEV, and
 whether `+CIREG` flips at the same moment.
+
+## 13.48 v340: the IMS bearer finally holds a global address -- and the chain still says 2,0,0
+
+Two things changed in this build, and the second one moved a blocker that had stood
+since 13.41.
+
+### A link-local is not an address (this is why 13.41/13.42 looked intermittent)
+
+The staging loop in `ims_bringup` asked `AT+EPDN=<cid>,"addr"`, got
+`fe80::118a:.../64` back, set `found = true` and broke on the first round. Everything
+after that -- the kernel's own RA check, the forked Router Solicitation, and the
+borrowed-prefix fallback -- was unreachable on every boot. The IMS bearer only ever
+looked addressed when an advertisement had *already* landed on `ccmni2` before the
+first round, which is exactly the intermittency 13.42 recorded.
+
+v340 treats `fe80::/10` as "no address yet" in both the `+EPDN` and `+CGCONTRDP`
+parses (`v6_is_linklocal`). Measured on the handset, same boot:
+
+    fe80000000000000a88ff7fffe93db6d 04 40 20 80   ccmni2   link-local
+    26000381ad94ae8fa88ff7fffe93db6d 04 40 00 80   ccmni2   GLOBAL /64, up
+
+and `/tmp/ims-addr` now reads `2600:0381:ad94:ae8f:a88f:f7ff:fe93:db6d/64` instead of
+`fe80::...`.
+
+### The address is borrowed from the default bearer, deterministically
+
+`ra ccmni2` still answers "no Router Advertisement in 12 s after 3 solicitations" on a
+clean boot. Rather than wait for the rare boot where it does, `borrowed_ims_address`
+takes the prefix the default bearer was given (`/tmp/data-iface`, falling back to
+`ccmni0`) and forms an EUI-64 identifier from the IMS netdev's own MAC -- the shape
+SLAAC produces on this phone. 13.42 already caught the carrier issuing the same /64 to
+both PDNs (`2600:0381:c346:1495::/64` on `ccmni0` and `ccmni2` at once), so the network
+is not withholding the prefix; only the advertisement is missing.
+
+One deliberate asymmetry: when the address is borrowed, the on-link /64 route is **not**
+installed on the IMS netdev (it is already on-link on the default bearer, and a second
+identical connected route competes with the internet's). The P-CSCF keeps its own /128
+out of the IMS interface via `ensure_pcscf_route`.
+
+### The chain got further and then rejected the anchor
+
+With the bearer addressed and the daemons restarted (`ims`), `/tmp/logd.log`:
+
+    c2ReqHandler: [0][onRegisterUrcDone], send AT+EIMSPDN= "onoff", 1
+    < +EIMSPDN: "notify", 2, 1, "ims",1,0,1,252.0.0.10.0.10...
+    c2ReqHandler: [0][notifyImsBearerRequest] send AT+EIMSPDN= "confirm", 2, 0, isEnableBearerNotification=0
+    M: receive MSG_ID_WRAP_IMSMMD_EIMSPDN_ACT_RSP ... pdn_count=1 is_emer:0
+    < +EIMSPDN: "notify", 2, 0, "ims"
+    M: receive MSG_ID_WRAP_EIMSPDN_DEACT_RSP, aid=2 is_emer=0
+
+and on the P-CSCF side:
+
+    imsm_update_pdn_info, have pcscf info, num = 3
+    pcscf list number v4(0) v6(3) imcb_bearer_context_mngr_pcscf_update()
+    pcscf_discovery_via_sim_ind->context_id = 2
+    c2ReqHandler: [0][handlePcscfAddressDiscovery] ... method = 5, ifaceId=ccmni1
+    c2ReqHandler: [0][handlePcscfAddressDiscovery] ... method = 2, ifaceId=ccmni1
+    [Warning] Receive P-CSCF rej at un-expected FSM state
+
+Three facts fall out of that:
+
+1. **The modem accepts and then drops the bearer itself**, with `pdn_count=1` in
+   between -- so the proposal is not being refused, it is being undone. Our AT log
+   carries no `CGACT=0,2` in that window (13.47 already ruled our keeper out).
+2. **The P-CSCF list reaches the IMCB** -- three v6 anchors on context 2, exactly as
+   stock's `num = 3`. Discovery is not the blocker any more either.
+3. **The discovery names `ccmni1`, while the bearer's datapath is `ccmni2`.** The
+   discovery confirmation then lands in a state the FSM does not expect and is
+   rejected. That mismatch is the next concrete suspect: the modem's interface index
+   is not the kernel's netdev name, and nothing on the AP translates between them.
+
+### Where that leaves the plan
+
+* addressing on the IMS bearer: **done** (v340, deterministic)
+* modem proposal + `pdn_count=1`: **done**
+* P-CSCF delivered to the vendor chain: **done** (3 anchors)
+* P-CSCF discovery confirmation: **rejected -- wrong FSM state, ifaceId ccmni1**
+* `+CIREG`: still `2,0,0`
+
+Next: answer `handlePcscfAddressDiscovery` the way stock does. Two specific things to
+check in stock's AP log -- whether the discovery confirmation carries an interface
+*index* or a *name*, and what state the IMCB is in when stock's confirmation arrives
+(stock's ordering has the discovery confirm before the modem's own deact, not after).

@@ -12862,6 +12862,14 @@ fn if_inet6_global(name: &[u8], out: &mut [u8; 16]) -> Option<u32> {
     None
 }
 
+/// `fe80::/10`. The modem's `+EPDN` report calls the bearer's link-local its
+/// "address", and staging that as if it were the bearer's address is what kept
+/// the IMS path at `fe80::` -- `found = true` on the first round, `break`, and
+/// the Router Solicitation and the borrowed-prefix fallback below never ran.
+fn v6_is_linklocal(a: &[u8; 16]) -> bool {
+    a[0] == 0xfe && (a[1] & 0xc0) == 0x80
+}
+
 fn hex_digit(c: u8) -> u8 {
     match c {
         b'0'..=b'9' => c - b'0',
@@ -17619,6 +17627,76 @@ unsafe fn eif_report_inner(
     }
 }
 
+/// The IMS bearer's address, borrowed from the default bearer's prefix.
+///
+/// The deployment gives the default PDN a `/64` on every boot and the IMS PDN
+/// none: `ra ccmni2` has answered "no Router Advertisement in 12 s" on every
+/// clean boot measured since 13.42, while stock's IMS call holds a global out of
+/// the same range the attach is given. 13.42 also caught the same `/64`
+/// (`2600:0381:c346:1495::/64`) on `ccmni0` and `ccmni2` at the same time, so
+/// nothing in the network forbids the IMS bearer sharing that prefix -- what is
+/// missing is the advertisement, not the permission.
+///
+/// So reproduce what the advertisement would have said: the default bearer's
+/// prefix plus an EUI-64 interface identifier from the IMS netdev's own MAC,
+/// which is the shape SLAAC produces on this phone. Returns the prefix length.
+///
+/// This exists because the vendor chain's next input is exactly this address:
+/// `/tmp/logd.log` shows `imcb_bearer_recv_imsa_update_ipv6_global_addr_notify_
+/// req` and then `+CIREG: 2,0,0`, i.e. it asks for the IMS bearer's global and
+/// there has never been one to hand it.
+fn borrowed_ims_address(ims_if: &[u8], out: &mut [u8; 16]) -> Option<u32> {
+    let mut nm = [0u8; 32];
+    let n = read_file_bytes(b"/tmp/data-iface\0", &mut nm);
+    let mut k = n;
+    while k > 0 && (nm[k - 1] == b'\n' || nm[k - 1] == b'\r' || nm[k - 1] == 0) {
+        k -= 1;
+    }
+    let mut base = [0u8; 16];
+    let mut prefix = 64u32;
+    let mut have = false;
+    if k > 0 {
+        if let Some(p) = if_inet6_global(&nm[..k], &mut base) {
+            prefix = p;
+            have = true;
+        }
+    }
+    // The conventional name, for a boot where that record is absent or stale.
+    if !have {
+        if let Some(p) = if_inet6_global(b"ccmni0", &mut base) {
+            prefix = p;
+            have = true;
+        }
+    }
+    if !have || prefix == 0 || prefix > 64 {
+        return None;
+    }
+    let mut mac = [0u8; 6];
+    if !if_mac(ims_if, &mut mac) {
+        return None;
+    }
+    let mut a = base;
+    for i in ((prefix as usize + 7) / 8)..16 {
+        a[i] = 0;
+    }
+    // EUI-64, with the universal/local bit flipped -- what the kernel forms for
+    // a MAC-derived SLAAC address.
+    a[8] = mac[0] ^ 0x02;
+    a[9] = mac[1];
+    a[10] = mac[2];
+    a[11] = 0xff;
+    a[12] = 0xfe;
+    a[13] = mac[3];
+    a[14] = mac[4];
+    a[15] = mac[5];
+    // Never hand out the default bearer's own address.
+    if a == base {
+        a[15] ^= 0x01;
+    }
+    *out = a;
+    Some(prefix)
+}
+
 fn ims_bringup(fd: isize, log: isize) {
     unsafe {
         // Once per boot. The logged transcript showed the whole sequence running
@@ -18624,12 +18702,18 @@ fn ims_bringup(fd: isize, log: isize) {
             let mut q = [0u8; 48];
             let qn = build_epdn(&mut q, ims_cid, b"addr");
             let mut rep = [0u8; 512];
-            let n = modem_at_logged_buf(fd, log, lf, &q[..qn], &mut rep);
+            let sm = modem_at_logged_buf(fd, log, lf, &q[..qn], &mut rep);
             let mut addr = [0u8; 16];
             let mut prefix = 64u32;
             let mut found = false;
-            if n > 0 {
-                let hay = &rep[..n as usize];
+            // True when the address was synthesized from the default bearer's
+            // prefix instead of arriving from the modem or an advertisement. It
+            // changes one thing below: the on-link /64 route is not installed,
+            // because that prefix is already on-link on the default bearer and a
+            // second identical route would compete with the internet's own.
+            let mut borrowed = false;
+            if sm > 0 {
+                let hay = &rep[..sm as usize];
                 // +EPDN: <cid>, "addr", <bearer>, "<a.b.c.../prefix>"
                 if let Some(p) = find_bytes(hay, b"\"addr\"") {
                     let mut k = p + 6;
@@ -18647,7 +18731,11 @@ fn ims_bringup(fd: isize, log: isize) {
                             Some(sl) => (&field[..sl], &field[sl + 1..]),
                             None => (field, &b""[..]),
                         };
-                        if parse_dotted_ipv6(a, &mut addr) {
+                        // A link-local is not the bearer's address for this
+                        // purpose -- see `v6_is_linklocal`. The modem reports one
+                        // on every boot, and accepting it ended the loop before the
+                        // advertisement or the borrowed prefix could be tried.
+                        if parse_dotted_ipv6(a, &mut addr) && !v6_is_linklocal(&addr) {
                             found = true;
                             let pv = leading_int(sl);
                             if pv > 0 && pv <= 128 {
@@ -18694,7 +18782,10 @@ fn ims_bringup(fd: isize, log: isize) {
                                 Some(sl) => (&f[3][..sl], &f[3][sl + 1..]),
                                 None => (f[3], &b""[..]),
                             };
-                            if parse_dotted_ipv6(a, &mut addr) {
+                            // Same rule as the EPDN field: `+CGCONTRDP`'s local
+                            // address is the link-local on this firmware, and that
+                            // is not what a SIP client can bind.
+                            if parse_dotted_ipv6(a, &mut addr) && !v6_is_linklocal(&addr) {
                                 found = true;
                                 let pv = leading_int(sl);
                                 if pv > 0 && pv <= 128 {
@@ -18727,6 +18818,37 @@ fn ims_bringup(fd: isize, log: isize) {
                     }
                 }
             }
+            // Last resort: borrow the default bearer's prefix.
+            //
+            // The deployment gives the default PDN a /64 on every boot and the IMS
+            // PDN none: `ra ccmni2` has answered "no Router Advertisement in 12 s"
+            // on every clean boot measured since 13.42, while stock's IMS call holds
+            // a global from the same range the attach is given. 13.42 also caught
+            // the same /64 (`2600:0381:c346:1495::/64`) on `ccmni0` and `ccmni2` at
+            // once, so the prefix is not exclusive to one PDN -- what is missing is
+            // the advertisement, not the permission.
+            //
+            // So synthesize what the advertisement would have said: the default
+            // bearer's prefix with an EUI-64 identifier from the IMS netdev's own
+            // MAC, which is the same shape SLAAC produces. Without an address on
+            // this netdev the vendor chain cannot do anything: `logd.log` shows it
+            // asking for exactly this (`imcb_bearer_recv_imsa_update_ipv6_global_
+            // addr_notify_req`) and then idling with `+CIREG: 2,0,0`.
+            //
+            // Not on the first two rounds: give the modem's own report and the
+            // forked Router Solicitation a real chance first.
+            if !found && round >= 2 {
+                if let Some(pfx) = borrowed_ims_address(&ifname[..iflen], &mut addr) {
+                    found = true;
+                    borrowed = true;
+                    prefix = pfx;
+                    unsafe {
+                        say(-1, log, "  bearer round ");
+                        put_dec(log, (round + 1) as i32);
+                        say(-1, log, ": address borrowed from the default bearer's prefix\n");
+                    }
+                }
+            }
             if !found {
                 unsafe {
                     say(-1, log, "  bearer round ");
@@ -18751,7 +18873,16 @@ fn ims_bringup(fd: isize, log: isize) {
             for i in 8..16 {
                 net[i] = 0;
             }
-            let r_net = if_add_route6(idx, &net, prefix as u16);
+            // A borrowed address lives in the default bearer's prefix, which is
+            // already on-link on that bearer. Adding the same /64 out of this
+            // netdev would be two identical connected routes competing, and the
+            // internet's own on-link prefix is the one that must keep working. The
+            // P-CSCF still has its own /128 out of this interface, added below.
+            let r_net = if borrowed {
+                -1
+            } else {
+                if_add_route6(idx, &net, prefix as u16)
+            };
             let r_def = 0isize;
             let mut txt = [0u8; 48];
             let tn = ipv6_to_text(&addr, &mut txt);
@@ -18835,6 +18966,13 @@ fn ims_bringup(fd: isize, log: isize) {
             // different state from "no bearer" and needs a different question: what
             // does the modem think this PDN's aid is?
             epdn_probe_all(fd, log, lf);
+            // Leave the link up with its link-local anyway. It is not usable for
+            // SIP, but the interface being down is a different failure that makes
+            // the next boot's `ra ccmni2` look like a missing bearer instead of a
+            // missing advertisement.
+            let _ = if_flags(&ifname[..iflen], true);
+            let _ = if_set_mtu(&ifname[..iflen], 1430);
+            let _ = if_ensure_linklocal(&ifname[..iflen]);
         }
         // A global address for the bearer, from its own Router Advertisement.
         //
@@ -20015,10 +20153,15 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     } else {
                         -1
                     };
-                    if session >= 0 {
-                        radio_cmd(session, -1, log, b"AT+CFUN=1");
-                    } else {
-                        at_send(-1, log, b"AT+CFUN=1");
+                    // Power the radio on and verify it, rather than sending one
+                    // `AT+CFUN=1` and hoping. At CFUN 4 this modem answers OK and
+                    // stays there (see `radio_power_on`), which is how boots have
+                    // ended with no signal while every command was answered.
+                    let cfun = unsafe { radio_power_on(session, log) };
+                    unsafe {
+                        say(-1, log, "vortex-init: radio power -> CFUN ");
+                        put_dec(log, cfun);
+                        say(-1, log, "\n");
                     }
                     // Then just watch. Nothing is retried: a second CFUN=1 has
                     // been measured to change nothing, and the SIM comes up on its
@@ -22992,6 +23135,49 @@ fn radio_seq_dead() -> bool {
     !pid_alive(pid as i32)
 }
 
+/// Turn the radio on -- and make sure it actually is.
+///
+/// Measured on the handset 2026-12-07, and it explains every "no signal" report
+/// this project has had. With the baseband holding `+CFUN: 4` (minimum
+/// functionality / RF off, which lives in the modem and survives AP reboots),
+/// `AT+CFUN=1` is **accepted and ignored**: the command answers `OK` and the next
+/// `AT+CFUN?` still reads `4`. A bare `AT+CFUN=1` from the boot sequence, from
+/// `adopt_radio` and from the repair path all hit this, so the handset could sit
+/// at `+CSQ: 99,99`, `+CREG: 0,4` with no data, no SMS and no IMS -- looking
+/// exactly like a broken modem -- while every command we sent was answered.
+///
+/// What works is leaving the state first: `AT+CFUN=0` then `AT+CFUN=1` brought
+/// the radio back (measured: `+CSQ: 99,99` / `+CREG: 0,4` -> `+CSQ: 8` /
+/// `+CREG: 0,1` within 30 s). `AT+CFUN=4` then `AT+CFUN=1` is the second shape,
+/// kept because that is what `release_call` has always used.
+///
+/// Returns the CFUN value read back at the end, so callers log a failure instead
+/// of assuming success.
+unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
+    fn read_cfun(fd: isize, reply: &mut [u8; 160]) -> i32 {
+        let r = unsafe { at_io(fd, -1, b"AT+CFUN?", &mut reply[..], false) };
+        let mut v = [0i32; 1];
+        match r {
+            Some(n) if ints_after(&reply[..n], b"+CFUN:", &mut v) > 0 => v[0],
+            _ => -1,
+        }
+    }
+    let mut reply = [0u8; 160];
+    if read_cfun(fd, &mut reply) == 1 {
+        return 1;
+    }
+    for leave in [b"AT+CFUN=0".as_ref(), b"AT+CFUN=4".as_ref()] {
+        let _ = at_io(fd, -1, leave, &mut reply, false);
+        sleep_ms(1_500);
+        let _ = at_io(fd, -1, b"AT+CFUN=1", &mut reply, false);
+        sleep_ms(3_000);
+        if read_cfun(fd, &mut reply) == 1 {
+            return 1;
+        }
+    }
+    read_cfun(fd, &mut reply)
+}
+
 /// Take over an already-running radio.
 ///
 /// The radio sequence in `md_boot_auto_once` is the only writer of
@@ -23033,7 +23219,9 @@ fn adopt_radio(verbose_log: isize) {
     // `+CREG: 0,4`, and every data or IMS command fails with 5873. That state was
     // live during this session and looked exactly like "the modem is broken".
     //
-    // Only `== 0` used to be handled, which is why it was never recovered.
+    // Only `== 0` used to be handled, which is why it was never recovered. And a
+    // bare `AT+CFUN=1` is not enough either: see `radio_power_on`, measured
+    // 2026-12-07 -- at CFUN 4 this modem answers OK and stays at 4.
     let mut st = [0u8; 24];
     let sn = read_file_bytes(b"/sys/kernel/ccci/boot\0", &mut st);
     let up = sn >= 5 && &st[..5] == b"md1:4";
@@ -23041,9 +23229,14 @@ fn adopt_radio(verbose_log: isize) {
         unsafe {
             say(-1, verbose_log, "vortex-init: radio is at CFUN ");
             put_dec(verbose_log, v[0]);
-            say(-1, verbose_log, " and nobody owns it, turning it back on\n");
+            say(-1, verbose_log, " and nobody owns it, cycling it back on\n");
         }
-        unsafe { at_io(-1, verbose_log, b"AT+CFUN=1", &mut reply, false) };
+        let got = unsafe { radio_power_on(-1, verbose_log) };
+        unsafe {
+            say(-1, verbose_log, "vortex-init: radio power -> CFUN ");
+            put_dec(verbose_log, got);
+            say(-1, verbose_log, "\n");
+        }
         write_file_create(MODEM_READY, b"1\n");
     }
 }
