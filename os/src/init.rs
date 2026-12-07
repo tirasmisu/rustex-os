@@ -9351,7 +9351,14 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // The first SIP the carrier sees from this OS: an unauthenticated
             // REGISTER, whose 401 names the AKA challenge and the realm. See
             // sip_register for why it is deliberately unauthenticated.
-            unsafe { sip_register(tty, log, cmd) };
+            //
+            // Plain `reg` walks the whole offered anchor list; `reg6 <addr>`
+            // targets one. See sip_register_all.
+            if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") {
+                unsafe { sip_register_all(tty, log) };
+            } else {
+                unsafe { sip_register(tty, log, cmd) };
+            }
         } else if cmd_is(cmd, b"power") {
             // Battery, the charge switch the kernel actually uses, and per-daemon
             // CPU over a fixed window. This is the measurement that "the battery
@@ -12267,6 +12274,72 @@ fn parse_dotted_ipv6(s: &[u8], out: &mut [u8; 16]) -> bool {
     n == 16
 }
 
+/// Collect every address in a `+CGCONTRDP` P-CSCF field.
+///
+/// The modem puts the WHOLE list in that one field, space separated. Stock's own
+/// DataCallResponse for the IMS PDN shows it verbatim:
+///
+///     pcscf=[/2001:1890:1f8:21c5::1:2, /2001:1890:1f8:2229::1:3, /2001:1890:1f8:21a5::1:3]
+///
+/// and `imsm_update_pdn_info, have pcscf info, num = 3` in the same boot. Each
+/// address is rendered as sixteen decimal octets, and `parse_dotted_ipv6` stops
+/// as soon as it has sixteen -- so passing it the whole field silently yielded
+/// the FIRST anchor only. Every REGISTER attempt through v307 therefore asked one
+/// address out of three, and "the anchor ignored us" could just as well have been
+/// "that anchor ignored us". Splitting first is the whole fix.
+///
+/// Returns how many were written; `out` may be larger than the list.
+fn parse_pcscf_list(field: &[u8], out: &mut [[u8; 16]]) -> usize {
+    let mut n = 0usize;
+    let mut i = 0usize;
+    while i < field.len() && n < out.len() {
+        while i < field.len() && matches!(field[i], b' ' | b'\t' | b',' | b'"' | b'\r') {
+            i += 1;
+        }
+        let s = i;
+        while i < field.len() && !matches!(field[i], b' ' | b'\t' | b',' | b'"' | b'\r') {
+            i += 1;
+        }
+        if i > s {
+            let mut a = [0u8; 16];
+            if parse_dotted_ipv6(&field[s..i], &mut a) {
+                out[n] = a;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// Write the anchor list: `/tmp/ims-pcscf` stays the primary address (every
+/// existing reader -- `pcs`, `tls`, `reg`, `net6` -- expects exactly one), and
+/// `/tmp/ims-pcscf-all` carries all of them, one per line, for `reg`.
+fn write_pcscf_list(list: &[[u8; 16]], n: usize) {
+    if n == 0 {
+        return;
+    }
+    let mut p = [0u8; 48];
+    let pn = ipv6_to_text(&list[0], &mut p);
+    p[pn] = b'\n';
+    let _ = write_file_create(b"/tmp/ims-pcscf\0", &p[..pn + 1]);
+    let mut all = [0u8; 256];
+    let mut k = 0usize;
+    let mut i = 0usize;
+    while i < n {
+        let mut t = [0u8; 48];
+        let tn = ipv6_to_text(&list[i], &mut t);
+        if k + tn + 1 > all.len() {
+            break;
+        }
+        all[k..k + tn].copy_from_slice(&t[..tn]);
+        k += tn;
+        all[k] = b'\n';
+        k += 1;
+        i += 1;
+    }
+    let _ = write_file_create(b"/tmp/ims-pcscf-all\0", &all[..k]);
+}
+
 /// Split a `+CGCONTRDP` line into its comma-separated fields, stripping quotes.
 ///
 /// Returns the number of fields written. Quoted fields may be empty, which is the
@@ -13936,22 +14009,29 @@ fn stage_cgcontrdp(rep: &[u8], log: isize, cid: i32, allow_addr: bool) -> bool {
         }
         // P-CSCF, the one field that makes SIP possible at all.
         if nf > 7 {
+            let mut list = [[0u8; 16]; 4];
+            let mut ln = 0usize;
             for idx in [7usize, 8usize] {
                 if idx >= nf || f[idx].is_empty() {
                     continue;
                 }
-                let mut p = [0u8; 16];
-                if parse_dotted_ipv6(trim_field(f[idx]), &mut p) {
+                ln += parse_pcscf_list(trim_field(f[idx]), &mut list[ln..]);
+            }
+            if ln > 0 {
+                write_pcscf_list(&list, ln);
+                unsafe {
+                    say(-1, log, "  cgcontrdp: pcscf anchors ");
+                    put_dec(log, ln as i32);
+                    say(-1, log, "\n");
+                }
+                for idx in 0..ln {
                     let mut txt = [0u8; 48];
-                    let tn = ipv6_to_text(&p, &mut txt);
-                    txt[tn] = b'\n';
-                    let _ = write_file_create(b"/tmp/ims-pcscf\0", &txt[..tn + 1]);
+                    let tn = ipv6_to_text(&list[idx], &mut txt);
                     unsafe {
                         say(-1, log, "  cgcontrdp: pcscf ");
                         say_bytes(-1, log, &txt[..tn]);
                         say(-1, log, "\n");
                     }
-                    break;
                 }
             }
         }
@@ -14722,8 +14802,36 @@ unsafe fn net6_report(tty: isize, log: isize) {
         }
     }
 
-    // The decisive block: where does the P-CSCF actually go?
+    // The decisive block: where does each P-CSCF actually go?
     out2(tty, log, b"net6: --- route to P-CSCF ---\n");
+    // Prefer the full list: stock's IMS PDN offers three anchors
+    // (`pcscf list number v4(0) v6(3)`) and a verdict on only the first cannot
+    // distinguish "the route is wrong" from "this anchor is the wrong one".
+    let mut all = [0u8; 256];
+    let an = read_file_bytes(b"/tmp/ims-pcscf-all\0", &mut all);
+    if an > 0 {
+        let mut i = 0usize;
+        let mut idx = 0i32;
+        while i < an {
+            let mut e = i;
+            while e < an && all[e] != b'\n' && all[e] != b'\r' {
+                e += 1;
+            }
+            if e > i {
+                idx += 1;
+                out2(tty, log, b"net6: anchor ");
+                out_dec2(tty, log, idx);
+                out2(tty, log, b" ");
+                out2(tty, log, &all[i..e]);
+                out2(tty, log, b"\n");
+                net6_route_one(&all[i..e], &f[..fe], tty, log);
+            }
+            i = e + 1;
+        }
+        if idx > 0 {
+            return;
+        }
+    }
     let mut pc = [0u8; 64];
     let pn = read_file_bytes(b"/tmp/ims-pcscf\0", &mut pc);
     let mut pe = pn;
@@ -14734,16 +14842,19 @@ unsafe fn net6_report(tty: isize, log: isize) {
         out2(tty, log, b"net6: no /tmp/ims-pcscf -- nothing to resolve\n");
         return;
     }
+    net6_route_one(&pc[..pe], &f[..fe], tty, log);
+}
+
+/// Resolve one anchor in the kernel's table and say whether it leaves the bearer.
+///
+/// `bearer` is the interface name the IMS PDN owns; it may be empty, in which case
+/// the verdict can only report the device the packet leaves by.
+unsafe fn net6_route_one(addr_text: &[u8], bearer: &[u8], tty: isize, log: isize) {
     let mut dst = [0u8; 16];
-    if !ipv6_parse_text(&pc[..pe], &mut dst) {
-        out2(tty, log, b"net6: cannot parse the stored P-CSCF\n");
+    if !ipv6_parse_text(addr_text, &mut dst) {
+        out2(tty, log, b"net6:   cannot parse this address\n");
         return;
     }
-    let mut pt = [0u8; 52];
-    let ptn = ipv6_to_text(&dst, &mut pt);
-    out2(tty, log, b"net6: dst ");
-    out2(tty, log, &pt[..ptn]);
-    out2(tty, log, b"\n");
     let mut dev = [0u8; 16];
     let mut dev_len = 0usize;
     let mut gw = [0u8; 16];
@@ -14751,26 +14862,28 @@ unsafe fn net6_report(tty: isize, log: isize) {
         Some(plen) => {
             let mut gt = [0u8; 52];
             let gtn = ipv6_to_text(&gw, &mut gt);
-            out2(tty, log, b"net6: matches /");
+            out2(tty, log, b"net6:   matches /");
             out_dec2(tty, log, plen as i32);
             out2(tty, log, b" via ");
             out2(tty, log, &gt[..gtn]);
             out2(tty, log, b" dev ");
             out2(tty, log, &dev[..dev_len]);
             out2(tty, log, b"\n");
-            let bearer_is_ims = dev_len == fe && &dev[..dev_len] == &f[..fe];
+            let bearer_is_ims = !bearer.is_empty() && dev_len == bearer.len() && &dev[..dev_len] == bearer;
             out2(
                 tty,
                 log,
-                if bearer_is_ims {
-                    b"net6: VERDICT leaves via the IMS bearer -- correct\n"
+                if bearer.is_empty() {
+                    b"net6:   verdict: bearer unknown (no /tmp/ims-iface)\n"
+                } else if bearer_is_ims {
+                    b"net6:   verdict: leaves via the IMS bearer -- correct\n"
                 } else {
-                    b"net6: VERDICT leaves via a DIFFERENT interface -- SIP will not work\n"
+                    b"net6:   verdict: leaves via a DIFFERENT interface -- SIP will not work\n"
                 },
             );
         }
         None => {
-            out2(tty, log, b"net6: VERDICT no route at all -- the packet never leaves\n");
+            out2(tty, log, b"net6:   verdict: no route at all -- the packet never leaves\n");
         }
     }
 }
@@ -15215,12 +15328,57 @@ unsafe fn sip_raw(tty: isize, log: isize) {
     }
 }
 
+/// `reg`: ask every anchor the bearer offered, not just the primary.
+///
+/// Stock's IMS PDN reply carries three P-CSCF addresses and its vendor stack keeps
+/// all three (`pcscf list number v4(0) v6(3)`). One anchor refusing, or being
+/// unreachable from this PDN, is not the network rejecting the subscriber -- and
+/// asking only the first is how several flashes ended on a single uninformative
+/// silence. Each attempt is reported separately so a success on the second or third
+/// is visible as such.
+///
+/// The console beat is refreshed between attempts: three blocking exchanges can
+/// approach the 60 s stale threshold, and PID 1 would then respawn a console that
+/// was working correctly.
+unsafe fn sip_register_all(tty: isize, log: isize) {
+    let mut list = [0u8; 256];
+    let n = read_file_bytes(b"/tmp/ims-pcscf-all\0", &mut list);
+    if n == 0 {
+        sip_register(tty, log, b"reg");
+        return;
+    }
+    let mut i = 0usize;
+    let mut idx = 0i32;
+    while i < n {
+        let mut e = i;
+        while e < n && list[e] != b'\n' && list[e] != b'\r' {
+            e += 1;
+        }
+        if e > i {
+            idx += 1;
+            out2(tty, log, b"reg: --- anchor ");
+            out_dec2(tty, log, idx);
+            out2(tty, log, b" ---\n");
+            write_num_file(CONSOLE_BEAT, now_ms() as i64);
+            let mut c = [0u8; 64];
+            c[..5].copy_from_slice(b"reg6 ");
+            let l = (e - i).min(58);
+            c[5..5 + l].copy_from_slice(&list[i..i + l]);
+            sip_register(tty, log, &c[..5 + l]);
+            write_num_file(CONSOLE_BEAT, now_ms() as i64);
+        }
+        i = e + 1;
+    }
+    out2(tty, log, b"reg: tried ");
+    out_dec2(tty, log, idx);
+    out2(tty, log, b" anchor(s)\n");
+}
+
 /// Send a real SIP REGISTER to the discovered P-CSCF and print what comes back.
 ///
 /// This is the first step of owning IMS registration in Rust rather than driving
 /// the vendor stack (docs/MODEM-CALLS.md 13.30). The `pcs` probe proved the
 /// signalling port answers (13.29); this sends actual SIP on it.
-///
 /// The FIRST exchange is deliberately unauthenticated. A carrier P-CSCF answers an
 /// unauthenticated REGISTER with `401` plus a `WWW-Authenticate` header, and that
 /// header is the authoritative statement of what the network wants: the realm, the
@@ -15241,8 +15399,6 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // (stock logs `pcscf list number v4(0) v6(3)`) and every attempt so far has used
     // only the first, so "the anchor ignored us" may simply be "that one anchor did".
     let mut pc = [0u8; 16];
-    let mut txt = [0u8; 64];
-    let mut end = 0usize;
     {
         let override_arg = if starts_with(cmd, b"reg6 ") {
             let rest = &cmd[5..];
@@ -15271,8 +15427,9 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
             out2(tty, log, a);
             out2(tty, log, b"\n");
         } else {
+            let mut txt = [0u8; 64];
             let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
-            end = n;
+            let mut end = n;
             while end > 0 && matches!(txt[end - 1], b'\n' | b'\r' | b' ' | 0) {
                 end -= 1;
             }
@@ -17388,7 +17545,10 @@ fn ims_bringup(fd: isize, log: isize) {
                 }
             }
             let mut has_pcscf = false;
-            let mut pcscf = [0u8; 16];
+            // Every anchor the bearer offered, not just the first. See
+            // parse_pcscf_list for the stock evidence that there are three.
+            let mut pcscf_all = [[0u8; 16]; 4];
+            let mut pcscf_n = 0usize;
             // The 3GPP view, on the bearer's own cid, for the P-CSCF list.
             {
                 let mut c = [0u8; 40];
@@ -17429,8 +17589,11 @@ fn ims_bringup(fd: isize, log: isize) {
                                 }
                             }
                         }
-                        if nf > 7 && !f[7].is_empty() && !has_pcscf {
-                            has_pcscf = parse_dotted_ipv6(f[7], &mut pcscf);
+                        if nf > 7 && !f[7].is_empty() && pcscf_n == 0 {
+                            pcscf_n = parse_pcscf_list(f[7], &mut pcscf_all);
+                            if pcscf_n > 0 {
+                                has_pcscf = true;
+                            }
                         }
                         from = at + 12;
                     }
@@ -17529,10 +17692,12 @@ fn ims_bringup(fd: isize, log: isize) {
                     write_file_create(b"/tmp/ims-iface\0", &g[..kn]);
                 }
                 if has_pcscf {
-                    let mut p = [0u8; 48];
-                    let pn = ipv6_to_text(&pcscf, &mut p);
-                    p[pn] = b'\n';
-                    write_file_create(b"/tmp/ims-pcscf\0", &p[..pn + 1]);
+                    write_pcscf_list(&pcscf_all, pcscf_n);
+                    if pcscf_n > 1 {
+                        say(-1, log, "  ims: ");
+                        put_dec(log, pcscf_n as i32);
+                        say(-1, log, " P-CSCF anchors offered\n");
+                    }
                     // And route it out of the bearer that owns it. Writing the
                     // address without this leaves the anchor matched only by the
                     // internet default route on the other PDN -- a TCP handshake

@@ -5641,3 +5641,82 @@ are not the same problem and had not previously been distinguished.
 v308 = v307 + these three changes. `boot_A.v308.img`, md5
 `b65edffb3abc05e33c84a01721ee6c26`, and the ramdisk's `init` was verified
 byte-identical to the newly built binary (`1ee7e49fd589d695982af281be1c240e`).
+
+---
+
+### 13.56 THE ANSWER: the modem hands back three P-CSCFs, and we only ever read one
+
+This is the finding the stock files were worth extracting for. Stock's own
+`DataCallResponse` for the IMS PDN, verbatim:
+
+```
+46.795 DSM-C-0: DataCallResponse: { cause=0 retry=-1 cid=100 linkStatus=2
+   protocolType=1 ifname=ccmni0
+   addresses=[2600:381:ad6c:34b7:9254:13c5:b0b1:5818/64]
+   dnses=[/fc00:a:a::400] gateways=[/::]
+   pcscf=[/2001:1890:1f8:21c5::1:2,
+          /2001:1890:1f8:2229::1:3,
+          /2001:1890:1f8:21a5::1:3] }
+```
+
+and the vendor stack keeps all three:
+
+```
+47.029 VoLTE IMCB-0:  pcscf list number v4(0) v6(3)
+46.981 VoLTE IMSM: imsm_update_pdn_info, have pcscf info, num = 3
+```
+
+**The whole list arrives in one space-separated `+CGCONTRDP` field.** Our parser
+did this:
+
+```rust
+if nf > 7 && !f[7].is_empty() && !has_pcscf {
+    has_pcscf = parse_dotted_ipv6(f[7], &mut pcscf);
+}
+```
+
+`parse_dotted_ipv6` consumes sixteen decimal octets and stops. Fed a field that
+holds three addresses, it silently returns **the first one and ignores the other
+two**. So every REGISTER this project has sent -- on every build through v307 --
+went to anchor 1 of 3, and "the network ignored us" was never distinguishable
+from "that particular anchor ignored us".
+
+This is worth stating plainly because it is the kind of bug that hides behind a
+plausible reading of a correct probe: `pcs` really did complete a TCP handshake,
+because anchor 1 really was listening. Everything downstream was measured against
+one third of the network's answer.
+
+**Fix (v309).** `parse_pcscf_list` splits the field on whitespace before parsing,
+so all of them are collected:
+
+* `/tmp/ims-pcscf` still holds the primary address, unchanged, because `pcs`,
+  `tls`, `reg`, `raw` and `net6` all expect exactly one there.
+* `/tmp/ims-pcscf-all` is new: every anchor, one per line.
+* `reg` now walks the whole list (`sip_register_all`), reporting each attempt
+  separately as `reg: --- anchor N ---`, so a success on the second or third is
+  visible as a success rather than hidden inside a single silence. It refreshes
+  the console beat between attempts, since three blocking exchanges can approach
+  the 60 s stale threshold and PID 1 would otherwise respawn a working console.
+* `reg6 <addr>` remains for targeting one anchor explicitly.
+* `net6` prints a route verdict per anchor instead of only the primary.
+
+The parse was checked against the stock field shape in
+`tools/_pclist.py`: three space-separated dotted-decimal addresses yield three
+anchors, where the old single-parse yielded one.
+
+**Also from these same lines, two facts that reframe earlier work:**
+
+1. In stock the IMS PDN *is* `ccmni0` (cid 100), and it holds the global IPv6
+   plus the default route. Our OS gives `ccmni0` to the internet PDN and puts IMS
+   on `ccmni1`/`ccmni2`, so the interface names do not correspond between the two
+   systems and must not be compared directly. §13.53's conclusion stands -- the
+   anchor has to be reached over the PDN that owns it -- but the name in any log
+   needs to be read as "whichever bearer carried the P-CSCF list", not as a fixed
+   interface.
+2. Stock's IMS PDN is IPv6-only for P-CSCF (`v4(0)`), with `mtu=1430` and
+   `qci=5`, and `signaling_flag=1` on ebi 6. There is no IPv4 anchor to fall back
+   to on this network, so an IPv4-only attempt can never succeed here.
+
+v309 = v308 + the anchor-list fix. `boot_A.v309.img`, md5
+`ad2acf34dd2d6a3550cfa4e834850946`, ramdisk `init` verified byte-identical to the
+built binary (`589a38ce8d29c8819e62c7da6039b601`).
