@@ -6129,3 +6129,69 @@ and "IRadio registered". That loop also burns battery every iteration, so it
 wants fixing before anything else is measured.
 
 v320 md5 `d15f8292b1f99239f6c5d06fc95c7ec1`.
+
+### 13.40 The missing step was `AT+EIF`, and it is necessary but not sufficient
+
+Everything stock does at the modem before its IMS PDN proposal had been reproduced
+except two commands this project had never sent. Both are in stock's own dump:
+
+```
+[38.026343] W: 29>AT+EIF=100, "ifst", "up", 2
+[38.308638] W: 81>AT+EIF=100, "ipupdate", 2, "<addressing>"
+[38.315803] R: 83<+EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+```
+
+Seven milliseconds separate the address report from the proposal, with nothing else
+in between, and `AT+EIFCONFIG=3` (sent by stock at t+16.28 s, before any PDN) is what
+makes the modem announce an interface at all. The formats are in `libmtk-ril.so`
+(`AT+EIF=%d, "ifst", %s, %d`, `AT+EIF=%d, "ipupdate", %d, "`, and the request URCs
+`+EIF: %s, ifup|ipchg|ipadd|ipdel, %s`); the payload for `ipupdate` is the address in
+the modem's own dotted-sixteen-octet form, which is what `AT+EPDN` prints.
+
+Measured on v331: with `EIFCONFIG=3` set at boot, `AT+EIF=100, "ifst", "up", 2` is
+accepted and the dotted `/64` form of `ipupdate` answers `OK`. Without `EIFCONFIG`
+the same `ifst` is refused with `CME ERROR 5636`, for every interface number tried
+(100, 1) -- which is why it looked impossible: the command is only valid for an
+interface the modem announced, and it only announces when reporting is enabled before
+the interface comes up.
+
+v332 then moved the arming to the report, matching stock's 557 ms / 282 ms spacing:
+
+```
+AT+EIMSRCS=0,0
+AT+EIMSCFG=1,0,0,0,1,1        (+557 ms)
+AT+EIF=100, "ifst", "up", 2   -> OK
+AT+EIF=100, "ipupdate", 2, "<v6/64>"  -> OK   (+282 ms)
+```
+
+and the modem **still does not propose**: `/tmp/modem-at.log` holds `+EIMSPDN: "init"`
+and never `"notify"`. So the interface report is not the gate by itself.
+
+Two other things were settled on the way, both by reading the library rather than
+guessing:
+
+* `+EWIFIPDNACT` is a **WiFi** notification, not a data bearer one: the string sits in
+  `.rodata` beside `RFX_MSG_REQUEST_SET_WIFI_IP_ADDRESS` and `AT+EWIFIASC`. Its
+  `: 0` on this handset (and in stock) means nothing for LTE.
+* The proposal is not gated on the `EIFCONFIG`/`ifst`/`ipupdate` gesture alone, and
+  not on the arming form either (stock sends only `1,0,0,0,1,1`; the `1,1` form this
+  project used to send appears nowhere in stock's transcript).
+
+What is left is the part AT cannot express. Stock's modem proposes the IMS PDN only
+after its own IMS PDN manager (IMSMMD) is running, and in stock that manager is
+started and driven by the vendor IMS service over CCCI -- `mtkfusionrild`,
+`volte_imsm_93`, and the `ptty2ims`/`ptty3ims` channels. This OS publishes none of
+the `gsmtty*` channels (`ls /dev/radio` lists 16 entries, all `ptty*`/`atci1`) and
+`emslogger1` never stays up, so the vendor IMS path has never run here. Every AT
+command in the sequence can be correct and the modem still has no reason to propose,
+because nothing has told it an IMS client exists.
+
+The measured state of the AP-side IMS bearer confirms the consequence rather than a
+cause: `ccmni2` holds only `fe80::10:2b26:5a01`, `Icmp6InRouterAdvertisements` is 2
+(both on `ccmni0`, which does hold `2600:0381:c380:7878:...`), and `ccmni2` has
+received zero bytes all boot. A PDN the modem created on its own account gets an RA;
+one forced from the AP side does not.
+
+Next: make the vendor IMS path run -- publish `gsmtty`, keep `emslogger1` up, and let
+`mtkfusionrild`/`volte_imsm_93` start IMSMMD -- then the proposal is expected to
+arrive without any further AT work, because everything before it is already exact.

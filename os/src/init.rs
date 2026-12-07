@@ -98,6 +98,8 @@ const SYS_ACCEPT: usize = 285;
 /// address the packet did not arrive from.
 const SYS_GETSOCKNAME: usize = 286;
 const SYS_RECV: usize = 291;
+const SYS_RT_SIGACTION: usize = 67;
+const SIGPIPE: usize = 13;
 /// ARM EABI number, used to set the ICMPv6 hop limit to 255 (see `send_rs`).
 ///
 /// It was 366, which is the i386 number. On ARM nothing lives at 366 that takes
@@ -1194,6 +1196,28 @@ fn dump_dir(out: isize, log: isize, path: &[u8], label: &str) {
     unsafe { say(out, log, " (") };
     unsafe { say_bytes(out, log, &m[..n]) };
     unsafe { say(out, log, " entries)\n") };
+}
+
+/// Ignore SIGPIPE for PID 1 and everything it forks.
+///
+/// This is not defensive tidiness; it is a measured reason for going blind.
+/// Every console write in this program targets a tty that can disappear when the
+/// USB console re-enumerates. On a closed peer `write()` raises SIGPIPE, whose
+/// default action kills the writer. The `logd` sink echoes vendor log lines to
+/// that tty, so the first console churn after boot killed the sink -- and from
+/// then on every `__android_log_print` in every vendor daemon went into a socket
+/// nobody was reading. Measured on v321: `/tmp/logd.log` frozen at 231 lines for
+/// the eight minutes rild was running, with not one rild or volte line in it,
+/// which is exactly why IRadio registration could not be observed at all.
+///
+/// Ignored dispositions survive `execve`, so the vendor daemons inherit this.
+fn ignore_sigpipe() {
+    // ARM 32-bit `struct sigaction`: handler(4) flags(4) restorer(4) mask(8).
+    let mut act = [0u8; 20];
+    act[0..4].copy_from_slice(&1u32.to_le_bytes()); // SIG_IGN == 1
+    unsafe {
+        sys4(SYS_RT_SIGACTION, SIGPIPE, act.as_ptr() as usize, 0, 8);
+    }
 }
 
 /// Minimal stand-in for `logd`.
@@ -2686,6 +2710,23 @@ const RILD_DESIRED: &[u8] = b"/tmp/rild-desired\0";
 const RILD_OFF: &[u8] = b"/tmp/rild-off\0";
 /// How many times the main loop has put rild back.
 static mut RILD_RESTARTS: u32 = 0;
+/// Set once the modem stage has handed the channel to the radio sequence.
+///
+/// `start_modem`'s expensive body -- the 3 s mux wait, `start_ims_stack`,
+/// `hold_ims_tty` and the whole defer decision -- used to re-run on every visit
+/// from the main loop, because the defer path returns `true` without the caller
+/// ever seeing a reason to stop asking. Measured on v319 and v320: more than 150
+/// repetitions of
+///
+///     IMS daemons started before rild
+///     radio sequence owns the modem; rild deferred to its handover
+///     mux attempt 1 mode=basic / mux up, channels are /dev/radio/*
+///
+/// in a single boot. Nothing in that body is idempotent-cheap: `start_ims_stack`
+/// scans `/proc` five times and `hold_ims_tty` sleeps. It also burns battery every
+/// iteration, which on this handset is a first-class concern. The flag makes the
+/// defer decision once per boot; a restart of the sequence clears it.
+static mut MODEM_STAGE_DEFERRED: bool = false;
 /// Set when the restart budget is spent, so the decision is logged once.
 static mut RILD_GAVE_UP: bool = false;
 /// When to retire the suspend HAL: 0 = not scheduled, -1 = done.
@@ -4551,8 +4592,29 @@ unsafe fn start_ims_service(
 /// rild, so hwservicemanager has finished reading the /system and /vendor VINTF
 /// manifests before anything tries to register with it. Doing this inside
 /// start_modem raced the modem settle window and lost that race every boot.
+/// Once-guard for `start_android_services`. See the note there.
+static mut ANDROID_SERVICES_STARTED: bool = false;
+
 fn start_android_services(out: isize, log: isize) {
     boot_step(b"android-services");
+    // Once per boot, and the guard is load-bearing.
+    //
+    // v324 measured the whole boot block re-entering this every console-loop
+    // iteration, roughly every 1.5 s: the log showed `suspend-hal running` /
+    // `suspend HAL is up (attempt 1)` / `exited, status 6` about seventy times in
+    // 110 s, and that is a process forked, aborted and reaped twice a second for
+    // the life of the battery. servicemanager and hwservicemanager were spared
+    // only because they have `proc_pid_named` guards; the suspend HAL has none by
+    // design ("this function runs once per boot"), and that assumption was false
+    // because `storage_ok` and `modem_started` are locals of the boot block, not
+    // of the loop. Guarding here fixes the fork loop without touching the boot
+    // ordering.
+    unsafe {
+        if ANDROID_SERVICES_STARTED {
+            return;
+        }
+        ANDROID_SERVICES_STARTED = true;
+    }
     // hwservicemanager reads the VINTF manifests **once, at startup**, from
     // /system/etc/vintf/manifest.xml and /vendor/etc/vintf/manifest.xml. Every
     // radio HAL entry lives in the vendor one, so if /vendor is not mounted at
@@ -4612,12 +4674,87 @@ fn start_android_services(out: isize, log: isize) {
     // suspend@1.0-service"), so the comm is neither this path nor stable, and a
     // guard that cannot match would only look like protection. This function runs
     // once per boot; the duplicate case cannot arise.
-    start_daemon(
-        b"/system/bin/hw/android.system.suspend@1.0-service\0",
-        out,
-        log,
-        "suspend-hal",
-    );
+    // Bounded retry, and it is the whole point of this build.
+    //
+    // v323 measured the HAL dying with SIGABRT on every attempt --
+    // `/tmp/suspend-hal.log` held `libc: Fatal signal 6 (SIGABRT)`, `ps` showed
+    // no suspend HAL, and running it by hand from the console reproduced
+    // `run killed by signal 6` with no message on stderr. It prints nothing, so
+    // the failure is before its own logging. The most likely cause is ordering:
+    // this call used to fire immediately after `hwservicemanager` was forked,
+    // and a HIDL service whose `registerAsService("default")` reaches a
+    // servicemanager that has not finished starting aborts rather than returning
+    // an error. Stock registers the same binary at t+8.27 s
+    // (logcat-stock-mono.txt:154), long after its service manager is up.
+    //
+    // So: give the service manager time, then try again with a growing gap. Six
+    // attempts is deliberate. `rild` waits for `ISystemSuspend` forever, so an
+    // unregistered service is a phone with no IRadio and no cellular at all --
+    // worth real effort -- but an unbounded retry of a binary that aborts would
+    // fork for the life of the battery, and battery is the other constraint here.
+    //
+    // Liveness is read from the renamed process, not from this name: HIDL strips
+    // the namespace ("Removing namespace from process name
+    // android.system.suspend@1.0-service to suspend@1.0-service"), and `comm` is
+    // 15 bytes, so the registered process appears as `suspend@1.0-ser`.
+    unsafe {
+    sleep_ms(1_500);
+    let mut attempt = 0u32;
+    let mut registered = false;
+    while attempt < 6 {
+        attempt += 1;
+        start_daemon(
+            b"/system/bin/hw/android.system.suspend@1.0-service\0",
+            out,
+            log,
+            "suspend-hal",
+        );
+        // Two seconds is enough for execve, libhwbinder init and the rename.
+        sleep_ms(2_000);
+        // Match ONLY the renamed process. The pre-rename `comm` is
+        // `android.system.` and it is present for a second or two before the
+        // abort -- v324's first version accepted that as success and reported
+        // "suspend HAL is up (attempt 1)" for a process that had already been
+        // scheduled to die. The rename to `suspend@1.0-service` happens in
+        // `registerAsService`, so its presence is the actual claim being made:
+        // the service manager accepted the registration.
+        if proc_pid_named("suspend@1.0-ser") > 0 {
+            // Confirm it survived the grace period, so a process that renamed and
+            // then aborted is not called healthy.
+            sleep_ms(1_500);
+            if proc_pid_named("suspend@1.0-ser") > 0 {
+                registered = true;
+                say_num(out, log, "vortex-init: suspend HAL registered (attempt ", attempt as i32);
+                say(out, log, "); rild can now get ISystemSuspend\n");
+                break;
+            }
+        }
+        say_num(out, log, "vortex-init: suspend HAL not up after attempt ", attempt as i32);
+        say(out, log, "; see /tmp/suspend-hal.log\n");
+        // Growing gap, so a slow service manager is given room without a spin.
+        sleep_ms(1_000 * attempt as i64);
+    }
+    if !registered {
+        // Loud on purpose. This single line is the difference between "cellular
+        // is broken for an unknown reason" and "IRadio cannot be registered".
+        say(out, log,
+            "vortex-init: suspend HAL NEVER REGISTERED -- rild will block in \
+             getService(ISystemSuspend) and there will be no IRadio\n");
+        // And quote its own account, so the abort reason is in the boot log
+        // instead of only in a per-daemon file nobody reads at the right moment.
+        // It is empty when the HAL aborts before its first write, which is itself
+        // the answer: nothing fails at logging, the process dies before main.
+        let mut sb = [0u8; 400];
+        let sn = read_file_bytes(b"/tmp/suspend-hal.log\0", &mut sb);
+        if sn > 0 {
+            say(out, log, "vortex-init: suspend-hal.log says: ");
+            say_bytes(out, log, &sb[..sn]);
+            say(out, log, "\n");
+        } else {
+            say(out, log, "vortex-init: /tmp/suspend-hal.log is empty\n");
+        }
+    }
+    }
 }
 
 /// Report SELinux state. Deliberately read-only.
@@ -5155,6 +5292,16 @@ fn hold_ims_tty(out: isize, log: isize) -> bool {
 }
 
 fn start_rild(out: isize, log: isize) -> bool {
+    // Idempotent. With the bearer keeper moved off `atci1` the handover now
+    // starts rild at the end of the radio sequence, and the console-loop
+    // supervisor can ask for it on the same boot. A second instance would
+    // open `atci1` as a second reader and eat the first one's replies, which
+    // is the exact contention this project already paid for once (13.26).
+    // Return the live instance instead of forking another.
+    if proc_pid_named("mtkfusionrild") > 0 {
+        write_file_create(RILD_OWNS_AT, b"1\n");
+        return true;
+    }
     // The IMS database directory the same rc file creates on post-fs-data.
     mkdir(b"/data/vendor/radio\0");
     let ok = unsafe {
@@ -5194,15 +5341,24 @@ fn start_rild(out: isize, log: isize) -> bool {
 /// silently does nothing, "did the daemon actually run" is the first question,
 /// so the child reports through a pipe: a byte containing the errno on failure,
 /// nothing at all on success (it is gone by then).
-/// Open `/tmp/<name>.log`, truncating, for a daemon's own stdout/stderr.
+/// Open `/tmp/<name>.log`, appending, for a daemon's own stdout/stderr.
 ///
 /// The shared log is a fixed 4 KB mirror of the kernel ring, and every vendor
 /// daemon writes into it. One chatty tag is enough to push a whole boot's real
 /// evidence out -- that has already happened, with an IMS agent reprinting a
 /// failed socket every few milliseconds until the modem sequence was buried
-/// behind 150 copies of the same line. A per-daemon file cannot be buried, it is
-/// truncated per start so it only ever holds the current attempt, and it turns
-/// "volte_ua exited" into "volte_ua exited because <line>".
+/// behind 150 copies of the same line. A per-daemon file cannot be buried, and
+/// it turns "volte_ua exited" into "volte_ua exited because <line>".
+///
+/// APPEND, not truncate, and that distinction cost a whole session. This used to
+/// open with `O_TRUNC` so the file "only ever holds the current attempt". But the
+/// supervisor restarts rild, and each restart truncated the file a moment after
+/// rild filled it -- so `/tmp/mtkfusionrild.log` read back empty while rild had
+/// `restarts=2`, and the vendor IMS daemons' files were empty for the same
+/// reason. The output was never missing, only thrown away. /tmp is a fresh tmpfs
+/// every boot, so appending still gives one boot's history and now keeps every
+/// attempt inside it, which is the only way to tell a crash loop from a single
+/// failure.
 ///
 /// Returns a negative errno when it cannot be opened; callers fall back to the
 /// shared log rather than losing the output entirely.
@@ -5223,7 +5379,7 @@ unsafe fn daemon_log(name: &str) -> isize {
         k += 1;
     }
     path[k] = 0;
-    open(&path[..k + 1], O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+    open(&path[..k + 1], O_WRONLY | O_CREAT | O_APPEND, 0o644)
 }
 
 /// Point fds 1 and 2 at `fd`. Safe to call more than once.
@@ -5698,6 +5854,18 @@ fn boot_step(name: &[u8]) {
 /// from the main loop rather than blocking the boot here -- charging setup and
 /// the UI both live downstream of this call.
 fn start_modem(out: isize, log: isize) -> bool {
+    // Already handed over once this boot. Nothing below is cheap and none of it is
+    // useful a second time, so answer from the fact that was just established.
+    //
+    // This is what stops the >150-per-boot repetition of "IMS daemons started
+    // before rild / radio sequence owns the modem" measured on v319 and v320. The
+    // radio sequence's own handover (and the rild supervisor) remain the paths
+    // that actually start rild; this guard only stops the redundant re-scan.
+    unsafe {
+        if MODEM_STAGE_DEFERRED && !radio_seq_dead() {
+            return true;
+        }
+    }
     mkdir(b"/dev/socket\0");
     seed_modem_props(log);
     // The mux has to come first. rild does not talk to the raw modem port: it opens
@@ -5852,9 +6020,13 @@ fn start_modem(out: isize, log: isize) -> bool {
         unsafe {
             say(out, log,
                 "vortex-init: radio sequence owns the modem; rild deferred to its handover\n");
+            MODEM_STAGE_DEFERRED = true;
         }
         boot_step(b"rild-deferred");
         return true;
+    }
+    unsafe {
+        MODEM_STAGE_DEFERRED = false;
     }
     let rild = start_rild(out, log);
     boot_step(if rild { b"rild-ok" } else { b"rild-fail" });
@@ -9497,6 +9669,10 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // Where would a SIP packet actually go? Reads the kernel's own answer
             // instead of inferring it from a connect() result. See net6_report.
             unsafe { net6_report(tty, log) };
+        } else if starts_with(cmd, b"ping6 ") {
+            // Does the IMS bearer carry traffic at all? `pcs` cannot answer that;
+            // its control ports time out too, and a closed port returns RST.
+            unsafe { ping6(tty, log, console_arg(cmd)) };
         } else if cmd_is(cmd, b"pcs") {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
@@ -9565,6 +9741,14 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // One AT command with rild stood down. See atx.
             if fork_child(move || atx(tty, log, console_arg(cmd))) < 0 {
                 write_fd(tty, b"atx: cannot fork\n");
+            }
+        } else if starts_with(cmd, b"atraw ") {
+            // One AT command from hex, so quoting and odd bytes survive the console.
+            // `atx` is enough for plain commands, but every interesting command in
+            // this family carries quoted strings (`AT+EIF=100, "ifst", "up", 2`) and
+            // a host-side shell is one place too many to lose them.
+            if fork_child(move || atraw(tty, log, console_arg(cmd))) < 0 {
+                write_fd(tty, b"atraw: cannot fork\n");
             }
         } else if cmd_is(cmd, b"imsprim") {
             // The "IMS APN on cid 0" experiment. Tears down the internet PDN; see
@@ -10017,7 +10201,7 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
         } else if cmd_is(cmd, b"help") || cmd_is(cmd, b"?") {
             write_fd(
                 tty,
-                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], fb (fastboot), reboot, help\n",
+                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], ping6 <addr> [count], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], fb (fastboot), reboot, help\n",
             );
         }
     }
@@ -12288,6 +12472,19 @@ fn eapn_build(line: &mut [u8], name: &[u8], ty: &[u8], parts: usize) -> usize {
 }
 
 fn eapn_build_full(line: &mut [u8], name: &[u8], ty: &[u8]) -> usize {
+    eapn_build_proto(line, name, ty, b"IPV4V6")
+}
+
+/// The same attribute string with a chosen protocol pair.
+///
+/// Only the `ims` profile is not dual-stack. Stock's IMS bearer comes back as one
+/// IPv6 address with zero IPv4 anchors (`protocolType=1`, `pcscf list number
+/// v4(0) v6(3)`), and this project had always asked for IPV4V6 here. The profile is
+/// what `EAPNACT` activates, so the bearer requested from AT&T was dual-stack on an
+/// APN that is IPv6-only -- while the `AT+CGDCONT=2,"IPV6"` written afterwards
+/// changed a row `EAPNACT` never consults. Measured on v328: cid 2 up, P-CSCF
+/// returned, no prefix assigned, zero bytes received on `ccmni2` all boot.
+fn eapn_build_proto(line: &mut [u8], name: &[u8], ty: &[u8], proto: &[u8]) -> usize {
     let mut ln = 0usize;
     let mut put = |s: &[u8], ln: &mut usize| {
         let n = s.len().min(line.len() - *ln);
@@ -12298,8 +12495,12 @@ fn eapn_build_full(line: &mut [u8], name: &[u8], ty: &[u8]) -> usize {
     put(name, &mut ln);
     put(b"\",2,\"type=", &mut ln);
     put(ty, &mut ln);
+    put(b";protocol=", &mut ln);
+    put(proto, &mut ln);
+    put(b";roaming_protocol=", &mut ln);
+    put(proto, &mut ln);
     put(
-        b";protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147483647;inactive_timer=0\"",
+        b";authtype=0;carrier_enabled=1;max_conns=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147483647;inactive_timer=0\"",
         &mut ln,
     );
     ln
@@ -14272,6 +14473,70 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             return true;
         }
         round += 1;
+        // 0. Is the packet domain attached at all?
+        //
+        // v328 adds this. `AT+CGACT=1,<cid>` cannot succeed on a detached modem,
+        // and nothing looked at `+CGATT` after the boot's 8-round window closed at
+        // ~t+180 s, so a single detach was permanent for the rest of the boot.
+        // Measured on the handset 2026-12-07: attach completed early in the boot,
+        // then `+CGATT: 0` with every context inactive, `AT+CGATT=1` answering
+        // ERROR, and `ccmni2` reporting zero received bytes for nine minutes --
+        // which is why the P-CSCF never answered anything and `ping6` transmitted
+        // into nothing.
+        //
+        // The repair is stock's order: bind the initial-attach profile, then ask
+        // for attach. Both are cheap and idempotent, and NEITHER rewrites the APN
+        // table -- the table rewrite under a live session is what the timer-era
+        // churn did, and it is the reason the modem detached in the first place.
+        let mut rep_a = [0u8; 96];
+        let mut attached = true;
+        if let Some(n) = unsafe {
+            at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut rep_a, false, 6_000)
+        } {
+            let mut vals = [0i32; 1];
+            if ints_after(&rep_a[..n], b"+CGATT:", &mut vals) > 0 {
+                attached = vals[0] == 1;
+            }
+        }
+        if !attached {
+            let _ = unsafe {
+                at_exchange_budget(
+                    fd,
+                    -1,
+                    log,
+                    b"AT+EIAAPN=\"ereseller\",0",
+                    &mut rep_a,
+                    false,
+                    8_000,
+                )
+            };
+            let _ = unsafe {
+                at_exchange_budget(fd, -1, log, b"AT+CGATT=1", &mut rep_a, false, 8_000)
+            };
+            sleep_ms(5_000);
+            let mut rep_b = [0u8; 96];
+            let mut back = false;
+            if let Some(n) = unsafe {
+                at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut rep_b, false, 6_000)
+            } {
+                let mut vals = [0i32; 1];
+                if ints_after(&rep_b[..n], b"+CGATT:", &mut vals) > 0 {
+                    back = vals[0] == 1;
+                }
+            }
+            unsafe {
+                say(-1, log, "  pdn keep: PS detached, re-bind+CGATT=1 -> ");
+                put_dec(log, back as i32);
+                say(-1, log, "\n");
+            }
+            attached = back;
+        }
+        // A detached modem has no context worth repairing, and `CGACT=1` there just
+        // spends AT traffic. Back off a minute and try the attach again.
+        if !attached {
+            sleep_ms(60_000);
+            continue;
+        }
         // 1. Is it still up?
         let mut up = false;
         if let Some(n) =
@@ -15114,6 +15379,143 @@ unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, lo
     }
     sys3(SYS_CLOSE, fd as usize, 0, 0);
     r
+}
+
+/// `ping6 <addr> [count]`: an ICMPv6 echo to an address on the IMS bearer.
+///
+/// `pcs` cannot tell "the P-CSCF refused" from "nothing on this bearer answers at
+/// all", because its control ports time out too -- and a closed TCP port does not
+/// time out, it returns RST. Measured on v326: 5060, 5061 and the control port
+/// 5062 all sat silent, which is a data-path symptom, not a SIP one.
+///
+/// This asks the simplest question the path can be asked. An echo reply proves
+/// the bearer carries traffic and moves the problem back into SIP; a timeout on
+/// every sequence, while `Ip6OutRequests` in net6 still climbs, proves the bearer
+/// does not. Either answer is worth more than another theory.
+unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
+    let mut pos = 0usize;
+    let a = next_word(arg, &mut pos);
+    if a.is_empty() {
+        out2(tty, log, b"usage: ping6 <addr> [count]\n");
+        return;
+    }
+    let mut dst = [0u8; 16];
+    let mut parsed = false;
+    {
+        let mut s = [0u8; 46];
+        if a.len() <= s.len() {
+            s[..a.len()].copy_from_slice(a);
+            parsed = ipv6_parse_text(&s[..a.len()], &mut dst);
+        }
+    }
+    if !parsed {
+        out2(tty, log, b"ping6: cannot parse that as IPv6\n");
+        return;
+    }
+    let count = match parse_num(next_word(arg, &mut pos)) {
+        Some(n) if n > 0 && n <= 20 => n as i32,
+        _ => 4,
+    };
+    let id = 0x5658u16; // 'VX', so a reply can be matched to this sender
+    let mut txt = [0u8; 64];
+    let t = ipv6_to_text(&dst, &mut txt);
+    out2(tty, log, b"ping6: target ");
+    out2(tty, log, &txt[..t]);
+    out2(tty, log, b" count ");
+    out_dec2(tty, log, count);
+    out2(tty, log, b"\n");
+
+    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+    if fd < 0 {
+        out2(tty, log, b"ping6: cannot open an ICMPv6 raw socket\n");
+        return;
+    }
+    // Connect rather than `sendto`: this ABI wrapper set stops at five arguments
+    // and sendto needs six, the same reason send_rs connects first. It also pins
+    // the source selection to the route, which is the IMS bearer's address.
+    let mut sa = [0u8; 28];
+    sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+    sa[8..24].copy_from_slice(&dst);
+    if sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28) < 0 {
+        out2(tty, log, b"ping6: connect failed -- no route out of the bearer\n");
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        return;
+    }
+
+    let mut got = 0i32;
+    let mut seq = 0i32;
+    while seq < count {
+        seq += 1;
+        // 8-byte echo header plus 8 bytes of payload. The kernel fills the
+        // ICMPv6 checksum for an IPPROTO_ICMPV6 raw socket, pseudo-header
+        // included, so there is nothing to compute here. See send_rs.
+        let mut msg = [0u8; 16];
+        msg[0] = 128; // echo request
+        msg[4..6].copy_from_slice(&id.to_be_bytes());
+        msg[6..8].copy_from_slice(&(seq as u16).to_be_bytes());
+        msg[8..16].copy_from_slice(b"vortex6\0");
+        let w = sys4(SYS_WRITE, fd as usize, msg.as_ptr() as usize, 16, 0);
+        if w < 0 {
+            out2(tty, log, b"ping6: write failed errno ");
+            out_dec2(tty, log, -(w as i32));
+            out2(tty, log, b"\n");
+            break;
+        }
+        let mut left = 1_500i32;
+        let mut replied = false;
+        while left > 0 && !replied {
+            let step = if left >= 250 { 250 } else { left };
+            left -= step;
+            let mut pfd = [fd as i32, 1i32, 0i32];
+            if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, step as usize) <= 0 {
+                continue;
+            }
+            let mut buf = [0u8; 256];
+            let mut iov = [0u8; 8];
+            iov[0..4].copy_from_slice(&(buf.as_mut_ptr() as u32).to_le_bytes());
+            iov[4..8].copy_from_slice(&(buf.len() as u32).to_le_bytes());
+            let mut from = [0u8; 28];
+            let mut m = [0u8; 28];
+            m[0..4].copy_from_slice(&(from.as_mut_ptr() as u32).to_le_bytes());
+            m[4..8].copy_from_slice(&28u32.to_le_bytes());
+            m[8..12].copy_from_slice(&(iov.as_mut_ptr() as u32).to_le_bytes());
+            m[12..16].copy_from_slice(&1u32.to_le_bytes());
+            let n = sys3(SYS_RECVMSG, fd as usize, m.as_mut_ptr() as usize, 0);
+            if n < 8 {
+                continue;
+            }
+            let n = n as usize;
+            // A raw ICMPv6 socket sees every ICMPv6 packet the box receives, so a
+            // reply is only ours when type, identifier AND sequence all match.
+            if buf[0] != 129
+                || u16::from_be_bytes([buf[4], buf[5]]) != id
+                || u16::from_be_bytes([buf[6], buf[7]]) != seq as u16
+            {
+                continue;
+            }
+            replied = true;
+            got += 1;
+            out2(tty, log, b"ping6: reply seq=");
+            out_dec2(tty, log, seq);
+            out2(tty, log, b" bytes=");
+            out_dec2(tty, log, n as i32);
+            out2(tty, log, b"\n");
+        }
+        if !replied {
+            out2(tty, log, b"ping6: seq=");
+            out_dec2(tty, log, seq);
+            out2(tty, log, b" timeout\n");
+        }
+        if seq < count {
+            sleep_ms(400);
+        }
+    }
+    out2(tty, log, b"ping6: ");
+    out_dec2(tty, log, got);
+    out2(tty, log, b"/");
+    out_dec2(tty, log, count);
+    out2(tty, log, b" replies\n");
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
 }
 
 /// Is the P-CSCF's signalling port actually reachable?
@@ -16911,8 +17313,49 @@ unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64
                 write_fd(log, b"  urc ");
                 write_fd(log, &hay[s..e]);
                 write_fd(log, b"\n");
+                if find_bytes(&hay[s..e], b"+EIF:").is_some() {
+                    // `+EIF: <if>, <event>, <args>` -- the modem telling the AP about
+                    // an interface it created, or asking for its state/address.
+                    // Stock's boot is the whole argument for this being the IMS gate:
+                    //
+                    //   38.022004  < +EWIFIPDNACT: 0
+                    //   38.026343  > AT+EIF=100, "ifst", "up", 2
+                    //   38.308638  > AT+EIF=100, "ipupdate", 2, "<addressing>"
+                    //   38.315803  < +EIMSPDN: "notify", 1, 1, "ims",...
+                    //
+                    // -- 7 ms from "the interface is up with this address" to the
+                    // IMS PDN proposal, with no other command in between. Keep the
+                    // interface number; it is the one the modem will accept `ifst`
+                    // for, and guessing it earns CME ERROR 5636.
+                    let mut v = [0i32; 1];
+                    if ints_after(&hay[s..e], b"+EIF:", &mut v) > 0 {
+                        IMS_EIF_ID = v[0];
+                    }
+                }
                 if find_bytes(&hay[s..e], b"+EIMSPDN:").is_some() {
                     write_fd(log, b"modem: IMS PDN manager spoke (+EIMSPDN)\n");
+                    // Record the proposal; do NOT answer it yet.
+                    //
+                    // Stock answers 3.7 s later, and AFTER it has activated the IMS
+                    // cid -- proposal 23:30:14.564, `EAPNACT=1,"ims","ims",0` at
+                    // 23:30:18.219, `confirm, 1, 0` at 23:30:18.458. Answering here,
+                    // half a second after the proposal and before the activation,
+                    // would be a different conversation from the one the modem is
+                    // having. The first integer after "notify" is the aid the confirm
+                    // names (stock's RIL logs `aid=1, action = 1`), so it is kept for
+                    // the activation path; an unparseable notify is not recorded.
+                    if find_bytes(&hay[s..e], b"notify").is_some() {
+                        let mut v = [0i32; 2];
+                        if ints_after(&hay[s..e], b"notify", &mut v) > 0 {
+                            IMS_NOTIFY_AID = v[0];
+                            write_fd(log, b"modem: IMS PDN proposed, aid=");
+                            let mut d = [0u8; 12];
+                            let mut dn = 0usize;
+                            push_dec(&mut d, &mut dn, v[0]);
+                            write_fd(log, &d[..dn]);
+                            write_fd(log, b" (answer after activation)\n");
+                        }
+                    }
                 }
                 if find_bytes(&hay[s..e], b"+EIWLPL:").is_some()
                     && find_bytes(&hay[s..e], b"ims").is_some()
@@ -17008,6 +17451,177 @@ fn open_urc(log: isize, lf: isize) -> isize {
     }
 }
 
+/// Render an IPv6 address the way this firmware prints one: sixteen decimal octets.
+///
+/// `AT+EPDN` answers `254.128.0.0.0.0.0.0.0.0.0.16.17.47.206.1` for `fe80::10:112f:ce01`,
+/// so this notation is the modem's own, not an invention of the parser.
+fn ipv6_dotted(a: &[u8; 16], out: &mut [u8]) -> usize {
+    let mut n = 0usize;
+    for i in 0..16 {
+        if i > 0 {
+            if n + 1 >= out.len() {
+                return n;
+            }
+            out[n] = b'.';
+            n += 1;
+        }
+        push_dec(out, &mut n, a[i] as i32);
+    }
+    n
+}
+
+/// Tell the modem's IMS stack that a bearer interface is up, and what address it has.
+///
+/// This is the one step stock takes that this OS never took, and in stock's own dump
+/// it is the *last* thing that happens before the IMS PDN proposal, 7 ms earlier:
+///
+///   [38.026343] W: AT+EIF=100, "ifst", "up", 2
+///   [38.308638] W: AT+EIF=100, "ipupdate", 2, "<addressing>"
+///   [38.315803] R: +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+///
+/// Nothing else is sent in between. The command names come from `libmtk-ril.so`
+/// itself (`AT+EIF=%d, "ifst", %s, %d` and `AT+EIF=%d, "ipupdate", %d, "`), and the
+/// modem rejects `ifst` for an interface it never announced -- CME ERROR 5636 for
+/// both id 100 and id 1 on this handset -- so the id it announced is the one used.
+///
+/// The `ipupdate` payload shape is the one detail not confirmed from the library, so
+/// the plausible shapes are tried in order and every reply is logged: a rejected
+/// shape answers CME ERROR, which is a result, and `atraw` can try others live.
+fn eif_report(
+    log: isize,
+    lf: isize,
+    iofd: isize,
+    v6: &[u8; 16],
+    prefix: u32,
+    v4: Option<[u8; 4]>,
+    have_v6: bool,
+) {
+    unsafe { eif_report_inner(log, lf, iofd, v6, prefix, v4, have_v6) }
+}
+
+unsafe fn eif_report_inner(
+    log: isize,
+    lf: isize,
+    iofd: isize,
+    v6: &[u8; 16],
+    prefix: u32,
+    v4: Option<[u8; 4]>,
+    have_v6: bool,
+) {
+    let announced = unsafe { IMS_EIF_ID };
+    let mut ids = [100i32, 0i32, 1i32];
+    let mut nids = 3usize;
+    if announced >= 0 {
+        ids[0] = announced;
+        nids = 1;
+    }
+    let mut live = -1i32;
+    for i in 0..nids {
+        let id = ids[i];
+        let mut c = [0u8; 64];
+        let mut n = 0usize;
+        const P: &[u8] = b"AT+EIF=";
+        c[..P.len()].copy_from_slice(P);
+        n += P.len();
+        push_dec(&mut c, &mut n, id);
+        const Q: &[u8] = b", \"ifst\", \"up\", 2";
+        let q = Q.len().min(c.len() - n);
+        c[n..n + q].copy_from_slice(&Q[..q]);
+        n += q;
+        let mut rep = [0u8; 256];
+        let rn = unsafe { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
+        let ok = rn > 0
+            && find_bytes(&rep[..rn as usize], b"OK").is_some()
+            && find_bytes(&rep[..rn as usize], b"ERROR").is_none();
+        if ok {
+            live = id;
+            break;
+        }
+    }
+    if live < 0 {
+        say(-1, log, "  eif: no interface accepted the up report (see the reply above)\n");
+        return;
+    }
+        say(-1, log, "  eif: interface ");
+        unsafe { put_dec(log, live) };
+        say(-1, log, " reported up; sending ipupdate\n");
+        // Stock leaves 282 ms between the status report and the address, and the
+        // modem proposes the IMS PDN 7 ms after the address lands, so the two are one
+        // gesture rather than two independent commands.
+        sleep_ms(282);
+
+    // Candidate payloads, most likely first: the bearer's IPv6 in the modem's dotted
+    // form with its prefix length (the shape `AT+EPDN` prints), then both families.
+    let mut d6 = [0u8; 64];
+    let mut d6n = 0usize;
+    if have_v6 {
+        d6n = ipv6_dotted(v6, &mut d6);
+        d6[d6n] = b'/';
+        d6n += 1;
+        push_dec(&mut d6, &mut d6n, prefix as i32);
+    }
+    let mut d4 = [0u8; 24];
+    let mut d4n = 0usize;
+    if let Some(a) = v4 {
+        for k in 0..4 {
+            if k > 0 {
+                d4[d4n] = b'.';
+                d4n += 1;
+            }
+            push_dec(&mut d4, &mut d4n, a[k] as i32);
+        }
+        d4[d4n] = b'/';
+        d4n += 1;
+        push_dec(&mut d4, &mut d4n, 30);
+    }
+
+    let mut shapes: [&[u8]; 3] = [&d6[..d6n], &[], &[]];
+    let mut nshapes = if have_v6 { 1 } else { 0 };
+    let mut both = [0u8; 96];
+    let mut bothn = 0usize;
+    if have_v6 && d4n > 0 {
+        // "<v4>,<v6>" -- both families, IPv4 first, matching the staging order here.
+        both[..d4n].copy_from_slice(&d4[..d4n]);
+        bothn += d4n;
+        both[bothn] = b',';
+        bothn += 1;
+        both[bothn..bothn + d6n].copy_from_slice(&d6[..d6n]);
+        bothn += d6n;
+        shapes[nshapes] = &both[..bothn];
+        nshapes += 1;
+    }
+    for k in 0..nshapes {
+        let mut c = [0u8; 224];
+        let mut n = 0usize;
+        const P: &[u8] = b"AT+EIF=";
+        c[..P.len()].copy_from_slice(P);
+        n += P.len();
+        push_dec(&mut c, &mut n, live);
+        const Q: &[u8] = b", \"ipupdate\", 2, \"";
+        let q = Q.len().min(c.len() - n);
+        c[n..n + q].copy_from_slice(&Q[..q]);
+        n += q;
+        let pl = shapes[k].len().min(c.len() - n - 1);
+        c[n..n + pl].copy_from_slice(&shapes[k][..pl]);
+        n += pl;
+        c[n] = b'"';
+        n += 1;
+        let mut rep = [0u8; 256];
+        let rn = unsafe { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
+        let ok = rn > 0
+            && find_bytes(&rep[..rn as usize], b"OK").is_some()
+            && find_bytes(&rep[..rn as usize], b"ERROR").is_none();
+        say(-1, log, "  eif: ipupdate shape ");
+        unsafe { put_dec(log, k as i32) };
+        say(-1, log, " ->");
+        if ok {
+            say(-1, log, " OK\n");
+            break;
+        }
+        say(-1, log, " refused\n");
+    }
+}
+
 fn ims_bringup(fd: isize, log: isize) {
     unsafe {
         // Once per boot. The logged transcript showed the whole sequence running
@@ -17100,6 +17714,15 @@ fn ims_bringup(fd: isize, log: isize) {
         let iofd = if no >= 0 { no } else { fd };
         modem_at_logged(iofd, log, lf, b"AT+EIAREG=1");
         sleep_ms(250);
+        // Interface reporting. Stock sends this at t+16.28 s, before any PDN is
+        // activated, and it is what makes the modem announce an interface
+        // (`+EIF: <if>, ...`) when one comes up; the AP's answer to that
+        // announcement -- `AT+EIF=<if>, "ifst", "up", 2` then `"ipupdate"` -- is the
+        // last thing stock does before its IMS PDN proposal. Setting it here, early,
+        // is the whole point: an interface that comes up before this is set is never
+        // announced, and `ifst` for it then answers CME ERROR 5636.
+        modem_at_logged(iofd, log, lf, b"AT+EIFCONFIG=3");
+        sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"disable_sms\",\"0\"");
         sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"report_eimsreginfo_urc\",\"1\"");
@@ -17188,7 +17811,29 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(300);
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ims\",1,\"\",\"\"");
         sleep_ms(300);
-        eapnset_profile(fd, log, lf, b"ims", b"ims");
+        // The `ims` profile is written IPv6-only.
+        //
+        // Stock's IMS bearer is one IPv6 address and zero IPv4 anchors
+        // (`protocolType=1`, `pcscf list number v4(0) v6(3)`), and every build so
+        // far asked for IPV4V6 here -- while the `AT+CGDCONT=2,"IPV6"` written a
+        // few commands later changed a row `EAPNACT` never consults. The profile is
+        // what `EAPNACT` activates, so the request AT&T received was dual-stack on
+        // an IPv6-only APN. Measured on v328: cid 2 up, P-CSCF handed back, no
+        // prefix assigned, `ccmni2` zero received bytes for the whole boot.
+        //
+        // The IPV4V6 form stays as a fallback: if this firmware refuses IPV6 the
+        // previous profile is written exactly as before, so the change cannot cost
+        // the bearer.
+        {
+            let mut v6 = [0u8; 320];
+            let v6n = eapn_build_proto(&mut v6, b"ims", b"ims", b"IPV6");
+            if modem_at_logged(fd, log, lf, &v6[..v6n]) {
+                say(-1, log, "  ims: profile written IPv6-only (matches stock)\n");
+            } else {
+                say(-1, log, "  ims: IPv6-only profile refused, keeping IPV4V6\n");
+                eapnset_profile(fd, log, lf, b"ims", b"ims");
+            }
+        }
         sleep_ms(300);
         // The empty-name and `sos` emergency slots. Both credential halves are
         // byte-exact (22 and 25 bytes) and `EIMSGEO` sits between them in stock's
@@ -17296,30 +17941,17 @@ fn ims_bringup(fd: isize, log: isize) {
         // came up while the IMS manager was still dormant and nothing was ever
         // proposed. That is the missing `+EIMSPDN: "notify"` in one sentence.
         //
-        // The announcement window FIRST, exactly as stock orders it:
+        // The announcement window used to be sent here, before the default PDN. It
+        // now runs *after* the PDN is up and addressed, immediately before the
+        // interface report, because that is the spacing stock actually shows:
         //
-        //   [37.452] W: 15>AT+EIMSRCS=0,0
-        //   [37.469] W: 23>AT+EIMSCFG=1,0,0,0,1,1
-        //   [37.476] R: 18< +EIMS: 1
-        //   [37.509] R: 50< +EIWLPL: "notify","default",...
-        //   [40.055] AT>  AT+EIMSCFG=1,1,0,0,1,1      <- arm, second form
-        //   [40.236] AT>  AT+EAPNACT=1,"ereseller","default",0
+        //   [37.469] W: AT+EIMSCFG=1,0,0,0,1,1     <- arm
+        //   [38.026] W: AT+EIF=100, "ifst", "up", 2      <- 557 ms later
+        //   [38.308] W: AT+EIF=100, "ipupdate", 2, "..." <- 282 ms later
+        //   [38.315] R: +EIMSPDN: "notify", 1, 1, "ims"  <- 7 ms later
         //
-        // Both writes leave on the same modem channel 17 ms apart, so the gap is kept
-        // tight rather than rounded up. This window used to be sent AFTER the default
-        // PDN came up, and that was wrong twice over: it disarmed the manager we had
-        // just armed, and it arrived too late for the modem to react to the PDN
-        // coming up. v317 sent both arming forms, then the PDN, then this window
-        // again -- and the transcript showed `+EIMSCFG=1,0,0,0,1,1` landing after
-        // `+CGEV: ME PDN ACT 0`, undoing the arming.
-        modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
-        sleep_ms(20);
-        modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
-        sleep_ms(120);
-        modem_at_logged(iofd, log, lf, b"AT+EIMSCFG=1,1,0,0,1,1");
-        // Consume the burst this provokes before touching the PDN, or the next
-        // blocking read starves -- which is exactly how v314 hung PID 1.
-        drain_urc(iofd, log, lf, 1_200, 6_000);
+        // Arming a long time before the report gives the IMS manager nothing to act
+        // on; the three commands are one gesture. See the report itself, below.
 
         // ------------------------------------------------- default data PDN
         //
@@ -17566,6 +18198,28 @@ fn ims_bringup(fd: isize, log: isize) {
                 put_dec(log, ((found || found4) && staged_default) as i32);
                 say(-1, log, "\n");
             }
+            // The bearer is up and addressed. Arm the IMS manager here, not earlier:
+            // stock's arm and its interface report are one gesture, 557 ms apart,
+            // and the proposal follows the *report* by 7 ms. Arming minutes early, as
+            // this used to, leaves nothing for the report to act on.
+            modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
+            sleep_ms(20);
+            modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
+            sleep_ms(557);
+            // Consume the burst the arming provokes before the report goes out, or
+            // the next blocking read starves -- which is how v314 hung PID 1.
+            drain_urc(iofd, log, lf, 200, 1_500);
+            // Tell the modem's IMS stack about the interface, exactly what stock does
+            // 7 ms before its IMS PDN proposal appears.
+            eif_report(
+                log,
+                lf,
+                iofd,
+                &addr,
+                prefix,
+                if found4 { Some(v4) } else { None },
+                found,
+            );
         } else {
             unsafe {
                 say(-1, log, "  default PDN did not activate\n");
@@ -17628,15 +18282,38 @@ fn ims_bringup(fd: isize, log: isize) {
         // cost the bearer.
         {
             let mut r = [0u8; 96];
-            let rn = modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"", &mut r);
-            let ok6 = rn > 0
-                && find_bytes(&r[..rn as usize], b"ERROR").is_none()
-                && find_bytes(&r[..rn as usize], b"OK").is_some();
-            if !ok6 {
-                say(-1, log, "  ims: CGDCONT IPV6 refused, falling back to IPV4V6\n");
-                modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
+            // Only add a CGDCONT row when the table has none for cid 2.
+            //
+            // The `ims` profile write above already creates that row, so this write
+            // added a SECOND definition of the same cid. Measured on the handset
+            // 2026-12-07, `AT+CGDCONT?` answered with both:
+            //   +CGDCONT: 2,"IPV6","ims","",,,,,,,,,,
+            //   +CGDCONT: 2,"IPV6","ims","",0,0,0,2,0,0,,0,1,0
+            // Two definitions of one context is not something to make a modem
+            // arbitrate; we cannot tell which of them EAPNACT used, and the bare one
+            // carries no request type, qci or flags at all.
+            let mut pre = [0u8; 512];
+            let mut have_cid2 = false;
+            if modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT?", &mut pre) > 0 {
+                have_cid2 = find_bytes(&pre, b"+CGDCONT: 2,").is_some();
+            }
+            if have_cid2 {
+                say(-1, log,
+                    "  ims: cid 2 already defined by the profile write, not adding a CGDCONT row\n");
             } else {
-                say(-1, log, "  ims: CGDCONT cid 2 = IPV6 (matches stock's IPv6-only IMS PDN)\n");
+                let mut r = [0u8; 96];
+                let rn =
+                    modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"", &mut r);
+                let ok6 = rn > 0
+                    && find_bytes(&r[..rn as usize], b"ERROR").is_none()
+                    && find_bytes(&r[..rn as usize], b"OK").is_some();
+                if !ok6 {
+                    say(-1, log, "  ims: CGDCONT IPV6 refused, falling back to IPV4V6\n");
+                    modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"");
+                } else {
+                    say(-1, log,
+                        "  ims: CGDCONT cid 2 = IPV6 (no profile row existed)\n");
+                }
             }
         }
         sleep_ms(400);
@@ -17686,6 +18363,13 @@ fn ims_bringup(fd: isize, log: isize) {
             say(-1, log, "  ims EAPNACT: ");
             say(-1, log, if eapnact_ok { "OK\n" } else { "refused, trying CGDCONT/CGACT\n" });
         }
+        // The same flag `ims_ensure` consults: this bearer is the modem's own
+        // activation now, so the 15 s timer must keep it rather than clear it.
+        if eapnact_ok {
+            unsafe {
+                IMS_ACTIVATED_THIS_BOOT = true;
+            }
+        }
         // `CGDCONT`/`CGACT` stays as the fallback, and only the fallback: on a boot
         // where EAPNACT is refused it is still the only way to get an IMS-shaped
         // bearer at all, even though the modem will not notice it.
@@ -17708,7 +18392,31 @@ fn ims_bringup(fd: isize, log: isize) {
         // unanswered and the modem had stopped waiting. That is exactly what "IMS
         // PDN active but never registers" looks like from here.
         sleep_ms(340);
-        modem_at_logged(iofd, log, lf, b"AT+EIMSPDN=\"confirm\",1,0");
+        // Confirm the aid the modem actually proposed, and only if it proposed one.
+        //
+        // Stock's notify names aid 1 because stock's IMS PDN is its first data
+        // connection; on this OS it lands on interface 2, so a fixed `confirm,1,0`
+        // answers a proposal about a different bearer. Nothing at all is sent when
+        // the modem never proposed -- which is what "AT+EIMSPDN=confirm going out
+        // into a conversation the modem had never started" was.
+        let aid = unsafe { IMS_NOTIFY_AID };
+        if aid >= 0 {
+            let mut c = [0u8; 40];
+            const P: &[u8] = b"AT+EIMSPDN=\"confirm\",";
+            c[..P.len()].copy_from_slice(P);
+            let mut cn = P.len();
+            push_dec(&mut c, &mut cn, aid);
+            c[cn] = b',';
+            cn += 1;
+            c[cn] = b'0';
+            cn += 1;
+            modem_at_logged(fd, log, lf, &c[..cn]);
+            say(-1, log, "  ims: confirmed the modem's proposal, aid=");
+            put_dec(log, aid);
+            say(-1, log, "\n");
+        } else {
+            say(-1, log, "  ims: modem made no PDN proposal -- not confirming anything\n");
+        }
         let answered_early = answer_eimspdis(iofd, log, lf, 1_500, 4);
         if answered_early > 0 {
             write_fd(log, b"modem-at: answered discovery within 1.5s of confirm\n");
@@ -18402,6 +19110,45 @@ unsafe fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<
     got
 }
 
+/// Set once the modem's own `EAPNACT` has accepted the IMS bearer in this boot.
+///
+/// Both activation paths share it: `ims_bringup` (the t+30 s attempt) and
+/// `ims_ensure` (the 15 s timer). Without sharing, the timer would see a context
+/// that `ims_bringup` had just created, treat it as pre-existing and clear it --
+/// the same churn this flag exists to stop.
+static mut IMS_ACTIVATED_THIS_BOOT: bool = false;
+
+/// Set once `ims_ensure` has spent its single provisioning pass.
+///
+/// v328: `ims_ensure` runs on every 15 s radio-poll round, and its provisioning
+/// half -- the IMS configuration set, the APN table rewrite and `EAPNACT` -- ran
+/// on every one of them. Measured on the handset 2026-12-07, that left the modem
+/// detached (`+CGATT: 0`, all contexts inactive, `AT+CGATT=1` answering ERROR)
+/// with `ccmni2` reporting zero received bytes for the whole boot. Provisioning is
+/// now a one-shot; the steady state only reads.
+static mut IMS_PROVISION_TRIED: bool = false;
+
+/// The `aid` from the modem's own `+EIMSPDN: "notify"`, or -1 if it never proposed.
+///
+/// Stock's order is proposal -> EAPNACT -> confirm, 239 ms apart, and the confirm
+/// names the FIRST number of the notify. Measured in stock's own logcat:
+///
+///   23:30:14.564  AT< +EIMSPDN: "notify", 1, 1, "ims",0,0,1,252.0.0.10...
+///   23:30:18.219  AT> AT+EAPNACT=1,"ims","ims",0
+///   23:30:18.458  AT> AT+EIMSPDN= "confirm", 1, 0
+///
+/// and its RIL handler names the fields: `handleImsBearerNotify ... aid=1,
+/// type=ims, action = 1`, with `imsm_save_pdn_act_info: aid(1) -> cid(1)`. So the
+/// confirm carries (aid, 0). A fixed `1` is right for stock, whose IMS PDN is its
+/// first data connection, and wrong here, where the IMS PDN lands on interface 2.
+static mut IMS_NOTIFY_AID: i32 = -1;
+
+/// The interface number from the modem's `+EIF: <if>, ...` notice, or -1 if none came.
+///
+/// `AT+EIF=<if>, "ifst", ...` is refused with CME ERROR 5636 for an interface the
+/// modem has not announced, so the announced number is the only one worth using.
+static mut IMS_EIF_ID: i32 = -1;
+
 /// Activate the IMS PDN, at the only moments it can actually succeed.
 ///
 /// `ims_bringup` activates it once, at t+30 s, and by then the packet domain is
@@ -18426,6 +19173,9 @@ unsafe fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<
 /// 0 is active afterwards -- the cid is not assumed, because with data on 0 the
 /// modem assigned the ims bearer cid 2 (`+CGEV: ME PDN ACT 2`).
 fn ims_ensure(log: isize, lf: isize) -> bool {
+    // The IMS cid is not a guess: `ims_bringup` writes `AT+CGDCONT=2,"IPV6","ims"`,
+    // so cid 2 is this project's IMS context on every boot.
+    const IMS_CID: i32 = 2;
     unsafe {
         // 0. Wait for the channel to actually carry a command.
         //
@@ -18479,32 +19229,57 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         if !attached {
             return false;
         }
-        // 2. An IMS context that is ALREADY up has to be taken DOWN, not accepted.
+        // 1b. Leave a bearer this boot already activated alone.
         //
-        // This branch used to `return true`, and that is why a boot could report
-        // `ims_cid=2 ims_ctx_up=1` while the modem had never run its own IMS
-        // activation at all: the context had been created by plain
-        // CGDCONT/CGACT, which is a different thing from the modem's EAPNACT
-        // path. It also meant EAPNACT was never reached -- and EAPNACT on a live
-        // context answers `+CME ERROR: 5847`, measured on v298, with the same
-        // command succeeding the instant that context was deactivated.
-        let mut chk = [0u8; 320];
-        if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
-            let mut cid = 1;
-            while cid <= 10 {
-                if cgact_state(&chk[..n], cid) == Some(1) {
+        // Once `EAPNACT` has accepted the IMS PDN, that context IS the modem's own
+        // activation: re-running the provisioning below cannot improve it, and as
+        // measured on the handset 2026-12-06 it actively destroys it. This function
+        // is called on EVERY 15 s radio-poll round, and the old step 2 cleared the
+        // context unconditionally each time, so one boot's log read:
+        //
+        //   ims: deactivated stale cid 2          <- fourteen times
+        //   modem-at: AT+EAPNACT=1,"ims","ims",0 -> OK
+        //
+        // The modem answered `+EIMSPDN: "notify", 2, 1` and then `"notify", 2, 0`,
+        // with `+CGEV: ME PDN ACT 2` / `NW PDN DEACT 2` between them and the signal
+        // itself blinking to `+CIEV: 3, 0`. A bearer that lives fifteen seconds
+        // never receives a Router Advertisement, which is why ccmni2 kept only its
+        // link-local address and no SIP REGISTER could ever be sourced from it.
+        // The timer is not a retry loop for a healthy bearer.
+        if unsafe { IMS_ACTIVATED_THIS_BOOT } {
+            let mut chk = [0u8; 320];
+            if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
+                if cgact_state(&chk[..n], IMS_CID) == Some(1) {
+                    say(-1, log, "  ims: cid 2 up from our own EAPNACT, leaving it alone\n");
+                    return true;
+                }
+            }
+        }
+        // 2. Clear a context we did NOT create -- once per boot, and only cid 2.
+        //
+        // `EAPNACT` answers `+CME ERROR: 5847` while any context holds the ims
+        // profile (measured on v298), and the same command succeeds the instant
+        // that context is deactivated, so a pre-existing cid 2 has to be cleared
+        // before the modem can be asked to activate it itself. That is the only
+        // case this block exists for.
+        //
+        // It used to scan cid 1..10 and clear the first active context, which was
+        // wrong twice over: the IMS cid is fixed at 2 by our own `CGDCONT` write in
+        // `ims_bringup`, and on a boot where the default internet bearer is cid 1
+        // the scan would have torn that down instead. Never touch 0 or 1 here.
+        if unsafe { !IMS_ACTIVATED_THIS_BOOT } {
+            let mut chk = [0u8; 320];
+            if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
+                if cgact_state(&chk[..n], IMS_CID) == Some(1) {
                     let mut down = [0u8; 48];
                     let mut cn = 11usize;
                     down[..11].copy_from_slice(b"AT+CGACT=0,");
-                    push_dec(&mut down, &mut cn, cid);
+                    push_dec(&mut down, &mut cn, IMS_CID);
                     let _ = at_once(log, lf, &down[..cn], &mut rep);
-                    say(-1, log, "  ims: deactivated stale cid ");
-                    put_dec(log, cid);
-                    say(-1, log, "\n");
+                    say(-1, log,
+                        "  ims: cleared pre-existing cid 2 (CGDCONT/CGACT, not EAPNACT)\n");
                     sleep_ms(1_000);
-                    break;
                 }
-                cid += 1;
             }
         }
         // 2b. PROVISION THE MODEM'S IMS SUBSYSTEM. See MODEM-CALLS 13.43.
@@ -18527,43 +19302,57 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         let _ = at_once(log, lf, b"AT+CIREG=2", &mut rep);
         let _ = at_once(log, lf, b"AT+EIMSESS=1", &mut rep);
         let _ = at_once(log, lf, b"AT+EIMSRCS=0,0", &mut rep);
+        // Stock's only EIMSCFG write in its whole boot is `1,0,0,0,1,1`
+        // (23:30:13.668 in stock's logcat), and the modem proposes the IMS PDN
+        // 896 ms later. The `1,1,0,0,1,1` form this used to send does not appear in
+        // stock's transcript at all -- it was our own invention. Keep the retry path
+        // identical to the bring-up and to stock.
         let _ = at_once(log, lf, b"AT+EIMSCFG=1,0,0,0,1,1", &mut rep);
         sleep_ms(300);
+        // 2c. ONCE PER BOOT (v328). Everything above and below is a provisioning
+        // pass, and it used to run on EVERY 15 s round. Two of its steps are
+        // destructive when repeated: the IMS configuration set is re-sent into a
+        // modem whose IMS manager is already armed, and the `ereseller` default
+        // profile -- the initial-attach profile -- is rewritten underneath a live
+        // PS session. A changed attach profile is a reason for the modem to
+        // detach, and measured on the handset 2026-12-07 the repeated pass left
+        //   +CGATT: 0, +CGACT: 0,0 .. 10,0, AT+CGATT=1 -> ERROR
+        // with `ccmni2` still carrying a link-local address and NOT ONE received
+        // byte all boot. The bearer `ping6` then transmitted into did not exist.
+        //
+        // The configuration set above belongs to `ims_bringup`, which runs at the
+        // matching moment and is already once-per-boot; it is kept here for the
+        // boot where the bring-up window was missed entirely, and bounded by this
+        // flag. Steady state is read-only.
+        if unsafe { IMS_PROVISION_TRIED } {
+            let mut chk = [0u8; 320];
+            let mut active = false;
+            if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
+                active = cgact_state(&chk[..n], IMS_CID) == Some(1);
+            }
+            return active;
+        }
+        unsafe { IMS_PROVISION_TRIED = true; }
         // The `1,1,0,0,1,1` form stock's RIL sends is NOT added to this sequence:
         // it hung the boot in v314 (see the note at the boot's EAPNACT). It provokes
         // `+EIWLPL: "notify","ims"` when sent live, so it is worth finishing -- but
         // only once the URC flood it triggers is drained instead of left to starve
         // the next blocking read.
-        // 3. Lock, write both halves, UNLOCK, then activate. The unlock is not
-        //    housekeeping: with the table still locked `EAPNACT` returns 5841 and
-        //    does nothing at all.
-        let _ = at_once(log, lf, b"AT+EAPNLOCK=1", &mut rep);
-        sleep_ms(200);
-        // Stock writes the default profile too, and it matters: the run that
-        // first produced a GLOBAL IPv6 on the IMS bearer (13.42) was the one
-        // where `ereseller` was written as `type=default` alongside `ims`. A
-        // write of `ims` alone left the same context on a link-local. Cheap to
-        // mirror, so mirror it.
-        let _ = at_once(log, lf, b"AT+EAPNSET=\"ereseller\",1,\"\",\"\"", &mut rep);
-        let mut dline = [0u8; 320];
-        let dln = eapn_build_full(&mut dline, b"ereseller", b"default");
-        let _ = at_once(log, lf, &dline[..dln], &mut rep);
-        sleep_ms(200);
-        let _ = at_once(log, lf, b"AT+EAPNSET=\"ims\",1,\"\",\"\"", &mut rep);
-        let mut line = [0u8; 320];
-        let ln = eapn_build_full(&mut line, b"ims", b"ims");
-        // 183 bytes. This used to look impossible on this channel -- v279 measured
-        // a hard "cliff" at ~128 bytes and blamed a GSM 07.10 frame limit -- but the
-        // cut was in our own writer: at_exchange_budget copied into a 128-byte line
-        // and terminated it mid-token, so the modem never saw a valid command. The
-        // buffer is 512 now and this fits.
-        let prof = match at_once(log, lf, &line[..ln], &mut rep) {
-            Some(n) => find_bytes(&rep[..n], b"OK").is_some(),
-            None => false,
-        };
-        sleep_ms(200);
-        let _ = at_once(log, lf, b"AT+EAPNLOCK=0", &mut rep);
-        sleep_ms(300);
+        // 3. Activate. The table is NOT rewritten here.
+        //
+        // `ims_bringup` writes both halves of the profile -- `ereseller` as
+        // `type=default` and `ims` as `type=ims` -- and ends with EAPNLOCK=0, so
+        // by the time this runs the table already holds what EAPNACT needs. The
+        // duplicate write that used to live here was the damaging one: it changed
+        // the initial-attach profile after attach had already completed, and on
+        // 2026-12-07 the modem answered that with `+CGATT: 0`, every context
+        // inactive, and `AT+CGATT=1: ERROR` ever after.
+        //
+        // A boot where the bring-up could not write the table still fails here,
+        // once and loudly: `EAPNACT` answers 5847/5841 and the verify below
+        // reports ims_ctx_up=0. That is the honest outcome, and the next boot
+        // retries. Rewriting the table on a timer is what produced a bearer that
+        // existed only long enough to look healthy.
         let ok = match at_once(log, lf, b"AT+EAPNACT=1,\"ims\",\"ims\",0", &mut rep) {
             Some(n) => find_bytes(&rep[..n], b"OK").is_some(),
             None => false,
@@ -18571,10 +19360,23 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // Stock confirms 1.5 s after EAPNACT (13.14); a confirm twelve seconds
         // later lands after the setup window.
         sleep_ms(1_500);
-        let _ = at_once(log, lf, b"AT+EIMSPDN=\"confirm\",1,0", &mut rep);
-        say(-1, log, "  ims activate: profile=");
-        put_dec(log, prof as i32);
-        say(-1, log, " accepted=");
+        // Confirm only a proposal the modem actually made, and name the aid it
+        // proposed. Stock confirms 239 ms after EAPNACT; a fixed `1` is stock's own
+        // aid because its IMS PDN is its first data connection, and this OS's is not.
+        let aid = unsafe { IMS_NOTIFY_AID };
+        if ok && aid >= 0 {
+            let mut c = [0u8; 40];
+            const P: &[u8] = b"AT+EIMSPDN=\"confirm\",";
+            c[..P.len()].copy_from_slice(P);
+            let mut cn = P.len();
+            push_dec(&mut c, &mut cn, aid);
+            c[cn] = b',';
+            cn += 1;
+            c[cn] = b'0';
+            cn += 1;
+            let _ = at_once(log, lf, &c[..cn], &mut rep);
+        }
+        say(-1, log, "  ims activate: accepted=");
         put_dec(log, ok as i32);
         // 4. Verify instead of trusting `OK`: the network can still reject a
         //    request the modem acknowledged, and the context read is the answer
@@ -18584,7 +19386,9 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         let mut chk2 = [0u8; 320];
         if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk2) {
             let r = &chk2[..n];
-            let mut cid = 1;
+            // Start at 2: cid 1 is the default internet bearer, and the old scan
+            // from 1 reported it as the IMS cid whenever the internet context was up.
+            let mut cid = 2;
             while cid <= 10 {
                 if cgact_state(r, cid) == Some(1) {
                     up = true;
@@ -18599,6 +19403,15 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         say(-1, log, " ims_ctx_up=");
         put_dec(log, up as i32);
         say(-1, log, "\n");
+        // The modem accepted the activation: from the next round on, step 1b keeps
+        // this bearer instead of clearing it. `ok` only, never `up` -- a context
+        // that is up without an accepted EAPNACT is exactly the stale one step 2
+        // has to clear.
+        if ok {
+            unsafe {
+                IMS_ACTIVATED_THIS_BOOT = true;
+            }
+        }
         up
     }
 }
@@ -18824,6 +19637,59 @@ unsafe fn atx(tty: isize, log: isize, arg: &[u8]) {
     out2(tty, log, b"atx: reply\n");
     if n > 0 {
         out2(tty, log, &b[..n]);
+        out2(tty, log, b"\n");
+    }
+    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    if lf >= 0 {
+        sys3(SYS_CLOSE, lf as usize, 0, 0);
+    }
+}
+
+/// `atraw <hex>`: send exactly those bytes as one AT command, rild stood down.
+///
+/// The sibling of `atx`, for commands that carry quoted arguments. Every candidate
+/// shape of `AT+EIF=<if>, "ipupdate", <n>, "<addressing>"` can then be tried against
+/// the live modem in a single boot instead of one flash per guess; the modem answers
+/// `OK` or `CME ERROR`, so it is its own decoder.
+unsafe fn atraw(tty: isize, log: isize, arg: &[u8]) {
+    let mut bytes = [0u8; 384];
+    let mut n = 0usize;
+    let mut hi = -1i32;
+    for &ch in arg {
+        let v = match ch {
+            b'0'..=b'9' => (ch - b'0') as i32,
+            b'a'..=b'f' => (ch - b'a' + 10) as i32,
+            b'A'..=b'F' => (ch - b'A' + 10) as i32,
+            _ => continue,
+        };
+        if hi < 0 {
+            hi = v;
+        } else {
+            if n >= bytes.len() {
+                break;
+            }
+            bytes[n] = ((hi << 4) | v) as u8;
+            n += 1;
+            hi = -1;
+        }
+    }
+    if n == 0 {
+        write_fd(tty, b"usage: atraw <hex bytes>\n");
+        return;
+    }
+    let lf = open(b"/tmp/atx.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
+    write_file_create(RILD_OFF, b"1\n");
+    let _ = kill_named("mtkfusionrild");
+    let mut waited = 0i64;
+    while rild_owns_at() && waited < 5_000 {
+        sleep_ms(200);
+        waited += 200;
+    }
+    let mut b = [0u8; 512];
+    let got = at_once(tty, lf, &bytes[..n], &mut b).unwrap_or(0);
+    out2(tty, log, b"atraw: reply\n");
+    if got > 0 {
+        out2(tty, log, &b[..got]);
         out2(tty, log, b"\n");
     }
     sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
@@ -19185,44 +20051,61 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // addressing every round and re-stages the interface. That is
                     // one open descriptor for the life of the boot, not a
                     // teardown per command.
-                    let mut keeper_closed = false;
-                    if session >= 0 && !exists(PDN_OFF) {
-                        // The RIL supervisor must stand down for the whole time the
-                        // keeper owns the channel. On v256 it did not, and its log
-                        // says so: "rild never started after bring-up, starting it"
-                        // one second after the keeper's first round. rild then
-                        // opened atci1 as a second reader, took the keeper's replies
-                        // (`+CGACT?` came back as rild's masked `+CGCONTRDP:=***`),
-                        // and the keeper watched a bearer it could no longer see.
-                        write_file_create(RILD_OFF, b"1\n");
-                        say(-1, log, "vortex-init: keeping the data bearer (pdnoff stops it)\n");
-                        keeper_closed = pdn_keeper(session, log);
-                        say(-1, log, "vortex-init: bearer keeper stopped\n");
-                    }
-                    // Close the session before the handover: rild needs the channel,
-                    // and a mux channel admits one application connection. When the
-                    // keeper is the one that closed it (a call took the port), the
-                    // descriptor is already gone and must not be closed twice -- that
-                    // would close whatever file landed on the same number next.
-                    if session >= 0 && !keeper_closed {
+                    // Order matters here, and this ordering is the whole fix.
+                    //
+                    // v321 measured the old order as a dead end: the bearer keeper
+                    // ran FIRST and held `atci1` for the life of the boot, and the
+                    // handover to rild was gated on `!keeper_closed`. But
+                    // `pdn_keeper` only ever returns on `/tmp/pdn-off` or a call
+                    // starting, so `keeper_closed` stayed false forever, rild was
+                    // never started, no IRadio ever existed for the vendor IMS
+                    // clients, and `+EIMSPDN: notify` could never be provoked.
+                    //
+                    // The existing `pdnoff` console command is the proof: releasing
+                    // the keeper made the handover fire immediately and rild came up
+                    // cleanly for the first time in this project --
+                    //   rild: 462 running, desired=1 restarts=0 atci1=present owns_at=1
+                    //
+                    // So the keeper is not deleted, it is moved and reordered: rild
+                    // gets `atci1` first, and the bearer is watched afterwards on
+                    // `pttycmd11` -- a mux command channel rild does not open (atci1
+                    // is the console AT path, pttycmd11 is the publisher's probe
+                    // path) that has been measured answering `AT+CSQ` and
+                    // `AT+CREG?`. Stock never has this problem because rild owns the
+                    // AT channel from the start.
+                    if session >= 0 {
                         unsafe {
                             sys3(SYS_CLOSE, session as usize, 0, 0);
                             sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
                         }
                     }
-                    // Hand the channel to rild last, now that init is done with
-                    // it. start_modem records the handover, and from that point
-                    // rild_owns_at() keeps every automatic probe off atci1.
-                    if mux_up && !keeper_closed {
+                    if mux_up {
                         // Withdraw ownership BEFORE the handover. `start_modem`
-                        // refuses to start rild while the radio sequence is alive
-                        // (that is what keeps the sequence's AT replies from being
-                        // eaten), and this call IS the handover.
+                        // refuses to start rild while the radio sequence is alive,
+                        // and this call IS the handover.
                         unsafe {
                             sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_PID) as usize, 0)
                         };
                         say(-1, log, "vortex-init: handing the AT channel to rild\n");
                         start_modem(-1, log);
+                    }
+                    // RILD_OFF is deliberately NOT written any more. It tells the
+                    // supervisor to stand down and never run rild, which is the
+                    // opposite of what this boot wants.
+                    if !exists(PDN_OFF) {
+                        let kfd = open(b"/dev/radio/pttycmd11\0", O_RDWR, 0);
+                        if kfd >= 0 {
+                            say(-1, log, "vortex-init: keeping the data bearer on pttycmd11\n");
+                            let took_port = pdn_keeper(kfd, log);
+                            say(-1, log, "vortex-init: bearer keeper stopped\n");
+                            if !took_port {
+                                unsafe {
+                                    sys3(SYS_CLOSE, kfd as usize, 0, 0);
+                                }
+                            }
+                        } else {
+                            say(-1, log, "vortex-init: pttycmd11 unavailable; bearer unwatched\n");
+                        }
                     }
                     break;
                 }
@@ -23270,6 +24153,10 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // Leave the kernel's default umask alone; 0022 is what init normally sets.
     sys3(SYS_UMASK, 0o022, 0, 0);
+
+    // Before anything can write to a console that may vanish. See the doc
+    // comment: a dead logd sink is why this session could not see IRadio.
+    ignore_sigpipe();
 
     if pid1 {
         // Mount points first: nothing below works without these.
