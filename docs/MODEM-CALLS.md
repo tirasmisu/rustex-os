@@ -6266,3 +6266,80 @@ The remaining path is the one 13.45 names: make the vendor IMS stack run. Publis
 `gsmtty`, keep `emslogger1`/`emdlogger1` up, and let `mtkfusionrild`/`volte_imsm_93`
 start IMSMMD, which is what makes the modem propose `+EIMSPDN: "notify"` and bind the
 IMS PDN to a channel it will actually address.
+
+## 13.47 The mux was never the gate -- the vendor chain now reaches `ACT_DATA_CALL_CNF` and notify fires
+
+Measured 2026-12-07 on v336/v337, following the "zero gsmtty channels" line.
+
+### The premise is stale: there are no gsmtty nodes, and there never were
+
+`ls /dev/radio` on v336 returns 16 entries:
+
+```
+atci1 pttycmd1 pttycmd2 pttycmd3 pttycmd4 pttycmd7 pttycmd8 pttycmd9 pttycmd10
+pttycmd11 pttynoti pttynwcmd pttynwurc pttyims ptty2ims ptty3ims
+```
+
+That is the mux fully working, including the three IMS channels. Section 7.7 already
+established that `gsmtty1` was a strings artifact and that the daemon symlinks PTYs into
+`/dev/radio`; the check for `gsmtty` was answering the wrong question. Nothing about the
+multiplexer blocks the IMS path today.
+
+### The activation handshake that 13.45 left stalled now completes
+
+`/tmp/logd.log` on v336 carries the full exchange for the first time:
+
+```
+IMSM -> IMSMMD : AP_ID_D2CM_ACT_DATA_CALL_REQ
+IMSMMD -> IMSM : AP_ID_D2CM_DATA_CALL_INFO_IND
+IMSMMD -> IMSM : AP_ID_D2CM_ACT_DATA_CALL_CNF        <- the CNF 13.45 never saw
+IMSM -> IMSMMD : AP_ID_D2CM_DEACT_DATA_CALL_REQ
+IMSMMD -> IMSM : AP_ID_D2CM_DEACT_DATA_CALL_CNF
+```
+
+and the RIL side of the same conversation:
+
+```
+imsm_save_pdn_act_info: aid(2) -> cid(2)
+c2ReqHandler: [handleImsBearerNotify] IMS notification phone=0, aid=2, type=ims, action = 1
+c2ReqHandler: [handleImsBearerNotify] IMS notification phone=0, aid=2, type=ims, action = 0
+receive MSG_ID_WRAP_EIMSPDN_DEACT_RSP, transaction_id=15 aid=2 is_emer=0
+```
+
+So **`+EIMSPDN: "notify"` does fire now** -- the URC that 13.44 and 13.45 were built
+around never arriving -- and `imsm_save_pdn_act_info` binds `aid(2) -> cid(2)` exactly as
+stock binds `aid(1) -> cid(1)`. The chain reaches the same state stock reaches. What
+follows in stock is P-CSCF discovery on that interface; what follows here is a
+deactivation 40 ms later.
+
+### Fixed: our own keeper was tearing the bearer down (and this time it has proof)
+
+`IMS_ACTIVATED_THIS_BOOT` was only set by an accepted `EAPNACT`. On this firmware
+`EAPNACT` is refused on most boots, the `CGDCONT`/`CGACT` fallback builds the bearer
+instead, and the 15 s keeper then classified that bearer as "stale" and cleared it -- the
+churn that produced `notify 2,1` / `notify 2,0`. v337 adds `IMS_FALLBACK_USED_THIS_BOOT`,
+set when the fallback's `CGACT=1,2` is accepted, and both the guard and the clear test it.
+
+Measured on v337: seven consecutive keeper rounds logged
+`ims: cid 2 up from our own activation, leaving it alone`, where the previous build cleared
+it. Then the context disappeared anyway, with no `CGACT=0,2` anywhere in our AT log and
+no clear line in the boot log -- so **the remaining teardown is not ours**. It arrives
+about 100 s in, with `aid=2 action=0` and a `DEACT_DATA_CALL_RSP`.
+
+### Where the chain stands
+
+```
+mux channels              OK   (16 nodes, incl. pttyims/ptty2ims/ptty3ims)
+vendor IMS daemons        OK   (five alive and idle)
+IMCB -> IMSMMD request    OK   (txid 14)
+IMSMMD ACT_DATA_CALL_CNF  OK   (13.45 was waiting for this)
++EIMSPDN notify aid=2     OK   (fires now; RIL handles it)
+bearer held by our keeper OK   (v337, 7 rounds)
+deactivation ~100 s in     ??  <- next question, and it is not from our AT side
+rild                      deferred to a handover that never happens;
+                               and it would block on ISystemSuspend anyway
+```
+
+Next: catch the teardown. `atwatch 60` across the window around 100 s, looking for
+`+CGEV: NW PDN DEACT 2` (network-initiated) versus a modem-side removal with no CGEV, and
+whether `+CIREG` flips at the same moment.

@@ -18398,6 +18398,13 @@ fn ims_bringup(fd: isize, log: isize) {
         let cgact_ok = cgn > 0
             && find_bytes(&cgrep[..cgn as usize], b"OK").is_some()
             && find_bytes(&cgrep[..cgn as usize], b"ERROR").is_none();
+        // A fallback bearer is still *our* bearer. Without this the keeper treats
+        // it as stale on the next round and clears it, which is the churn above.
+        if cgact_ok {
+            unsafe {
+                IMS_FALLBACK_USED_THIS_BOOT = true;
+            }
+        }
         // Stock's order, straight from `logs/cccidump-stock-full.txt`:
         //   [ 41.948] W: 27>AT+EAPNACT=1,"ims","ims",0
         //   [ 42.289] W: 28>AT+EIMSPDN= "confirm", 1, 0
@@ -19134,6 +19141,19 @@ unsafe fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<
 /// the same churn this flag exists to stop.
 static mut IMS_ACTIVATED_THIS_BOOT: bool = false;
 
+/// True once *our* fallback (`CGDCONT` + `CGACT=1,2`) has brought cid 2 up.
+///
+/// `IMS_ACTIVATED_THIS_BOOT` only tracks an accepted `EAPNACT`, and on this
+/// firmware `EAPNACT` is refused often enough that the fallback is the only bearer
+/// most boots get. The 15 s keeper then saw "cid 2 up, not activated by EAPNACT",
+/// called it stale, and cleared it -- and re-creating it is what produced the
+/// activate/deactivate churn the modem answers with `+EIMSPDN: "notify", 2, 1`
+/// followed by `"notify", 2, 0`. Measured on v336: the RIL logged
+/// `handleImsBearerNotify aid=2 action=1` and then `action=0`, and IMSMMD completed
+/// `ACT_DATA_CALL_CNF` before hearing a `DEACT_DATA_CALL_REQ`. The bearer was torn
+/// down from this side, not by the network.
+static mut IMS_FALLBACK_USED_THIS_BOOT: bool = false;
+
 /// Set once `ims_ensure` has spent its single provisioning pass.
 ///
 /// v328: `ims_ensure` runs on every 15 s radio-poll round, and its provisioning
@@ -19262,11 +19282,11 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // never receives a Router Advertisement, which is why ccmni2 kept only its
         // link-local address and no SIP REGISTER could ever be sourced from it.
         // The timer is not a retry loop for a healthy bearer.
-        if unsafe { IMS_ACTIVATED_THIS_BOOT } {
+        if unsafe { IMS_ACTIVATED_THIS_BOOT || IMS_FALLBACK_USED_THIS_BOOT } {
             let mut chk = [0u8; 320];
             if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
                 if cgact_state(&chk[..n], IMS_CID) == Some(1) {
-                    say(-1, log, "  ims: cid 2 up from our own EAPNACT, leaving it alone\n");
+                    say(-1, log, "  ims: cid 2 up from our own activation, leaving it alone\n");
                     return true;
                 }
             }
@@ -19283,7 +19303,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // wrong twice over: the IMS cid is fixed at 2 by our own `CGDCONT` write in
         // `ims_bringup`, and on a boot where the default internet bearer is cid 1
         // the scan would have torn that down instead. Never touch 0 or 1 here.
-        if unsafe { !IMS_ACTIVATED_THIS_BOOT } {
+        if unsafe { !(IMS_ACTIVATED_THIS_BOOT || IMS_FALLBACK_USED_THIS_BOOT) } {
             let mut chk = [0u8; 320];
             if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
                 if cgact_state(&chk[..n], IMS_CID) == Some(1) {
