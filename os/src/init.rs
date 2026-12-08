@@ -15079,6 +15079,117 @@ fn ims_keep(fd: isize, log: isize) {
 ///
 /// It runs with one open descriptor, because opening and closing the AT channel
 /// per command is what makes the mux tear the channel down and rebuild it.
+/// Wait out rild's own radio cycle, then put the radio back on.
+///
+/// rild's init sends `AT+EFUN=0`. Stock's follows it with `AT+EFUN=1` 0.3 s later
+/// and writes its APN table and arms IMS ~20 s after that; on this OS nothing asks
+/// rild for radio power, so the baseband stays at CFUN 4 until someone restores it.
+///
+/// Measured on v363, in `/tmp/logd.log` line order: the IMS bearer `ims_bringup`
+/// had brought up before the handover was ACKed on cid 2
+/// (`PDN_ACT_ACK_RSP ... cid:2`), then rild's `AT+EFUN=0` produced
+/// `+CGEV: ME DETACH`, IMCB aborted the transaction (`abort transaction_id = 14`)
+/// and rild deactivated what it did not own (`AT+EAPNACT=2,0`, `AT+EAPNACT=2,2`).
+/// After the radio came back, `AT+EIMSCFG` alone got `pdn_count=0`: whatever the
+/// bring-up provisioned did not survive, so it has to run after this.
+///
+/// Bounded: if no radio-off is seen in the window, it returns and the bring-up
+/// runs anyway.
+fn await_rild_radio(fd: isize, log: isize) {
+    unsafe fn cfun_now(fd: isize, log: isize) -> Option<i32> {
+        let mut rc = [0u8; 96];
+        let n = at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000)?;
+        let mut v = [0i32; 1];
+        if ints_after(&rc[..n], b"+CFUN:", &mut v) > 0 {
+            Some(v[0])
+        } else {
+            None
+        }
+    }
+    fn note(label: &[u8], v: i32, secs: i64) {
+        let mut m = [0u8; 80];
+        let mut k = label.len();
+        m[..k].copy_from_slice(label);
+        push_dec(&mut m, &mut k, v);
+        m[k..k + 7].copy_from_slice(b" after ");
+        k += 7;
+        push_dec(&mut m, &mut k, secs as i32);
+        m[k] = b's';
+        m[k + 1] = b'\n';
+        keeper_note(&m[..k + 2]);
+    }
+    if proc_pid_named("mtkfusionrild") <= 0 {
+        keeper_note(b"rild radio: rild not running, not waiting\n");
+        return;
+    }
+    let start = now_ms();
+    let mut off = -1i32;
+    while now_ms() - start < 120_000 {
+        if let Some(v) = unsafe { cfun_now(fd, log) } {
+            if v != 1 {
+                off = v;
+                break;
+            }
+        }
+        sleep_ms(2_000);
+    }
+    if off < 0 {
+        keeper_note(b"rild radio: no radio-off within 120 s\n");
+        unsafe { say(-1, log, "vortex-init: rild radio: no radio-off seen, provisioning anyway\n") };
+        return;
+    }
+    note(b"rild radio: cfun=", off, (now_ms() - start) / 1000);
+    // rild answers its own detach with `AT+EAPNACT=2,<aid>` for every bearer it
+    // does not own; that must be over before anything is provisioned.
+    sleep_ms(10_000);
+    // The keeper's measured repair, on this channel. `radio_power_on` would
+    // re-open `atci1` (see the radio check in `pdn_keeper`).
+    let mut got = -1i32;
+    for _pass in 0..3 {
+        let mut rr = [0u8; 96];
+        let _ = unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000) };
+        sleep_ms(1_500);
+        let _ = unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000) };
+        sleep_ms(3_000);
+        if let Some(v) = unsafe { cfun_now(fd, log) } {
+            got = v;
+            if v == 1 {
+                break;
+            }
+        }
+    }
+    note(b"rild radio: cfun_ok=", got, (now_ms() - start) / 1000);
+    // The automatic attach lands ~30 s after CFUN=1. `ims_bringup` sends its own
+    // `CGATT=1` and polls, so this only spares it a cold start.
+    let t0 = now_ms();
+    let mut att = -1i32;
+    while now_ms() - t0 < 45_000 {
+        sleep_ms(3_000);
+        let mut ra = [0u8; 96];
+        if let Some(n) =
+            unsafe { at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut ra, false, 6_000) }
+        {
+            let mut v = [0i32; 1];
+            if ints_after(&ra[..n], b"+CGATT:", &mut v) > 0 {
+                att = v[0];
+                if att == 1 {
+                    break;
+                }
+            }
+        }
+    }
+    note(b"rild radio: cgatt=", att, (now_ms() - start) / 1000);
+    unsafe {
+        say(-1, log, "vortex-init: rild radio: cfun=");
+        put_dec(log, off);
+        say(-1, log, " -> cfun_ok=");
+        put_dec(log, got);
+        say(-1, log, " cgatt=");
+        put_dec(log, att);
+        say(-1, log, ", provisioning now\n");
+    }
+}
+
 fn pdn_keeper(fd: isize, log: isize) -> bool {
     // The default PDN on this firmware is cid 0 (the `+CGDCONT: 0,"IPV4V6"` line
     // EAPNSET writes). `ims` keeps its own cid and is activated separately.
@@ -18239,8 +18350,8 @@ unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64
 /// a modem with no APN profile and no attach -- which is why `onoff` returned OK
 /// and nothing ever registered.
 ///
-/// It runs inside the radio sequence, before rild is started, so there is exactly
-/// one owner of the channel for the whole exchange.
+/// It runs after the handover to rild, on the keeper's channel, once rild's own
+/// radio cycle is over (see `await_rild_radio`).
 /// The node the modem puts its unsolicited results on.
 ///
 /// Stock splits one AT session across two channels and its logcat says so
@@ -18695,7 +18806,16 @@ fn ims_bringup(fd: isize, log: isize) {
         // Everything from here to the end of the IMS commands runs on the URC
         // node, so the `+EIMSPDN` initialisation that arrives on it is read
         // instead of discarded.
-        let no = open_urc(log, lf);
+        //
+        // Except once rild is running: `pttynoti` is its `RIL_URC_READER`, and a
+        // pty hands each byte to one reader. Reading it here would take the
+        // `+EIMSPDN: "notify"` and `+EIMSPDIS` that rild answers itself
+        // (`confirm` and `AT+EIMSPDIS=`, both measured on v363).
+        let no = if proc_pid_named("mtkfusionrild") > 0 {
+            -1
+        } else {
+            open_urc(log, lf)
+        };
         let iofd = if no >= 0 { no } else { fd };
         modem_at_logged(iofd, log, lf, b"AT+EIAREG=1");
         sleep_ms(250);
@@ -21113,10 +21233,10 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // rild owns the channel from the start.
                     //
                     // So bring the radio up and measure it here, with init as the
-                    // only reader, and hand the channel to rild afterwards. Rild's
-                    // own radio-power request then finds the radio already on, which
-                    // is idempotent: a repeated CFUN=1 has been measured to change
-                    // nothing (v120).
+                    // only reader, and hand the channel to rild afterwards. That is
+                    // NOT idempotent from rild's side: its init sends `AT+EFUN=0`
+                    // whatever state it finds, and on this OS nothing asks it to
+                    // power the radio back on (v363). See `await_rild_radio`.
                     //
                     // ONE descriptor for all 25 exchanges. Opening per command made
                     // the mux tear the channel down and rebuild it 25 times a boot,
@@ -21163,10 +21283,15 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // the display shows as a stalled boot screen.
                     //
                     // Now it samples every 5 s and stops as soon as registration is
-                    // confirmed, but never before the t+30 s mark. That mark is not
-                    // arbitrary: stock sets its APNs at t+34 s and activates the IMS
-                    // bearer at t+42 s, and `ims_bringup` has to land inside that
-                    // window, so an early exit must not skip it.
+                    // confirmed.
+                    //
+                    // The APN/IMS bring-up used to run inside this window, at
+                    // t+30 s. It no longer can: rild starts after this handover and
+                    // its init sends `AT+EFUN=0`, which detached the modem and tore
+                    // down the IMS bearer the bring-up had just got ACKed (v363,
+                    // `PDN_ACT_ACK_RSP ... cid:2` then `abort transaction_id = 14`).
+                    // Stock provisions ~20 s AFTER rild's radio cycle, so the
+                    // bring-up now runs after the handover; see `await_rild_radio`.
                     //
                     // The 40 s cap is not the old 120 s. Measured on v352: the
                     // post-CFUN=1 window does NOT end in a registration -- the
@@ -21176,18 +21301,11 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // registration. So the old 120 s waited for something that
                     // cannot happen in that window.
                     //
-                    // 40 s is the smallest window that still covers the t+30 s
-                    // bring-up with a sample after it. The rest of the boot's radio
-                    // health now belongs to pdn_keeper, which is measured working
-                    // on v350/v351/v352 (`cfun=4 -> cfun_ok=1 -> cgatt=1`).
-                    // Handing over sooner also starts that repair sooner.
-                    //
                     // Worst case for the probe is unchanged: it needs a two-field
                     // `+CREG: <n>,<stat>`, so a silent channel returns None and the
                     // loop simply runs out its window.
                     let mut round = 0u32;
                     let mut waited = 0i64;
-                    let mut bringup_done = false;
                     while waited < 40_000 {
                         sleep_ms(5_000);
                         waited += 5_000;
@@ -21208,40 +21326,13 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             at_send(-1, log, b"AT+CREG?");
                             at_send(-1, log, b"AT+COPS?");
                         }
-                        // The APN/IMS bring-up, at the t+30 s mark rather than at a
-                        // round number, so re-sampling the registration faster does
-                        // not move it.
-                        if !bringup_done && waited >= 30_000 {
-                            // No `session >= 0` gate: the bring-up now falls back
-                            // to the per-command shape when no held descriptor was
-                            // obtained (v359 skipped it and achieved nothing).
-                            ims_bringup(session, log);
-                            bringup_done = true;
-                        }
-                        // Then keep trying for the rest of the window. That
-                        // activation cannot work before PS attach, and attach is a
-                        // NAS procedure that lands whenever the network says so --
-                        // so the bearer is requested on a timer instead of once,
-                        // with the APN table locked and the result verified. It
-                        // keeps its original 15 s cadence: the thing it waits for
-                        // is on the network's schedule, and asking three times as
-                        // often only spends AT traffic.
-                        //
-                        // It deliberately does NOT take `session`: every command
-                        // inside opens its own descriptor (see at_once), because a
-                        // held session is the one shape this mux never answers.
-                        if bringup_done && round % 3 == 0 {
-                            ims_ensure(log, -1);
-                        }
-                        if bringup_done {
-                            if let Some(true) = radio_is_registered(session) {
-                                unsafe {
-                                    say(-1, log, "vortex-init: registered after ");
-                                    put_dec(log, (waited / 1000) as i32);
-                                    say(-1, log, "s, ending the poll early\n");
-                                }
-                                break;
+                        if let Some(true) = radio_is_registered(session) {
+                            unsafe {
+                                say(-1, log, "vortex-init: registered after ");
+                                put_dec(log, (waited / 1000) as i32);
+                                say(-1, log, "s, ending the poll early\n");
                             }
+                            break;
                         }
                     }
                     boot_step(b"radio-poll-end");
@@ -21334,6 +21425,12 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                                 k += 1;
                                 keeper_note(&line[..k]);
                             }
+                            // Stock's order: rild's radio cycle first, then the APN
+                            // table and the IMS arm. On this channel, because rild
+                            // owns `atci1` and `pttynoti` from here on.
+                            await_rild_radio(kfd, log);
+                            boot_step(b"ims-bringup");
+                            ims_bringup(kfd, log);
                             say(-1, log, "vortex-init: keeping the data bearer on ");
                             say_bytes(-1, log, &nm[..nn]);
                             say(-1, log, "\n");
@@ -21346,6 +21443,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             }
                         } else {
                             say(-1, log, "vortex-init: pttycmd11 unavailable; bearer unwatched\n");
+                            say(-1, log, "vortex-init: IMS bring-up skipped: no AT channel outside rild's\n");
                         }
                     }
                     break;
