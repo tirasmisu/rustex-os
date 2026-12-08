@@ -377,3 +377,114 @@ PDN_ACT     -> ACK, not REJ cause 31
 
 Then a VoLTE call follows: `volte_stack`/`volte_ua` register over the P-CSCF that
 `+CGCONTRDP` returns, and the UI dial path issues the call.
+
+---
+
+## 13. Ready-to-paste briefs for other agents
+
+Copy the block that matches the agent you are launching. Every one of them assumes the
+agent has `docs/HANDOFF.md` and the repo. Do not paraphrase them down — the
+constraints are the part that saves flashes.
+
+### 13.1 Lead agent (coordination, synthesis)
+
+```text
+You are the lead on a reverse-engineering effort. Read docs/HANDOFF.md in full first.
+
+The task: a MediaTek MT6739 phone running a custom Rust OS cannot register IMS, so
+VoLTE calls fail. The chain dies at one hop:
+
+  ours:  IMSMMD_PDN_ACT_RSP trans_id=14 AID=2/0 pdn_count=1  -> REJ cause 31
+  stock: IMSMMD_PDN_ACT_RSP trans_id=14 AID=1/0 pdn_count=1  -> ACK cid:1
+
+The AID is reported by the modem and saved directly to cid by volte_imsm_93. The AP
+cannot choose it. Your job is to explain why this modem reports AID=2 where stock's
+reports AID=1 — nothing else.
+
+Three workers are investigating in parallel (NVRAM residue, cause=31 semantics,
+what occupies index 1 in stock). Collect their findings, resolve contradictions by
+preferring measurements over inference, and produce a single ranked hypothesis with
+the smallest possible next experiment.
+
+Rules: one variable per build. Cite file:line for every claim. Mark inference as
+inference. Never write a guessed APN attribute body (handoff §8). Section 6 lists
+eight theories already disproven — do not re-run them.
+```
+
+### 13.2 Worker A — NVRAM / APN-table residue (highest value)
+
+```text
+Read docs/HANDOFF.md first, especially §5, §6, §8 and §9.
+
+Hypothesis to test: the modem's persistent APN/PDN table retains residue from earlier
+builds, and that residue occupies index 1, which is why EAPNACT assigns ims AID=2
+instead of stock's AID=1. Under this hypothesis the AP-side code is already correct
+and no new APN bodies are needed.
+
+Do this:
+1. In device-dump/vendor-lib/libmtk-ril.so and build/md1img.img, find every command
+   that clears, resets, formats or re-indexes the APN/PDN table. AT+EAPNSET (bare) is
+   known to be a clear — look for others. `strings -n 4`, and use .gnu_debugdata
+   symbol recovery on the RIL.
+2. Determine whether the table survives CFUN=0/1, CFUN=4, or a modem restart, from
+   the binaries and from logs/stock-logcat.txt.
+3. In logs/cccidump-stock-full.txt, reconstruct which record first claims each index.
+   Note stock writes ims,1 at 34.781 and ereseller,101 at 34.790 — order matters for
+   the hypothesis even though our own reorder test (v361) did not change the AID,
+   which may mean our residue predates the reorder.
+
+Deliver: a ranked list of concrete reset paths, each with the command and the evidence
+that it exists, plus a judgement on whether residue explains AID=2.
+```
+
+### 13.3 Worker B — decode `cause = 31`
+
+```text
+Read docs/HANDOFF.md first, especially §3 and §9.
+
+Question: what does cause=31 mean in the IMCB/IMSM PDN_ACT rejection?
+
+Sources: device-dump/volte_imsm_93.bin (IMSM — it emits the rejection at
+imsm_handler.c:3829 in stock's line numbering), any IMCB binary in the vendor dump,
+and logs/stock-logcat.txt for any occurrence of cause 31 or nearby cause values.
+
+Determine whether 31 means "wrong/invalid context id" or something else such as
+"emergency PDN" or "IMS not provisioned". This changes the target entirely: if it is
+not a cid complaint, then the AID difference is a symptom and the fourth field of
+EPDN INFO (1 vs 0 in the modem) is the real target.
+
+Deliver: the meaning of 31 with evidence, quoted strings or disassembly, and an
+explicit statement of confidence.
+```
+
+### 13.4 Worker C — stock's index-1 occupant
+
+```text
+Read docs/HANDOFF.md first, especially §5.
+
+Using logs/stock-logcat.txt (23,096 lines) and logs/cccidump-stock-full.txt
+(uncensored AT), reconstruct stock's modem APN/PDN table state immediately before
+EAPNACT runs at t=41.948. The windows that matter are roughly lines 17400-17550,
+18300-18400 and 20800-21100.
+
+Answer specifically: which record owns index 1 at that moment, and what is in it?
+Note that stock's logcat censors AT arguments to `***` — use the cccidump for real
+arguments, and remember its lines wrap at 42 bytes.
+
+Deliver: a table of index -> record -> evidence, and any log line showing the index
+assignment directly.
+```
+
+### 13.5 Standing rules for all agents
+
+```text
+- One variable per build. Never ship two speculative changes together.
+- Cite measurements (file:line) separately from inference. Say "unverified" when it is.
+- Never write a guessed APN attribute body: the modem answers OK, stores an
+  unparseable profile, and EAPNACT later fails. This has already cost a build.
+- Do not re-run anything in HANDOFF.md §6.
+- Keep console probes small and spaced; bursts can trip the wedge watchdog.
+- Do not hold the preloader on COM9/COM6.
+- Never flash LK/para casually (see §10).
+```
+
