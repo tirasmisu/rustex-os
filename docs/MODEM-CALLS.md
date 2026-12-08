@@ -7192,3 +7192,117 @@ The console dying is the known gadget failure, unrelated to this change: COM9
 enumerates but both directions are silent, and DTR/RTS does not revive it. It needs
 a power cycle.
 
+
+## 13.57 Why `ims` lands on cid 2: three refutations, and the modem's own index table
+
+This section records a chain of measurements rather than a fix. The cid is still 2.
+What changed is that the search space is now bounded by evidence instead of by guess.
+
+### The mechanism, now read out of the firmware
+
+`build/md1img.img` contains the data-assistant PDN table and its helpers:
+
+```
+dataasst_search_pdn_tbl_by_apn()          <- EAPNACT resolves the APN NAME to an index
+dataasst_search_pdn_tbl_by_apn_idx()      <- and an index back to a record
+dataasst_insert_pdn_tbl_by_apn_idx(DEBUG): APN with apn_idx = "%s"(%d)!!
+dataasst_dump_pdn_tbl_hdl(ASSERT): No default PDN with APN index 0!!
+dataasst_reset_pdn_tbl_entry()
+dataasst_dump_pdn_tbl()
+```
+
+The ASSERT is the load-bearing line: **apn_idx 0 IS the default PDN.** Entries are
+keyed by `apn_idx`, and the modem also has an alias mechanism, so two APN names can
+share one index:
+
+```
+dataasst_act_data_call(): APN "%s" has an alias "%s"!!
+dataasst_cmp_pdn_tbl_entry(): is_alias
+dataasst_inherit_pdn_tbl_hdl(): dataasst_pdn_tbl_set_alias() error!!
+dataasst_pdn_tbl_reset_alias_hdl(): "%s" removes an aliases "%s"!!
+```
+
+`volte_imsm_93` then takes the index the modem resolved and uses it as the cid:
+
+```
+imsm_save_pdn_act_info: aid(1) -> cid(1)      (stock)
+```
+
+So the whole question is: what occupies apn_idx 1 on this handset? It is not
+something the AP chooses. Three AP-side candidates have now been tried and refuted.
+
+### Refuted: `resellermht` (v362)
+
+The theory: stock writes BOTH halves of `resellermht` (`resellermht,1` at 34.766 and
+`resellermht,2` at 34.773, 191 bytes), so the modem can compare it to `ereseller` and
+alias it onto the default's index. This OS writes only the credential half, so it
+cannot be matched, and should therefore take an index of its own -- ahead of `ims`.
+The support was real: `resellermht,1` preceded `ims,1` in every build that produced
+cid 2 (v356, v360, v361), and v361 had moved every other variable with no effect.
+
+v362 removed the write. Result:
+
+| build | APN writes | IMSMMD | +CGEV |
+|---|---|---|---|
+| v361 | with `resellermht` | `AID=2/0 pdn_count=1` | `ME PDN ACT 2` |
+| v362 | without it | `AID=0/0 pdn_count=0` | `ME PDN ACT 2` |
+
+Two conclusions, and both matter:
+
+1. `resellermht` does **not** own the index ahead of `ims` -- the cid did not move.
+2. It is nevertheless **load-bearing**. Without it the modem resolves `ims` to the
+   default (`apn_idx 0`) and reports `pdn_count=0`, so the bearer does not exist at
+   all and IMSMMD has nothing to save. With it, the bearer exists on cid 2.
+
+So it stays, and v363 restores it. This is a non-obvious finding: a profile with no
+purpose on an AT&T postpaid SIM is required for the IMS bearer to activate.
+
+### Refuted: APN write order (v361)
+
+v360 wrote `ereseller,101`/`ims,101` before `ims,1`; v361 moved the whole `10x` series
+after the `1/2` series to match stock exactly. The AID did not change. Order is kept
+for parity, but it is not the cause.
+
+### Refuted: pinning the cid (v359, v360)
+
+`AT+CGDCONT=2,"IP",""` plus a cid-1 definition did not hold; the modem re-created
+cid 2 from its own table. Documented in 13.5x already; listed here so the three
+refutations sit together.
+
+### There is no AT read-back of the table
+
+I had hoped to dump the table and see what sits at index 1. The firmware does carry
+the format strings for such a dump:
+
+```
++EAPNINFO: EAPNSET, "%s", "%s", %d, %d, %d, %x, %x, "%s", "%s", %x
++EAPNINFO: EAPNACT=1, "%s", "%s", "%d", ...
++EAPNINFO: EPDN, "%s", %d, %d, "%s", %d, %x, %x, %x, %x
+```
+
+but `AT+EAPNINFO` is **not a command**. On the handset it answers `+CME ERROR: 100`
+in every form tried -- bare, `AT+EAPNINFO=?`, and `AT+EAPNINFO=0` -- both with and
+without `AT+EAPNLOCK=1`. `+EAPNINFO:` is an unsolicited prefix, so the table cannot be
+read from the AP side. (Consistent with the earlier result that `AT+EAPNSET?` also
+fails, 13.2x.)
+
+### What is left: the modem's persistent state
+
+Three AP-side levers are gone, so what remains is residue in the modem's own
+persistent table -- an occupancy that `AT+EAPNSET` (the bare table clear) does not
+purge. Two concrete handles exist and neither has been tried:
+
+* **`+ECFGRESET`** -- this modem advertises it:
+  `+EMDVER: "ECFGRESET Supported","1"`. A config reset is the natural way to clear
+  config residue.
+* **`dataasst_reset_pdn_tbl_entry()`** -- the internal reset, reachable only through
+  the modem's own event path, not AT.
+
+Both are state-destroying on the modem side, so they are a deliberate step, not
+something to fire off speculatively.
+
+### State of the device
+
+v363 == v361 in behaviour: bearer exists on cid 2, `pdn_count=1`, IMSMMC still
+answers `PDN_ACT_REJ_RSP cause = 31`. No call, no registration. The cid question is
+open and now precisely bracketed.

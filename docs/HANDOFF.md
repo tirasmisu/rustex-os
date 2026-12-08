@@ -383,6 +383,54 @@ That makes the following the concrete lines of work:
 **Do not** start by rewriting the RIL in Rust. The RIL is not in the failing path —
 `volte_imsm_93` is, and it is already running and already talking to the modem.
 
+### 9b. UPDATE, measured after this brief was written: the cid was probably never the blocker
+
+Four measurements on the handset reopen the framing above. Read this before acting on
+§9.
+
+**1. `REJ cause 31` is NOT deterministic given cid 2.** v363 is code-identical to
+v361 (same APN writes, same order, same timing) and it **ACKed** instead of rejecting:
+
+```
+v356/v361:  AID=2/0 pdn_count=1 -> PDN_ACT_REJ_RSP, cause = 31
+v363:       AID=2/0 pdn_count=1 -> PDN_ACT_ACK_RSP cid:2 p_cid:2 mtu size:1430
+```
+
+Same `AID=2/0`, same `pdn_count=1`, same `is_emer:0`, opposite verdict. So `cid 2` is
+*not* sufficient to cause the rejection; the earlier conclusion that a non-1 cid
+forces cause 31 was too strong. Whatever varies between runs is worth more than the
+cid itself.
+
+**2. The APN-side levers are exhausted and refuted.** Removing `resellermht` (v362)
+did not move the cid -- and it broke activation outright (`AID=0/0 pdn_count=0`), so
+that write is load-bearing even though it looks useless on an AT&T postpaid SIM.
+Write order (v361) and cid pinning (v359/v360) were already refuted. See
+`docs/MODEM-CALLS.md` §13.57.
+
+**3. The real gate is downstream, and it is not the PDN.** On the v363 boot, with the
+bearer ACKed, the handset measured:
+
+| item | measured value | source |
+|---|---|---|
+| P-CSCF | `2001:1890:01f8:2075:0000:0000:0001:0001` | `/tmp/ims-pcscf` |
+| bearer source addr | `2600:0381:c381:4c6c:a0bf:beff:fefc:91e5/64` | `/tmp/ims-addr` |
+| `+CIREGU` | `0` | `/tmp/logd.log` |
+| `volte_ua.log` | **0 hits** for `REGISTER` | `/tmp/volte_ua.log` |
+| `volte_stack.log` | **0 hits** for `pcscf` | `/tmp/volte_stack.log` |
+
+The OS knows the P-CSCF and has an IPv6 source address, yet the SIP stack never
+mentions the P-CSCF and never emits a REGISTER. So the failure is **the SIP stack is
+not being driven at all**, not that it is being handed the wrong bearer.
+
+**4. Therefore the highest-value lead is the vendor IMS daemons, not the APN table.**
+`volte_stack`/`volte_ua` need the multiplexer to publish `gsmtty` channels
+(`/dev/radio/gsmtty*`), which it still does not. Until they run, no APN change can
+produce a REGISTER. Concretely: make `gsm0710muxd` publish its channels, confirm
+`volte_ua` opens the modem, and only then return to bearer shape.
+
+The `+ECFGRESET` path is still untried and still the right tool **if** the cid turns
+out to matter -- but per (1) and (3) it is no longer the front of the queue.
+
 ---
 
 ## 10. Constraints (violating these loses hours or the device)
