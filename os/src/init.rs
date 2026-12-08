@@ -14652,6 +14652,33 @@ fn keeper_open(log: isize) -> (isize, &'static [u8]) {
 /// * It never deactivates anything. The only write commands are `CGDCONT` (only
 ///   when cid 2 has no definition at all) and `EAPNACT`, both idempotent, and both
 ///   rate-limited to one attempt a minute so a refusing modem sees no churn.
+/// v355: let the modem's own IMS stack activate the IMS PDN.
+///
+/// Evidence (2026-12-08, `logd.log`, `volte_imsm_93`):
+///
+///     receive MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND, transaction_id = 14 emer_ind:1
+///     MSG_ID_WRAP_MAL_IMSM_DATA_CALL_IND: EPDN INFO: 2, 1, "IPv4v6", 1, 13, 0, 0, 0
+///     receive MSG_ID_WRAP_IMSA_IMCB_DEACT_IND, transaction_id = 15, cid = 0,
+///             cid is valid = 0, abort transaction_id = 14
+///     Normal ABORT begin / ABORT 2 / 3 / 4
+///
+/// Two things follow that this project had wrong for many builds:
+///
+/// 1. The handshake everyone was hunting for is already happening. IMCB asks
+///    IMSMMD to activate, and IMSMMD runs the data call and gets `EPDN INFO`
+///    back for cid 2. This is not a silent modem.
+/// 2. It is then ABORTED, with `cid = 0` reported as not valid. In the same boot
+///    our own activation was ALSO refused (`/tmp/ims.log`: "EAPNACT refused,
+///    tried CGACT=1,2"). Two activators on one cid is the shape of the failure.
+///
+/// Stock has exactly one activator: the modem's own stack. So ours is removed
+/// here by setting this false. The APN *profile* write stays -- IMSMMD's data
+/// call has to name an "ims" profile, so that is provisioning data, not
+/// activation, and it is not what competes.
+///
+/// Flip this back to `true` to restore the AP-side forcing in one line.
+const IMS_AP_SIDE_ACTIVATION: bool = false;
+
 fn ims_keep(fd: isize, log: isize) {
     const IMS_CID: i32 = 2;
     unsafe {
@@ -14683,6 +14710,19 @@ fn ims_keep(fd: isize, log: isize) {
         //    manager this bearer exists; the 3GPP `CGACT` fallback does not, which
         //    is why it is only the fallback.
         if !up {
+            // v355: with AP-side activation off, a down cid 2 is IMCB's and
+            // IMSMMD's business, not ours. Say so once and leave it alone rather
+            // than spending a round trip competing with the daemon that stock
+            // lets own this.
+            if !IMS_AP_SIDE_ACTIVATION {
+                static mut LAST_DOWN: i64 = 0;
+                let now = now_ms();
+                if now - LAST_DOWN >= 60_000 {
+                    LAST_DOWN = now;
+                    ims_note(log, b"ims keep: cid 2 down, left to IMCB (AP forcing off)");
+                }
+                return;
+            }
             static mut LAST_TRY: i64 = 0;
             let now = now_ms();
             if now - LAST_TRY >= 60_000 {
@@ -15200,7 +15240,7 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         //    is the one measured to hold (75 s, then still 1): the vendor
         //    `EAPNACT` returned OK and its PDN was the one that vanished.
         let mut reactivated = false;
-        if !up {
+        if !up && IMS_AP_SIDE_ACTIVATION {
             let mut c = [0u8; 32];
             let mut cn = 0usize;
             c[..11].copy_from_slice(b"AT+CGACT=1,");
@@ -19181,13 +19221,23 @@ fn ims_bringup(fd: isize, log: isize) {
         // because that is stock's order and the order is what makes the modem
         // propose the IMS PDN at all -- see the note above the default PDN block.
         let mut actrep = [0u8; 256];
-        let actn = modem_at_logged_buf(
-            iofd,
-            log,
-            lf,
-            b"AT+EAPNACT=1,\"ims\",\"ims\",0",
-            &mut actrep,
-        );
+        // v355: with AP-side activation off, the EAPNACT/CGACT pair is skipped
+        // entirely. IMCB is already asking IMSMMD to activate this cid, and the
+        // measured failure was IMCB aborting that transaction; a second activator
+        // is the obvious suspect. The APN profile written above is kept -- that is
+        // provisioning data, not activation.
+        let actn = if !IMS_AP_SIDE_ACTIVATION {
+            unsafe { say(-1, log, "  ims activation: left to IMCB (v355)\n") };
+            0
+        } else {
+            modem_at_logged_buf(
+                iofd,
+                log,
+                lf,
+                b"AT+EAPNACT=1,\"ims\",\"ims\",0",
+                &mut actrep,
+            )
+        };
         let eapnact_ok = actn > 0
             && find_bytes(&actrep[..actn as usize], b"OK").is_some()
             && find_bytes(&actrep[..actn as usize], b"ERROR").is_none();
@@ -20277,9 +20327,14 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // reports ims_ctx_up=0. That is the honest outcome, and the next boot
         // retries. Rewriting the table on a timer is what produced a bearer that
         // existed only long enough to look healthy.
-        let ok = match at_once(log, lf, b"AT+EAPNACT=1,\"ims\",\"ims\",0", &mut rep) {
-            Some(n) => find_bytes(&rep[..n], b"OK").is_some(),
-            None => false,
+        let ok = if !IMS_AP_SIDE_ACTIVATION {
+            say(-1, log, "  ims activate: left to IMCB (v355)\n");
+            false
+        } else {
+            match at_once(log, lf, b"AT+EAPNACT=1,\"ims\",\"ims\",0", &mut rep) {
+                Some(n) => find_bytes(&rep[..n], b"OK").is_some(),
+                None => false,
+            }
         };
         // Stock confirms 1.5 s after EAPNACT (13.14); a confirm twelve seconds
         // later lands after the setup window.
