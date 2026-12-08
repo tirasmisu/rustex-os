@@ -2777,6 +2777,40 @@ therefore **not** written: a guessed attribute string is precisely what produces
 `EAPNSET: OK` followed by `EAPNACT: ERROR`, which is the failure this file has
 already paid for once. Their credential halves are inert and are sent.
 
+##### The 25-byte field in `ereseller,2` is identified (2026-12-07)
+
+Stock's `ereseller,2` body is 218 bytes and ours is 193. The 25-byte difference is
+exactly one field, and the arithmetic closes to the byte:
+
+```
+;mvno_match_data="310410"      = 25 bytes
+193 + 25                       = 218  == stock's logged `W: 218>`
+```
+
+It is appended after `inactive_timer=0`, which is the only position that keeps the
+engine's own `type=default;...` prefix intact. Note this does **not** change the
+stored profile: `max_conns_time` and everything after it are refused by this
+firmware, so the modem keeps the prefix that ends at `max_conns=0` either way. The
+field is documented so the byte bookkeeping is closed, not because writing it is
+expected to alter behaviour.
+
+The `10x` series stays unexplained, and the deltas rule out "same body, different
+cmdIndex":
+
+| write | our template | stock | delta |
+|---|---|---|---|
+| `ims,2` | 183 | 183 | **exact** |
+| `ims,102` | 185 | 182 | −3 |
+| `ereseller,2` | 193 (+25 = 218) | 218 | **exact** |
+| `ereseller,102` | 195 (+25 = 220) | 192 | −28 |
+
+A consistent −3 for both `102` records is a *different field value*, and the −28 on
+`ereseller,102` means the second series is structurally shorter, not merely
+re-numbered. So the `102` bodies cannot be recovered from anything on this machine,
+and there is no read-back: `AT+EAPNSET?` answers `CME ERROR: 100` and bare
+`AT+EAPNSET` (with `EAPNLOCK=1`) answers just `OK`.
+
+
 #### v263 changes
 
 * `AT+EIMSRCS=0,0` on the command channel, 20 ms before `AT+EIMSCFG`, as in stock.
