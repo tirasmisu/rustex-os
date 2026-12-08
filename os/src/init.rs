@@ -14773,7 +14773,7 @@ const IMS_AP_SIDE_ACTIVATION: bool = true;
 /// shows landing on 1 (`+CGACT: 0,0 / 1,1 / 2,0`). We wrote
 /// `AT+CGDCONT=2,"IPV4V6","ims"` and got cid 2, and `EPDN INFO` said so.
 /// The contract is one cid per write: name it (this), or activate it (above).
-const IMS_PIN_CID: bool = false;
+const IMS_PIN_CID: bool = true;
 
 fn ims_keep(fd: isize, log: isize) {
     // v357: the IMS cid is the modem's to choose, and stock's own transcript shows
@@ -14835,7 +14835,7 @@ fn ims_keep(fd: isize, log: isize) {
                 if let Some(n) =
                     at_exchange_budget(fd, -1, log, b"AT+CGDCONT?", &mut pre, false, 6_000)
                 {
-                    defined = find_bytes(&pre[..n], b"+CGDCONT: 2,").is_some();
+                    defined = find_bytes(&pre[..n], b"+CGDCONT: 1,").is_some();
                 }
                 if !defined && IMS_PIN_CID {
                     let mut r = [0u8; 96];
@@ -14843,7 +14843,7 @@ fn ims_keep(fd: isize, log: isize) {
                         fd,
                         -1,
                         log,
-                        b"AT+CGDCONT=2,\"IPV6\",\"ims\"",
+                        b"AT+CGDCONT=1,\"IPV6\",\"ims\"",
                         &mut r,
                         false,
                         6_000,
@@ -14873,12 +14873,12 @@ fn ims_keep(fd: isize, log: isize) {
                         fd,
                         -1,
                         log,
-                        b"AT+CGACT=1,2",
+                        b"AT+CGACT=1,1",
                         &mut ap,
                         false,
                         20_000,
                     );
-                    ims_note(log, b"ims keep: EAPNACT refused, tried CGACT=1,2");
+                    ims_note(log, b"ims keep: EAPNACT refused, tried CGACT=1,1");
                 }
                 sleep_ms(2_000);
             }
@@ -19268,19 +19268,34 @@ fn ims_bringup(fd: isize, log: isize) {
         // modem is free to place it on cid 1 exactly as it does for stock. The
         // reported table is still logged, because knowing what already exists is
         // what makes the next boot diagnosable.
+        // v359: pin at cid 1, which is where stock's IMS bearer lives.
+        //
+        // v358 proved activation alone is not enough -- with no context defined the
+        // modem answered `PDN_ACT_RSP ... pdn_count=0` and IMCB rejected with
+        // `cause = 31`, so a definition is required. v356 proved a definition at
+        // cid 2 works but puts the bearer where stock's is not. Those two facts
+        // together leave exactly one move: define it at cid 1.
         if IMS_PIN_CID {
-            // Kept only for the pinning path: log what the table already contains,
-            // and add a row only if nothing names the ims context.
+            // Clear the cid 2 row our own earlier builds created. The modem's
+            // `CGDCONT` table survives reboots, so without this the stale slot can
+            // still be what `EAPNACT` attaches to, and the pin would buy nothing.
+            // An absent row answers ERROR, which is harmless and expected here.
+            let mut clr = [0u8; 64];
+            modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IP\",\"\"", &mut clr);
+            sleep_ms(150);
+            // Log what the table now contains, and add the row only if nothing
+            // names the ims context at cid 1.
             let mut pre = [0u8; 512];
             let mut have_row = false;
             if modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT?", &mut pre) > 0 {
                 have_row = find_bytes(&pre, b"\"ims\"").is_some()
-                    || find_bytes(&pre, b"+CGDCONT: 2,").is_some();
+                    || find_bytes(&pre, b"+CGDCONT: 1,").is_some();
             }
             if !have_row {
                 let mut r = [0u8; 96];
-                modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"", &mut r);
+                modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=1,\"IPV4V6\",\"ims\"", &mut r);
             }
+            say(-1, log, "  ims: pinned at cid 1 (stock's slot)\n");
         } else {
             say(-1, log, "  ims: cid left to the modem (no CGDCONT row written)\n");
         }
@@ -19355,7 +19370,7 @@ fn ims_bringup(fd: isize, log: isize) {
         let cgn = if eapnact_ok {
             0
         } else {
-            modem_at_logged_buf(iofd, log, lf, b"AT+CGACT=1,2", &mut cgrep)
+            modem_at_logged_buf(iofd, log, lf, b"AT+CGACT=1,1", &mut cgrep)
         };
         let cgact_ok = cgn > 0
             && find_bytes(&cgrep[..cgn as usize], b"OK").is_some()
@@ -20609,7 +20624,7 @@ unsafe fn imsprim(tty: isize, log: isize) {
     at_once(tty, lf, b"AT+CGDCONT?", &mut b);
     // Drop both bearers so cid 0 is free to take the IMS APN.
     at_once(tty, lf, b"AT+CGACT=0,0", &mut b);
-    at_once(tty, lf, b"AT+CGACT=0,2", &mut b);
+    at_once(tty, lf, b"AT+CGACT=0,1", &mut b);
     // IPv6-only, as stock's IMS PDN is.
     out2(tty, log, b"imsprim: cid 0 = IPV6 ims\n");
     at_once(tty, lf, b"AT+CGDCONT=0,\"IPV6\",\"ims\"", &mut b);
