@@ -20851,7 +20851,9 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // Conclusion: the radio is single-shot and timing-sensitive,
                     // so wait for the modem to finish settling before firing it.
                     say(-1, log, "vortex-init: modem READY, letting it settle\n");
+                    boot_step(b"settle-start");
                     sleep_ms(60_000);
+                    boot_step(b"settle-end");
                     say(-1, log, "vortex-init: turning the radio on\n");
                     let mux_up = mux_channels_up();
                     if !mux_up {
@@ -20932,15 +20934,27 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // bearer at t+42 s, and `ims_bringup` has to land inside that
                     // window, so an early exit must not skip it.
                     //
-                    // The 120 s cap is unchanged, so a radio that never registers
-                    // still gets the full window and the same MODEM_READY timing as
-                    // before. Worst case this is exactly the old behaviour; if the
-                    // held session has gone silent (the v277 failure mode) the probe
-                    // returns None and the loop simply runs out its window.
+                    // The 40 s cap is not the old 120 s. Measured on v352: the
+                    // post-CFUN=1 window does NOT end in a registration -- the
+                    // probe never confirmed one and the loop ran out its old
+                    // window -- because rild starts after this handover and turns
+                    // RF off, and the bearer keeper is what repairs it and gets the
+                    // registration. So the old 120 s waited for something that
+                    // cannot happen in that window.
+                    //
+                    // 40 s is the smallest window that still covers the t+30 s
+                    // bring-up with a sample after it. The rest of the boot's radio
+                    // health now belongs to pdn_keeper, which is measured working
+                    // on v350/v351/v352 (`cfun=4 -> cfun_ok=1 -> cgatt=1`).
+                    // Handing over sooner also starts that repair sooner.
+                    //
+                    // Worst case for the probe is unchanged: it needs a two-field
+                    // `+CREG: <n>,<stat>`, so a silent channel returns None and the
+                    // loop simply runs out its window.
                     let mut round = 0u32;
                     let mut waited = 0i64;
                     let mut bringup_done = false;
-                    while waited < 120_000 {
+                    while waited < 40_000 {
                         sleep_ms(5_000);
                         waited += 5_000;
                         round += 1;
@@ -20995,6 +21009,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             }
                         }
                     }
+                    boot_step(b"radio-poll-end");
                     // Tell the background publisher it may start probing. Doing
                     // it any earlier would put CSQ traffic inside the settle
                     // window, and CFUN=1 is single-shot: a probed port can delay
