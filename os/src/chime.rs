@@ -9,10 +9,10 @@
 //! layer ate the two ALT keys. Here the hinge is read directly from
 //! `/dev/input/event1` (see `main.rs`), so the logcat step disappears.
 //!
-//! Silent mode used to come from `AudioManager.getRingerMode()`. With no
-//! framework there is no ringer, so the equivalent is a marker file:
-//! `/data/local/tmp/vx-silent` present means mute. Anything able to write a
-//! file (the SYSTEM screen, adb, a future settings app) controls it.
+//! Silent mode used to come from `AudioManager.getRingerMode()`; it now comes
+//! from `ringer.rs`, and the chime plays only in Sound mode. The FLIP SOUND
+//! switch is separate: `/data/local/tmp/vx-silent` present mutes the chime
+//! whatever the ringer says.
 //!
 //! Playback uses `/chime/vxplay`, our own static ARM binary (tools/vxplay.c):
 //! it sets ALSA hw_params and writes samples straight to `/dev/snd/pcmC*D*p`.
@@ -77,7 +77,13 @@ pub fn set_muted(on: bool) -> bool {
 
 /// Play the sound for one flap. Returns false if it could not even start.
 pub fn flap(shut: bool) -> bool {
-    if muted() {
+    let ringer = crate::ringer::mode();
+    // As the Android service did: off Sound, closing buzzes briefly instead.
+    // Silent here means no buzz either.
+    if ringer == crate::ringer::VIBRATE && shut {
+        crate::ringer::buzz(50);
+    }
+    if muted() || ringer != crate::ringer::SOUND {
         return false;
     }
     let sound = if shut { CLOSE } else { OPEN };

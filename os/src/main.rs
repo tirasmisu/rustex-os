@@ -15,6 +15,7 @@ mod font;
 mod font_soft;
 mod chime;
 mod modem;
+mod ringer;
 mod sub;
 mod ui;
 
@@ -487,8 +488,8 @@ fn read_log(buf: &mut [u8]) -> &[u8] {
 const LID_STAY_ON: bool = false;
 
 /// A lid render key that no real state can equal, forcing a repaint.
-const NO_LID_KEY: (i64, i64, i64, bool, i64, bool) =
-    (i64::MIN, i64::MIN, i64::MIN, false, i64::MIN, false);
+const NO_LID_KEY: (i64, i64, i64, bool, i64, bool, u8) =
+    (i64::MIN, i64::MIN, i64::MIN, false, i64::MIN, false, u8::MAX);
 
 /// The hinge hall switch, as the kernel module exposes it: "0" shut, "1" open.
 ///
@@ -1069,7 +1070,22 @@ fn read_status() -> Status {
         ril_up: modem::relay_up(),
         bright: read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0),
         mnt: mount_bits(),
+        ringer: ringer::mode(),
     }
+}
+
+/// Move the ringer mode one `step`: save it, show it, and buzz on entering
+/// Vibrate, the confirmation Android gives.
+fn set_ringer(cached: &mut Status, step: fn(u8) -> u8) {
+    let m = step(cached.ringer);
+    if m == cached.ringer {
+        return;
+    }
+    ringer::set_mode(m);
+    if m == ringer::VIBRATE {
+        ringer::buzz(120);
+    }
+    cached.ringer = m;
 }
 
 /// Which of the mounts we need are actually up, as bits for the SYSTEM screen.
@@ -1344,7 +1360,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // it dimmed on the first frame.
     let mut last_key_ms: i64 = now_ms();
     let mut sound_on = !chime::muted();
-    // Which DISPLAY row the arrows act on: 0 brightness, 1 flip sound.
+    // Which DISPLAY row the arrows act on: 0 brightness, 1 flip sound, 2 ringer.
     let mut disp_row = 0usize;
 
     // Start the UI log fresh and record the state this process began in. A
@@ -1471,6 +1487,7 @@ pub unsafe extern "C" fn _start() -> ! {
         if last_lid != now {
             last_lid = now;
             sound_on = !chime::muted();
+            cached.ringer = ringer::mode();
         }
 
         // Dim the panel after a while untouched, then turn it off. The
@@ -1711,12 +1728,14 @@ pub unsafe extern "C" fn _start() -> ! {
                 (epoch - 86399) / 86400
             };
             let key = (cached.hour as i64, cached.min as i64, cached.batt,
-                       cached.charging, cached.csq as i64, cached.registered);
+                       cached.charging, cached.csq as i64, cached.registered,
+                       cached.ringer);
             if key != lid_key {
                 lid_key = key;
                 sub::render(cached.hour, cached.min, cached.month, cached.day,
                             (days + 4).rem_euclid(7), cached.batt,
-                            cached.charging, cached.csq, cached.registered);
+                            cached.charging, cached.csq, cached.registered,
+                            cached.ringer);
                 lid.present();
             }
         }
@@ -1932,7 +1951,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                 } else if screen == ScreenId::Log {
                                     log_scroll += 1;
                                     shown_sec = -1;
-                                } else if screen == ScreenId::Display && disp_row < 1 {
+                                } else if screen == ScreenId::Display && disp_row < 2 {
                                     disp_row += 1;
                                     shown_sec = -1;
                                 }
@@ -1949,6 +1968,8 @@ pub unsafe extern "C" fn _start() -> ! {
                                     if disp_row == 0 {
                                         bright = (bright - BRIGHT_STEP).max(BRIGHT_MIN);
                                         panel_dirty = true;
+                                    } else if disp_row == 2 {
+                                        set_ringer(&mut cached, ringer::quieter);
                                     } else if sound_on {
                                         sound_on = false;
                                         chime::set_muted(true);
@@ -1979,6 +2000,8 @@ pub unsafe extern "C" fn _start() -> ! {
                                     if disp_row == 0 {
                                         bright = (bright + BRIGHT_STEP).min(BRIGHT_MAX);
                                         panel_dirty = true;
+                                    } else if disp_row == 2 {
+                                        set_ringer(&mut cached, ringer::louder);
                                     } else if !sound_on {
                                         sound_on = true;
                                         chime::set_muted(false);
@@ -2075,6 +2098,8 @@ pub unsafe extern "C" fn _start() -> ! {
                                         if disp_row == 1 {
                                             chime::set_muted(sound_on);
                                             sound_on = !sound_on;
+                                        } else if disp_row == 2 {
+                                            set_ringer(&mut cached, ringer::next);
                                         }
                                     }
                                     ScreenId::Log => {

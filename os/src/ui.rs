@@ -1598,6 +1598,8 @@ pub struct Status {
     /// 8 the rild binary. The UI checks these paths itself rather than trusting
     /// a flag from init, so the line cannot go stale.
     pub mnt: u8,
+    /// `ringer::SILENT`, `VIBRATE` or `SOUND`.
+    pub ringer: u8,
 }
 
 // ----------------------------------------------------------------------
@@ -1813,6 +1815,41 @@ pub fn draw_battery_icon(sc: &Screen, x: usize, y: usize, pct: i64, charging: bo
     }
 }
 
+/// The ringer icon in a 17x16 box at (x, y), as Android shows it: nothing for
+/// Sound, an outlined handset with buzz marks for Vibrate, a struck-through bell
+/// for Silent. The bell is masked around the stroke rather than overpainted, so
+/// the gap shows whatever is behind the bar on every skin.
+pub fn draw_ringer_icon(sc: &Screen, x: usize, y: usize, mode: u8, fg: u32) {
+    match mode {
+        crate::ringer::VIBRATE => {
+            sc.rect(x + 4, y, 8, 2, fg);
+            sc.rect(x + 4, y + 14, 8, 2, fg);
+            sc.rect(x + 4, y, 2, 16, fg);
+            sc.rect(x + 10, y, 2, 16, fg);
+            sc.rect(x + 1, y + 4, 2, 8, fg);
+            sc.rect(x + 13, y + 4, 2, 8, fg);
+        }
+        crate::ringer::SILENT => {
+            // Bell rows as [start, end) columns: knob, dome, flare, clapper.
+            const BELL: [(usize, usize); 16] = [
+                (7, 9), (6, 10), (5, 11), (4, 12), (4, 12), (4, 12), (4, 12),
+                (4, 12), (4, 12), (4, 12), (3, 13), (2, 14), (1, 15), (0, 0),
+                (6, 10), (7, 9),
+            ];
+            for (cy, &(a, b)) in BELL.iter().enumerate() {
+                for cx in a..b {
+                    let d = cx as i32 - cy as i32;
+                    if !(-1..=2).contains(&d) {
+                        sc.rect(x + cx, y + cy, 1, 1, fg);
+                    }
+                }
+                sc.rect(x + cy, y + cy, 2, 1, fg);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn draw_signal(sc: &Screen, x: usize, y_base: usize, csq: i32, on: u32, off: u32) {
     let bars = csq_bars(csq);
     for i in 0..5usize {
@@ -1878,6 +1915,7 @@ pub fn draw_status_bar(sc: &Screen, st: &Status, skin: Skin) {
     let ty = if skin == Skin::Liquid { 14 } else { 10 };
     draw_signal(sc, 16, y_base, st.csq, on, off);
     draw_battery_icon(sc, sc.w - 46, ty, st.batt, st.charging, shell, hole);
+    draw_ringer_icon(sc, sc.w - 71, ty - 1, st.ringer, shell);
     // Three states, not two. "not registered" and "we have no reading at all"
     // look identical on a phone with no bars, and drawing both as NOSIG in red is
     // how a stale publisher turned into a false "no signal" report. If the
@@ -2099,18 +2137,21 @@ pub fn draw_display(
     };
     say_c(sc, skin, 46, b"DISPLAY", 3, title);
 
-    // Two rows, one selection. Before this the arrows meant "brightness" and
+    // Three rows, one selection. Before this the arrows meant "brightness" and
     // OK meant "sound", which is a rule you have to be told; now the arrows
     // always act on the row that is lit, the way the other screens work.
-    let brightness_y = 96usize;
-    let sound_y = 178usize;
-    row_panel(sc, skin, 12, brightness_y - 10, sc.w - 24, 74, row == 0);
-    row_panel(sc, skin, 12, sound_y - 10, sc.w - 24, 62, row == 1);
+    // All three end above y = 292, where the RAZR skin draws its key bar.
+    let brightness_y = 90usize;
+    let sound_y = 158usize;
+    let ringer_y = 218usize;
+    row_panel(sc, skin, 12, brightness_y - 10, sc.w - 24, 70, row == 0);
+    row_panel(sc, skin, 12, sound_y, sc.w - 24, 52, row == 1);
+    row_panel(sc, skin, 12, ringer_y, sc.w - 24, 52, row == 2);
 
     say(sc, skin, 28, brightness_y + 2, b"BRIGHTNESS", 2, body(skin));
 
     let bx = 28usize;
-    let by = brightness_y + 34;
+    let by = brightness_y + 30;
     let bw = sc.w - 56;
     let bh = 18usize;
     let track = match skin {
@@ -2129,20 +2170,32 @@ pub fn draw_display(
     }
     let mut buf = [0u8; 24];
     let n = fmt_u64(bright.max(0) as u64, &mut buf);
-    say(sc, skin, bx + bw + 6 - n * 6, by + 22, &buf[..n], 1, body(skin));
+    say(sc, skin, bx + bw + 6 - n * 6, by + 20, &buf[..n], 1, body(skin));
 
-    // The flip chime switch. The Android service followed the ringer; with no
-    // framework there is no ringer to follow, so the switch is explicit. It is
+    // The flip chime switch. It plays only when the ringer is on Sound too, as
+    // the Android service did; this switch silences it on top of that. It is
     // here rather than on SYSTEM because it is a device setting like the light.
-    say(sc, skin, 28, sound_y + 8, b"FLIP SOUND", 2, body(skin));
+    say(sc, skin, 28, sound_y + 19, b"FLIP SOUND", 2, body(skin));
     let pill_w = 74usize;
     let px = sc.w - 28 - pill_w;
-    sc.round_rect(px, sound_y + 14, pill_w, 20, 10,
+    sc.round_rect(px, sound_y + 16, pill_w, 20, 10,
                   if sound { 0x00EAF8FF } else { 0x001A2430 });
     let word: &[u8] = if sound { b"ON" } else { b"OFF" };
     let wx = px + (pill_w - word.len() * 6) / 2;
-    say(sc, skin, wx, sound_y + 17, word, 1,
+    say(sc, skin, wx, sound_y + 23, word, 1,
         if sound { 0x00101820 } else { 0x00A8B8C8 });
+
+    // The ringer, stock's three modes. The pill dims as the phone gets quieter.
+    say(sc, skin, 28, ringer_y + 19, b"RINGER", 2, body(skin));
+    let (pill_c, word_c) = match st.ringer {
+        crate::ringer::SOUND => (0x00EAF8FF, 0x00101820),
+        crate::ringer::VIBRATE => (0x007890A8, 0x00101820),
+        _ => (0x001A2430, 0x00A8B8C8),
+    };
+    sc.round_rect(px, ringer_y + 16, pill_w, 20, 10, pill_c);
+    let word = crate::ringer::name(st.ringer);
+    let wx = px + (pill_w - word.len() * 6) / 2;
+    say(sc, skin, wx, ringer_y + 23, word, 1, word_c);
 }
 
 pub fn draw_phone(sc: &Screen, st: &Status, number: &[u8], note: &[u8], skin: Skin) {

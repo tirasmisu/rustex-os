@@ -8,7 +8,7 @@
 //! Layout is deliberately spare - this is a 1.2" screen you glance at:
 //!
 //! ```text
-//!   [signal bars]                [battery]
+//!   [signal bars]    [ringer]    [battery]
 //!              10:26                 <- scale 4
 //!            NOV 17 TUE              <- scale 1
 //!              CHARGING
@@ -196,15 +196,46 @@ fn signal(x: usize, baseline: usize, csq: i32) {
     }
 }
 
+/// The ringer icon in a 13x12 box, the lid-sized twin of `ui::draw_ringer_icon`:
+/// nothing for Sound, a buzzing handset for Vibrate, a struck-through bell for
+/// Silent.
+fn ringer_icon(x: usize, y: usize, mode: u8) {
+    match mode {
+        crate::ringer::VIBRATE => {
+            rect(x + 3, y, 6, 12, FG);
+            rect(x + 5, y + 2, 2, 7, BG);
+            rect(x, y + 3, 2, 6, FG);
+            rect(x + 10, y + 3, 2, 6, FG);
+        }
+        crate::ringer::SILENT => {
+            const BELL: [(usize, usize); 12] = [
+                (5, 7), (4, 8), (3, 9), (3, 9), (3, 9), (3, 9), (3, 9),
+                (2, 10), (1, 11), (0, 0), (5, 7), (5, 7),
+            ];
+            for (cy, &(a, b)) in BELL.iter().enumerate() {
+                for cx in a..b {
+                    let d = cx as i32 - cy as i32;
+                    if !(-1..=2).contains(&d) {
+                        rect(x + cx, y + cy, 1, 1, FG);
+                    }
+                }
+                rect(x + cy, y + cy, 2, 1, FG);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Everything the lid shows. Called when one of these values changes.
 #[allow(clippy::too_many_arguments)]
 pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
-              batt: i64, charging: bool, csq: i32, registered: bool) {
+              batt: i64, charging: bool, csq: i32, registered: bool, ringer: u8) {
     fill(BG);
 
-    // Top strip: signal on the left, battery on the right.
+    // Top strip: signal on the left, battery on the right, ringer between.
     signal(6, 22, csq);
     battery(W - 32, 10, batt, charging);
+    ringer_icon(58, 10, ringer);
 
     // Battery percentage, right-aligned under the icon.
     let mut pct = [b' ', b' ', b' ', b'%'];
@@ -242,6 +273,8 @@ pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
         text_centered(110, b"LOW BATTERY", 1, BAD);
     } else if !registered {
         text_centered(110, b"NO SERVICE", 1, WARN);
+    } else if ringer != crate::ringer::SOUND {
+        text_centered(110, crate::ringer::name(ringer), 1, DIM);
     } else {
         text_centered(110, b"VORTEX", 1, DIM);
     }
