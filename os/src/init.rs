@@ -20910,6 +20910,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // stays there (see `radio_power_on`), which is how boots have
                     // ended with no signal while every command was answered.
                     let cfun = unsafe { radio_power_on(session, log) };
+                    boot_step(b"radio-on");
                     unsafe {
                         say(-1, log, "vortex-init: radio power -> CFUN ");
                         put_dec(log, cfun);
@@ -23989,8 +23990,30 @@ fn radio_seq_dead() -> bool {
 /// Returns the CFUN value read back at the end, so callers log a failure instead
 /// of assuming success.
 unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
-    fn read_cfun(fd: isize, reply: &mut [u8; 160]) -> i32 {
-        let r = unsafe { at_io(fd, -1, b"AT+CFUN?", &mut reply[..], false) };
+    // Speak on the descriptor we were given.
+    //
+    // This used to call `at_io(fd, ...)` for every step, and `at_io`'s first
+    // parameter is `tty`, not `fd` -- so it silently ignored the caller's
+    // descriptor and re-opened `at_port()` instead. At boot that means a SECOND
+    // opener on `atci1` while the caller still holds `session` on the same
+    // single-reader mux channel: the two split the modem's replies, every read
+    // comes back short or empty, the verification fails, and all three retry
+    // passes run. Measured on v353: `settle-end @104s` then
+    // `radio-poll-end @245s` for a window that should have been 40 s -- ~100 s of
+    // retries caused by this one confusion.
+    //
+    // With `fd >= 0` everything goes through `at_exchange_budget(fd, ...)`, which
+    // is the same descriptor the caller owns. `fd < 0` still means "open our own",
+    // which is what the `adopt_radio` caller wants.
+    unsafe fn rp(fd: isize, log: isize, text: &[u8], out: &mut [u8]) -> Option<usize> {
+        if fd >= 0 {
+            at_exchange_budget(fd, -1, log, text, out, false, 9_000)
+        } else {
+            at_io(-1, log, text, out, false)
+        }
+    }
+    fn read_cfun(fd: isize, log: isize, reply: &mut [u8; 160]) -> i32 {
+        let r = unsafe { rp(fd, log, b"AT+CFUN?", &mut reply[..]) };
         let mut v = [0i32; 1];
         match r {
             Some(n) if ints_after(&reply[..n], b"+CFUN:", &mut v) > 0 => v[0],
@@ -23998,7 +24021,7 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
         }
     }
     let mut reply = [0u8; 160];
-    if read_cfun(fd, &mut reply) == 1 {
+    if read_cfun(fd, log, &mut reply) == 1 {
         return 1;
     }
     // One shape, retried -- and no `CFUN=4` step.
@@ -24015,15 +24038,15 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
     // passes because the first can land while the baseband is still tearing the
     // previous radio state down.
     for _ in 0..3 {
-        let _ = at_io(fd, -1, b"AT+CFUN=0", &mut reply, false);
+        let _ = rp(fd, log, b"AT+CFUN=0", &mut reply);
         sleep_ms(1_500);
-        let _ = at_io(fd, -1, b"AT+CFUN=1", &mut reply, false);
+        let _ = rp(fd, log, b"AT+CFUN=1", &mut reply);
         sleep_ms(3_000);
-        if read_cfun(fd, &mut reply) == 1 {
+        if read_cfun(fd, log, &mut reply) == 1 {
             return 1;
         }
     }
-    read_cfun(fd, &mut reply)
+    read_cfun(fd, log, &mut reply)
 }
 
 /// Take over an already-running radio.
