@@ -23406,7 +23406,10 @@ const RILD_TRACE_STATE: &[u8] = b"/tmp/modem-trace\0";
 /// would have been told: `< +ECSQ: <rssi>,...` every few seconds, in CSQ units,
 /// and the decoded registration in `[handleCsNetworkStateChanged] mMdEreg n=0,
 /// stat=1, ...` and `[handlePsNetworkStateChanged] mMdEgreg n=0, stat=1, ...`
-/// (the URCs themselves are censored, `+EREG=***`). Registration lines are rare,
+/// (the URCs themselves are censored, `+EREG=***`). rild's own polls answer
+/// `+ECSQ: 18,46,...,4096,...` then `+ECSQ: 0,0,0,0,0,0,0,0,0,0` twice, so only
+/// lines naming a RAT count, or the bars drop to nothing after every poll.
+/// Registration lines are rare,
 /// so the state carries over between rounds and only appended bytes are read.
 fn publish_from_rild_trace() {
     let mut st = [0i32, -1, -1, -1];
@@ -23439,8 +23442,14 @@ fn publish_from_rild_trace() {
             if buf[i] == b'\n' {
                 let line = &buf[done..i];
                 let mut v = [0i32; 1];
-                if ints_after(line, b"< +ECSQ:", &mut v) == 1 {
-                    st[1] = if v[0] == 99 { -1 } else { v[0] };
+                let mut q = [0i32; 8];
+                if ints_after(line, b"< +ECSQ:", &mut q) >= 1 {
+                    // A poll answers with the serving RAT's line followed by
+                    // all-zero lines for the others (field 8, the RAT, is 0), and
+                    // reports 255 while the radio is off.
+                    if q[7] != 0 {
+                        st[1] = if (0..=31).contains(&q[0]) { q[0] } else { -1 };
+                    }
                 } else if find_bytes(line, b"mMdEreg ").is_some() {
                     if ints_after(line, b"stat=", &mut v) == 1 {
                         st[2] = v[0];
