@@ -18764,26 +18764,53 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(300);
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ereseller\",1,\"\",\"\"");
         sleep_ms(300);
-        // Stock's second APN name, credential half only (the attribute half is one
-        // of the unknown bodies). It goes here, immediately after `ereseller`, to
-        // keep the `1/2` series contiguous as stock does.
-        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"resellermht\",1,\"\",\"\"");
-        sleep_ms(200);
-        // Stock also writes the MVNO data profile and both second-SIM slots, but
-        // AFTER the whole `1/2` series. v361 moves these two to the same place.
+        say(-1, log, "  ims: resellermht NOT written (it took an index ahead of ims)\n");
+        // v362: DO NOT WRITE `resellermht` AT ALL.
         //
-        // WHY ORDER MATTERS (v361's hypothesis, and the only one that fits the cid):
-        // context ids follow order of first definition -- `ereseller` becomes cid 0,
-        // which both stock and this OS observe. Our write order was
-        //   ereseller,1  resellermht,1  ereseller,101  ims,101  ...  ims,1  ims,2
-        // so `ereseller,101` defines a second default context BEFORE `ims` is named,
-        // and that context plausibly takes cid 1, pushing IMS to cid 2. Stock writes
-        //   ereseller,1  ereseller,2  resellermht,1  resellermht,2  ims,1  ims,2  |
-        //   ereseller,101  ereseller,102  ims,101  ims,102  |  "",1 """,2  sos,1 sos,2
-        // i.e. every `1/2` record first, then the `10x` series -- and its IMS lands
-        // on cid 1. The `10x` writes below are credentials only (whose bytes are
-        // exact); their attribute halves stay unwritten because those bodies are
-        // still unknown. See docs/MODEM-CALLS.md for the byte arithmetic.
+        // This is the prime suspect for why `ims` lands on AID/cid 2 instead of
+        // stock's 1. Stock writes BOTH halves of it (`resellermht,1` and
+        // `resellermht,2`, the latter 191 bytes), so the modem can compare it
+        // against `ereseller` and treat it as an ALIAS -- which is a real mechanism
+        // in the modem firmware, not an inference:
+        //
+        //   dataasst_act_data_call(): APN "%s" has an alias "%s"!!
+        //   dataasst_cmp_pdn_tbl_entry(): is_alias
+        //   dataasst_insert_pdn_tbl_by_apn_idx(DEBUG): APN with apn_idx = "%s"(%d)!!
+        //   dataasst_dump_pdn_tbl_hdl(ASSERT): No default PDN with APN index 0!!
+        //
+        // The last line establishes that apn_idx 0 is the DEFAULT PDN, and
+        // `dataasst_search_pdn_tbl_by_apn()` resolves an EAPNACT by APN name to that
+        // index -- which `volte_imsm_93` then saves straight to `cid`. Stock's IMS
+        // gets apn_idx 1; ours gets 2.
+        //
+        // We write ONLY the credential half (the attribute half is one of the
+        // unknown bodies), so the modem cannot match it to `ereseller` and it is a
+        // distinct profile occupying an index of its own -- ahead of `ims`.
+        //
+        // Why this is the prime suspect and not a guess: `resellermht,1` precedes
+        // `ims,1` in EVERY build that produced AID=2 (v356, v360, v361), and v361
+        // moved every other variable (the whole `10x` series after `ims`) with no
+        // effect on the AID. It is the only candidate present in both orders.
+        //
+        // It is also the right thing to drop on its own merits: `resellermht` is an
+        // MVNO reseller profile and this SIM is AT&T postpaid, so it serves nothing.
+        //
+        // If `ims` moves to cid 1 with this removed, the cause is established and
+        // the unknown attribute bodies were never needed. If it stays at 2, the
+        // index is consumed elsewhere and the next probe is the PDN-table dump.
+        sleep_ms(100);
+        // The `10x` series goes AFTER the whole `1/2` series, as stock orders it.
+        //
+        // This was v361's hypothesis for the cid: that `ereseller,101` defined a
+        // second default context before `ims` was named and took cid 1. **v361
+        // REFUTED it** -- the reorder ran and the AID stayed 2. The hypothesis that
+        // survived is the one above: `resellermht` consuming an index. The order is
+        // kept anyway because it matches stock and costs nothing; it is no longer
+        // claimed to be the cause.
+        //
+        // The `10x` writes are credentials only (byte-exact); their attribute halves
+        // stay unwritten because those bodies are unknown. See
+        // docs/MODEM-CALLS.md for the byte arithmetic.
         //
         // bearer_bitmask is 0x7fffffff, not 1.
         //
