@@ -12369,7 +12369,25 @@ fn modem_at_logged_buf(
     text: &[u8],
     out: &mut [u8],
 ) -> isize {
-    let got = unsafe { at_exchange_budget(fd, -1, log, text, out, false, 4_000) };
+    // No held session is not a reason to skip the bring-up.
+    //
+    // MEASURED on v359: `session` came back invalid, the call site skipped
+    // `ims_bringup` entirely, and the boot therefore never wrote the APN profile nor
+    // pinned the IMS context -- so `EAPNACT` was refused ("ims keep: EAPNACT
+    // refused") and nothing about the cid could be observed at all. The bring-up is
+    // the one sequence that must happen every boot.
+    //
+    // The fallback shape is the one already proven here: a held descriptor answered
+    // nothing for 109 consecutive exchanges on v277 while single-shot
+    // open/write/read/close on the same node answered in 0.4 s (13.23). `at_io` with
+    // no descriptor is that shape, and it is what the console's `at` uses.
+    let got = unsafe {
+        if fd >= 0 {
+            at_exchange_budget(fd, -1, log, text, out, false, 4_000)
+        } else {
+            at_io(-1, log, text, out, false)
+        }
+    };
     let n = match got {
         Some(n) => n as isize,
         None => -1,
@@ -21148,9 +21166,10 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                         // round number, so re-sampling the registration faster does
                         // not move it.
                         if !bringup_done && waited >= 30_000 {
-                            if session >= 0 {
-                                ims_bringup(session, log);
-                            }
+                            // No `session >= 0` gate: the bring-up now falls back
+                            // to the per-command shape when no held descriptor was
+                            // obtained (v359 skipped it and achieved nothing).
+                            ims_bringup(session, log);
                             bringup_done = true;
                         }
                         // Then keep trying for the rest of the window. That
