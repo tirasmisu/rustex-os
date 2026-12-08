@@ -1,0 +1,11 @@
+armed 01:38:16 strace=3847
+offhook 01:42:58
+during1: 124 mixer lines, open PCMs:
+== /proc/asound/card0/pcm2c/sub0
+== /proc/asound/card0/pcm2p/sub0
+during2: 124 mixer lines, open PCMs:
+== /proc/asound/card0/pcm2c/sub0
+== /proc/asound/card0/pcm2p/sub0
+idle 01:43:24
+after: 124 mixer lines, open PCMs:
+done 01:43:29

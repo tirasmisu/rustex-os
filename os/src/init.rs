@@ -55,6 +55,13 @@ unsafe fn sys5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -> is
     r
 }
 
+unsafe fn sys6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize {
+    let r: isize;
+    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+         in("r3") d, in("r4") e, in("r5") f, in("r7") n, options(nostack));
+    r
+}
+
 const SYS_EXIT: usize = 1;
 const SYS_FORK: usize = 2;
 const SYS_EXECVE: usize = 11;
@@ -23860,8 +23867,8 @@ unsafe fn at_int(fd: isize, cmd: &[u8], tag: &[u8]) -> Option<i32> {
 /// value marshalled into a variable-size struct, which is a lot of new unsafe code
 /// to write before knowing which controls add up to a working call. `tinymix`
 /// already runs under this OS (verified: it listed all 120 controls and set
-/// `Speech_MD_Active` On and back Off, read back each time). Once the working set
-/// is known, the eight execs below can collapse into one control ioctl.
+/// `Speech_MD_Active` On and back Off, read back each time). Now that the working
+/// set is known (`speech_up`), its execs can collapse into one control ioctl.
 const TINYMIX: &[u8] = b"/system/bin/tinymix\0";
 
 /// Set one mixer control. Names and values here are space-free on purpose.
@@ -23886,52 +23893,390 @@ fn mixer_set(log: isize, name: &str, value: &str) -> bool {
     true
 }
 
-/// Bring up the voice-call audio chain.
-///
-/// The `Voice_MD1` DAI link in `mtk-soc-machine.c` wires the modem voice DAI
-/// straight to the codec voice DAI, so the kernel moves the speech samples -- there
-/// is no userspace pump. What the kernel does not do is switch the analog side on:
-/// measured on the phone, every one of these controls is Off after boot, so a call
-/// connects (`+CPAS: 4`) with complete silence in both directions.
-///
-/// Uplink first, downlink second, and `Speech_MD_Active` last: it is the switch
-/// that starts the modem speech engine, so the codec should already be passing
-/// audio when it closes.
-fn speech_up(log: isize) {
-    // Uplink: mic bias, ADC1, and the source select. MICBIAS off is why the
-    // microphone is dead even on a call that the network completed.
-    mixer_set(log, "Audio_MICBIAS0_Switch", "On");
-    mixer_set(log, "Audio_ADC_1_Switch", "On");
-    mixer_set(log, "Audio_MicSource1_Setting", "ADC1");
-    // Downlink: the earpiece path, not the loudspeaker.
-    mixer_set(log, "Receiver_Speaker_Switch", "On");
-    mixer_set(log, "Voice_Amp_Switch", "On");
-    // Unmute, in case a previous call left one of these set.
-    //
-    // The mutes and the engine below are BOOL controls, and tinymix refuses
-    // strings for those -- "Error: only enum types can be set with strings", exit
-    // 22. Passing "On" here set every ENUM switch correctly and silently left
-    // `Speech_MD_Active` Off, i.e. a call that connects with no audio at all. The
-    // read-back in tools/_speech.py is what caught it.
-    mixer_set(log, "Speech_DL_Mute", "0");
-    mixer_set(log, "Speech_UL_Mute", "0");
-    mixer_set(log, "Speech_Mic_Mute", "0");
-    // And finally the engine itself.
-    mixer_set(log, "Speech_MD_Active", "1");
-    unsafe {
-        say(-1, log, "init: call audio on (earpiece + mic)\n");
+// ---------------------------------------------------------------- call audio
+//
+// What the vendor audio HAL does for a call, captured on stock Android with
+// strace on the HAL, logcat, mixer and PCM snapshots, and a dump of the speech
+// share memory (logs/stock-call-cap/). The mixer alone is not a call: setting
+// controls left a connected call silent both ways, because the modem's speech
+// engine is started by a message, reads its tuning from share memory, and the
+// codec is only joined to the modem while the `Voice_MD1` PCMs are open.
+
+const SYS_MMAP2: usize = 192;
+const SYS_MUNMAP: usize = 91;
+
+/// The modem speech driver's control channel: 16-byte CCCI messages each way.
+const CCCI_AUD: &[u8] = b"/dev/ccci_aud\0";
+/// The speech share memory: tuning parameters to the modem, codec info back.
+/// One opener at a time (EBUSY while the stock HAL held it).
+const CCCI_SPH_SMEM: &[u8] = b"/dev/ccci_raw_audio\0";
+const SPH_SMEM_LEN: usize = 53248;
+/// The first 3408 bytes of that share memory as the stock HAL left it: the
+/// 128-byte header its `formatShareMemory()` writes (a 32-byte 0x0a fill,
+/// `ap_flag` 1, `md_flag` 0, offset/size/read/write for the sph_param, ap_data
+/// and md_data regions, checksum 124), then the 3280-byte parameter blob that
+/// `SPH_ON` points at (speech `0xaa01`, DMNR, general and MagiClarity units for
+/// handset at volume index 3). The blob is the vendor parser's output from its
+/// XML; regenerating it needs that parser, so the bytes are carried instead.
+static SPH_SMEM_IMAGE: &[u8] = include_bytes!("../../firmware/speech-smem.dat");
+const SPH_PARAM_LEN: u16 = 0xcd0;
+
+/// `Voice_MD1`, ALSA device 2. No samples pass through these: the modem and
+/// codec exchange them in hardware, and the open PCMs are what connect them.
+const PCM_VOICE_UL: &[u8] = b"/dev/snd/pcmC0D2c\0";
+const PCM_VOICE_DL: &[u8] = b"/dev/snd/pcmC0D2p\0";
+
+const SNDRV_PCM_IOCTL_HW_PARAMS: usize = 0xc25c_4111;
+const SNDRV_PCM_IOCTL_SW_PARAMS: usize = 0xc068_4113;
+const SNDRV_PCM_IOCTL_PREPARE: usize = 0x4140;
+const SNDRV_PCM_IOCTL_START: usize = 0x4142;
+const SNDRV_PCM_IOCTL_DROP: usize = 0x4143;
+
+// AP-to-modem message ids. The modem acks state changes with id | 0x8000.
+const SPH_DL_GAIN: u16 = 0x2f00;
+const SPH_UL_GAIN: u16 = 0x2f01;
+const SPH_UL_MUTE: u16 = 0x2f02;
+const SPH_ON: u16 = 0x2f20;
+const SPH_OFF: u16 = 0x2f21;
+const SPH_CODEC_INFO_ACK: u16 = 0x2f90;
+const SPH_ALIVE_ACK: u16 = 0x2fa0;
+// Modem-to-AP: the codec it negotiated (text in md_data), and "speech driver up".
+const SPH_M2A_CODEC_INFO: u16 = 0xaf90;
+const SPH_M2A_ALIVE: u16 = 0xafa0;
+
+// Descriptors of the running chain, per process: a call runs in a forked child.
+static mut SPH_AUD: isize = -1;
+static mut SPH_SMEM: isize = -1;
+static mut SPH_UL: isize = -1;
+static mut SPH_DL: isize = -1;
+
+/// A parameter-only message: `ffffffff`, id:param16, channel, param32.
+unsafe fn sph_send(fd: isize, id: u16, p16: u16, p32: u32) -> bool {
+    let mut m = [0u8; 16];
+    m[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    m[4..8].copy_from_slice(&((id as u32) << 16 | p16 as u32).to_le_bytes());
+    m[8..12].copy_from_slice(&5u32.to_le_bytes()); // CCCI_PCM_TX, as the HAL writes it
+    m[12..].copy_from_slice(&p32.to_le_bytes());
+    write_fd(fd, &m) == 16
+}
+
+/// `SPH_ON` with its 128-byte info block behind a 6-byte payload header (sync
+/// `a2a2`, type 25, size 128). The fields are the ones the HAL's
+/// `configSpeechInfo()` logged for the captured call; every other byte was zero.
+unsafe fn sph_send_on(fd: isize) -> bool {
+    const LEN: usize = 6 + 128;
+    let mut m = [0u8; 16 + LEN];
+    m[4..8].copy_from_slice(&(LEN as u32).to_le_bytes());
+    m[8..12].copy_from_slice(&5u32.to_le_bytes());
+    m[12..16].copy_from_slice(&((SPH_ON as u32) << 16 | LEN as u32).to_le_bytes());
+    m[16..18].copy_from_slice(&0xa2a2u16.to_le_bytes());
+    m[18..20].copy_from_slice(&25u16.to_le_bytes());
+    m[20..22].copy_from_slice(&128u16.to_le_bytes());
+    let info = &mut m[22..];
+    info[2] = 2; // sample rate enum: 32 kHz, the PCMs' rate
+    info[4] = 1; // parameter path: share memory
+    info[5] = 1; // the parameters there are valid
+    info[6..8].copy_from_slice(&SPH_PARAM_LEN.to_le_bytes()); // at index 0
+    info[18] = 2; // enh_dynamic_ctrl
+    info[84] = 1; // smartPA config
+    write_fd(fd, &m) == m.len() as isize
+}
+
+/// One message from the modem within `ms`: (id, param16, param32).
+unsafe fn sph_recv(fd: isize, ms: i64) -> Option<(u16, u16, u32)> {
+    let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
+    if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, ms.max(0) as usize) <= 0 {
+        return None;
+    }
+    let mut b = [0u8; 512];
+    if read_fd(fd, &mut b) < 16 {
+        return None;
+    }
+    let w = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    if w(0) == u32::MAX {
+        Some(((w(4) >> 16) as u16, w(4) as u16, w(12)))
+    } else {
+        // A message with a payload names itself in the fourth word.
+        Some(((w(12) >> 16) as u16, w(12) as u16, 0))
     }
 }
 
-/// Switch the chain back off so the codec does not sit powered between calls.
-fn speech_down(log: isize) {
-    mixer_set(log, "Speech_MD_Active", "0");
-    mixer_set(log, "Voice_Amp_Switch", "Off");
-    mixer_set(log, "Receiver_Speaker_Switch", "Off");
-    mixer_set(log, "Audio_ADC_1_Switch", "Off");
-    mixer_set(log, "Audio_MICBIAS0_Switch", "Off");
+/// Log a modem message and answer the ones the HAL answers.
+unsafe fn sph_handle(log: isize, fd: isize, m: (u16, u16, u32)) {
+    out2(-1, log, b"init: speech <- ");
+    put_hex(-1, log, m.0 as u32);
+    out2(-1, log, b" ");
+    put_hex(-1, log, m.1 as u32);
+    out2(-1, log, b"\n");
+    match m.0 {
+        SPH_M2A_ALIVE => {
+            sph_send(fd, SPH_ALIVE_ACK, 0, 0);
+        }
+        SPH_M2A_CODEC_INFO => {
+            sph_send(fd, SPH_CODEC_INFO_ACK, 0, 0);
+        }
+        _ => {}
+    }
+}
+
+/// Wait up to `ms` for the modem's ack of `id`, handling anything else that
+/// arrives meanwhile. The ack's param16 on success.
+unsafe fn sph_wait_ack(log: isize, fd: isize, id: u16, ms: i64) -> Option<u16> {
+    let end = now_ms() + ms;
+    loop {
+        let left = end - now_ms();
+        if left <= 0 {
+            return None;
+        }
+        let m = sph_recv(fd, left)?;
+        sph_handle(log, fd, m);
+        if m.0 == id | 0x8000 {
+            return Some(m.1);
+        }
+    }
+}
+
+/// Sleep for `ms`, answering the modem's speech messages as they come in. The
+/// codec-info ack in particular was sent within 10 ms on the stock call.
+fn speech_wait(log: isize, ms: i64) {
     unsafe {
-        say(-1, log, "init: call audio off\n");
+        if SPH_AUD < 0 {
+            sleep_ms(ms);
+            return;
+        }
+        let end = now_ms() + ms;
+        loop {
+            let left = end - now_ms();
+            if left <= 0 {
+                return;
+            }
+            match sph_recv(SPH_AUD, left) {
+                Some(m) => sph_handle(log, SPH_AUD, m),
+                None => {
+                    // Timed out, or the channel errored; either way no busy loop.
+                    let rest = end - now_ms();
+                    if rest > 0 {
+                        sleep_ms(rest);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+unsafe fn speech_fail(log: isize, what: &[u8], r: isize) {
+    out2(-1, log, b"init: speech ");
+    out2(-1, log, what);
+    out2(-1, log, b" failed ");
+    put_dec(log, r as i32);
+    out2(-1, log, b"\n");
+}
+
+/// Open one direction of `Voice_MD1` with the HAL's parameters: S16_LE, 2 ch,
+/// 32 kHz, 2 periods of 1024 frames, and its start/stop thresholds.
+unsafe fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isize {
+    let fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC, 0);
+    if fd < 0 {
+        speech_fail(log, path, fd);
+        return -1;
+    }
+    // struct snd_pcm_hw_params (604 bytes): flags, then 8-word masks from word 1
+    // (access, format, subformat), five reserved masks, then 3-word intervals
+    // {min, max, flags} from word 65, indexed by parameter - 8.
+    let mut hw = [0u32; 151];
+    hw[1] = 1 << 3; // RW_INTERLEAVED
+    hw[9] = 1 << 2; // S16_LE
+    hw[17] = 1; // SUBFORMAT_STD
+    let mut j = 0usize;
+    while j < 12 {
+        hw[66 + 3 * j] = u32::MAX;
+        j += 1;
+    }
+    // Sample bits, frame bits, channels, rate, period size, periods.
+    for &(j, v) in &[(0usize, 16u32), (1, 32), (2, 2), (3, 32_000), (5, 1024), (7, 2)] {
+        hw[65 + 3 * j] = v;
+        hw[66 + 3 * j] = v;
+        hw[67 + 3 * j] = 1 << 2; // integer
+    }
+    hw[128] = u32::MAX; // rmask
+    hw[130] = u32::MAX; // info
+    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_HW_PARAMS, hw.as_mut_ptr() as usize);
+    if r < 0 {
+        speech_fail(log, b"hw_params", r);
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        return -1;
+    }
+    // struct snd_pcm_sw_params (104 bytes).
+    let mut sw = [0u32; 26];
+    sw[0] = 1; // tstamp_mode ENABLE
+    sw[1] = 1; // period_step
+    sw[3] = 1; // avail_min
+    sw[5] = start;
+    sw[6] = stop;
+    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_SW_PARAMS, sw.as_mut_ptr() as usize);
+    if r < 0 {
+        speech_fail(log, b"sw_params", r);
+    }
+    fd
+}
+
+/// Prepare and start. Playback's start fails with EPIPE because nothing is ever
+/// written, exactly as on stock, and the stream stays PREPARED for the call.
+unsafe fn voice_pcm_go(log: isize, fd: isize) {
+    if fd < 0 {
+        return;
+    }
+    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_PREPARE, 0);
+    if r < 0 {
+        speech_fail(log, b"prepare", r);
+        return;
+    }
+    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_START, 0);
+    if r < 0 && r != -32 {
+        speech_fail(log, b"start", r);
+    }
+}
+
+unsafe fn voice_pcm_close(fd: isize) {
+    if fd >= 0 {
+        sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_DROP, 0);
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+    }
+}
+
+/// Write the header and parameters into the speech share memory. The
+/// descriptor stays open for the call, as the HAL keeps its own.
+unsafe fn sph_smem_load(log: isize) -> bool {
+    let fd = open(CCCI_SPH_SMEM, O_RDWR | O_CLOEXEC, 0);
+    if fd < 0 {
+        speech_fail(log, b"share memory open", fd);
+        return false;
+    }
+    let p = sys6(SYS_MMAP2, 0, SPH_SMEM_LEN, 3 /* PROT_READ|PROT_WRITE */, 1 /* MAP_SHARED */,
+                 fd as usize, 0);
+    // A 32-bit address above 2 GiB is negative as isize; only -4095..-1 is an error.
+    if (p as usize) >= (-4095isize) as usize {
+        speech_fail(log, b"share memory mmap", p);
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        return false;
+    }
+    core::ptr::copy_nonoverlapping(SPH_SMEM_IMAGE.as_ptr(), p as *mut u8, SPH_SMEM_IMAGE.len());
+    sys3(SYS_MUNMAP, p as usize, SPH_SMEM_LEN, 0);
+    SPH_SMEM = fd;
+    true
+}
+
+/// Open the speech channel and answer whatever the modem queued before anyone
+/// listened -- normally its alive message from boot, which the HAL acks.
+unsafe fn sph_open(log: isize) -> isize {
+    let fd = open(CCCI_AUD, O_RDWR | O_NONBLOCK | O_CLOEXEC, 0);
+    if fd < 0 {
+        speech_fail(log, b"ccci_aud open", fd);
+        return -1;
+    }
+    let mut k = 0;
+    while k < 16 {
+        match sph_recv(fd, 0) {
+            Some(m) => sph_handle(log, fd, m),
+            None => break,
+        }
+        k += 1;
+    }
+    fd
+}
+
+/// Bring up the voice-call audio chain in the stock HAL's order: both voice
+/// PCMs, the analog path, the share memory, then `SPH_ON` and the gains.
+fn speech_up(log: isize) {
+    unsafe {
+        if SPH_AUD >= 0 || SPH_UL >= 0 {
+            say(-1, log, "init: call audio already on\n");
+            return;
+        }
+        SPH_UL = voice_pcm_open(log, PCM_VOICE_UL, 1, 20_480);
+        SPH_DL = voice_pcm_open(log, PCM_VOICE_DL, 1024, 2048);
+        voice_pcm_go(log, SPH_UL);
+        voice_pcm_go(log, SPH_DL);
+    }
+    // The captured call's values. MICBIAS0, Receiver_Speaker_Switch and
+    // Speech_MD_Active, which this used to switch on, stayed Off on stock.
+    mixer_set(log, "Codec_ADC_SampleRate", "32000");
+    mixer_set(log, "Codec_DAC_SampleRate", "32000");
+    mixer_set(log, "AUD_CLK_BUF_Switch", "On");
+    mixer_set(log, "Audio_ADC_1_Switch", "On");
+    mixer_set(log, "Audio_Preamp1_Switch", "IN_ADC1");
+    mixer_set(log, "Audio_Preamp2_Switch", "IN_ADC1");
+    mixer_set(log, "Audio_PGA1_Setting", "12Db");
+    mixer_set(log, "Audio_PGA2_Setting", "12Db");
+    mixer_set(log, "Audio_Sidetone_Switch", "On");
+    mixer_set(log, "Handset_PGA_GAIN", "4Db");
+    mixer_set(log, "Voice_Amp_Switch", "On");
+    mixer_set(log, "Speech_MD_Status", "1");
+    unsafe {
+        let smem = sph_smem_load(log);
+        SPH_AUD = sph_open(log);
+        let mut ack = None;
+        if SPH_AUD >= 0 && sph_send_on(SPH_AUD) {
+            ack = sph_wait_ack(log, SPH_AUD, SPH_ON, 1_000);
+            sph_send(SPH_AUD, SPH_DL_GAIN, 0, 0);
+            sph_send(SPH_AUD, SPH_UL_GAIN, 0x3c, 0);
+            // The previous call's hangup muted the uplink.
+            sph_send(SPH_AUD, SPH_UL_MUTE, 0, 0);
+        }
+        out2(-1, log, b"init: call audio on: pcm ul ");
+        out2(-1, log, if SPH_UL >= 0 { b"ok" } else { b"FAIL" });
+        out2(-1, log, b", dl ");
+        out2(-1, log, if SPH_DL >= 0 { b"ok" } else { b"FAIL" });
+        out2(-1, log, b", params ");
+        out2(-1, log, if smem { b"ok" } else { b"FAIL" });
+        match ack {
+            Some(p) => {
+                out2(-1, log, b", modem acked SPH_ON ");
+                put_hex(-1, log, p as u32);
+                out2(-1, log, b"\n");
+            }
+            None => out2(-1, log, b", modem never acked SPH_ON\n"),
+        }
+    }
+}
+
+/// Tear down in the HAL's order: mute the uplink, close the PCMs, switch the
+/// analog path off, then `SPH_OFF`. Gains and rates stay, as on stock.
+fn speech_down(log: isize) {
+    unsafe {
+        if SPH_AUD >= 0 {
+            sph_send(SPH_AUD, SPH_UL_MUTE, 1, 0);
+        }
+        voice_pcm_close(SPH_UL);
+        voice_pcm_close(SPH_DL);
+        SPH_UL = -1;
+        SPH_DL = -1;
+    }
+    mixer_set(log, "Voice_Amp_Switch", "Off");
+    mixer_set(log, "Audio_Sidetone_Switch", "Off");
+    mixer_set(log, "Audio_ADC_1_Switch", "Off");
+    mixer_set(log, "Audio_Preamp1_Switch", "OPEN");
+    mixer_set(log, "Audio_Preamp2_Switch", "OPEN");
+    mixer_set(log, "AUD_CLK_BUF_Switch", "Off");
+    mixer_set(log, "Speech_MD_Status", "0");
+    unsafe {
+        let mut acked = false;
+        if SPH_AUD >= 0 {
+            sph_send(SPH_AUD, SPH_OFF, 0, 0);
+            acked = sph_wait_ack(log, SPH_AUD, SPH_OFF, 1_000).is_some();
+            sys3(SYS_CLOSE, SPH_AUD as usize, 0, 0);
+            SPH_AUD = -1;
+        }
+        if SPH_SMEM >= 0 {
+            sys3(SYS_CLOSE, SPH_SMEM as usize, 0, 0);
+            SPH_SMEM = -1;
+        }
+        say(-1, log, if acked {
+            "init: call audio off, modem acked SPH_OFF\n"
+        } else {
+            "init: call audio off, modem never acked SPH_OFF\n"
+        });
     }
 }
 
@@ -24193,7 +24538,7 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8]) {
             out2(tty, log, b"init: hangup requested\n");
             break;
         }
-        sleep_ms(1_000);
+        speech_wait(log, 1_000);
         let k = logd_call_events(&mut pos, &mut evs);
         for e in &evs[..k] {
             match *e {
@@ -24373,7 +24718,7 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
             out2(tty, log, b"init: hangup requested\n");
             break;
         }
-        sleep_ms(2_000);
+        speech_wait(log, 2_000);
         let st = clcc_state(fd);
         match st {
             Clcc::NoCall => {

@@ -1,0 +1,52 @@
+== /proc/asound/card0/pcm2c/sub0
+state: RUNNING
+owner_pid   : 484
+trigger_time: 1796712176.427115863
+tstamp      : 0.000000000
+delay       : 0
+avail       : 0
+avail_max   : 0
+-----
+hw_ptr      : 0
+appl_ptr    : 0
+access: RW_INTERLEAVED
+format: S16_LE
+subformat: STD
+channels: 2
+rate: 32000 (32000/1)
+period_size: 1024
+buffer_size: 2048
+tstamp_mode: ENABLE
+period_step: 1
+avail_min: 1
+start_threshold: 1
+stop_threshold: 20480
+silence_threshold: 0
+silence_size: 0
+boundary: 1073741824
+== /proc/asound/card0/pcm2p/sub0
+state: PREPARED
+owner_pid   : 484
+trigger_time: 0.000000000
+tstamp      : 1796712197.208897096
+delay       : 0
+avail       : 2048
+avail_max   : 0
+-----
+hw_ptr      : 0
+appl_ptr    : 0
+access: RW_INTERLEAVED
+format: S16_LE
+subformat: STD
+channels: 2
+rate: 32000 (32000/1)
+period_size: 1024
+buffer_size: 2048
+tstamp_mode: ENABLE
+period_step: 1
+avail_min: 1
+start_threshold: 1024
+stop_threshold: 2048
+silence_threshold: 0
+silence_size: 0
+boundary: 1073741824

@@ -1,0 +1,124 @@
+Mixer name: 'mt-snd-card'
+Number of controls: 120
+ctl	type	num	name                                     value
+	range/values
+0	ENUM	1	Audio_Amp_R_Switch                       >Off On
+1	ENUM	1	Audio_Amp_L_Switch                       >Off On
+2	ENUM	1	Voice_Amp_Switch                         Off >On
+3	ENUM	1	Speaker_Amp_Switch                       >Off On
+4	ENUM	1	Headset_Speaker_Amp_Switch               >Off On
+5	ENUM	1	Headset_PGAL_GAIN                        >8Db 7Db 6Db 5Db 4Db 3Db 2Db 1Db 0Db -1Db -2Db -3Db -4Db -5Db -6Db -7Db -8Db -9Db -10Db -11Db -12Db -13Db -14Db -15Db -16Db -17Db -18Db -19Db -20Db -21Db -22Db -40Db
+6	ENUM	1	Headset_PGAR_GAIN                        8Db 7Db 6Db 5Db 4Db 3Db 2Db 1Db >0Db -1Db -2Db -3Db -4Db -5Db -6Db -7Db -8Db -9Db -10Db -11Db -12Db -13Db -14Db -15Db -16Db -17Db -18Db -19Db -20Db -21Db -22Db -40Db
+7	ENUM	1	Handset_PGA_GAIN                         8Db 7Db 6Db 5Db >4Db 3Db 2Db 1Db 0Db -1Db -2Db -3Db -4Db -5Db -6Db -7Db -8Db -9Db -10Db -40Db
+8	ENUM	1	Lineout_PGAR_GAIN                        8Db 7Db 6Db 5Db 4Db 3Db 2Db 1Db 0Db -1Db >-2Db -3Db -4Db -5Db -6Db -7Db -8Db -9Db -10Db -40Db
+9	ENUM	1	Lineout_PGAL_GAIN                        8Db 7Db 6Db 5Db 4Db 3Db 2Db 1Db 0Db -1Db >-2Db -3Db -4Db -5Db -6Db -7Db -8Db -9Db -10Db -40Db
+10	ENUM	1	AUD_CLK_BUF_Switch                       Off On
+11	ENUM	1	Ext_Speaker_Amp_Switch                   >Off On
+12	ENUM	1	Receiver_Speaker_Switch                  >Off On
+13	ENUM	1	PMIC_REG_CLEAR                           >Off On
+14	INT	1	Codec_ADC_SampleRate                     32000 (dsrange 0->192000)
+15	INT	1	Codec_DAC_SampleRate                     32000 (dsrange 0->192000)
+16	INT	2	DcTrim_DC_Offset                         572 812 (dsrange 0->131072)
+17	INT	1	[HP+SPK] DcTrim_DC_Offset                984 (dsrange 0->65536)
+18	ENUM	1	Dctrim_Control_Switch                    Not_Yet Calibrating >Calibrated
+19	INT	1	Audio HP ImpeDance Setting               5000 (dsrange 0->65536)
+20	ENUM	1	Headphone Plugged In                     >Off On
+21	ENUM	1	Apply_N12DB_Gain                         >Off On
+22	ENUM	1	Audio_ADC_1_Switch                       Off >On
+23	ENUM	1	Audio_ADC_2_Switch                       >Off On
+24	ENUM	1	Audio_ADC_3_Switch                       >Off On
+25	ENUM	1	Audio_ADC_4_Switch                       >Off On
+26	ENUM	1	Audio_Preamp1_Switch                     OPEN >IN_ADC1 IN_ADC2 IN_ADC3
+27	ENUM	1	Audio_ADC_1_Sel                          idle AIN >Preamp
+28	ENUM	1	Audio_ADC_2_Sel                          idle AIN >Preamp
+29	ENUM	1	Audio_ADC_3_Sel                          >idle AIN Preamp
+30	ENUM	1	Audio_ADC_4_Sel                          >idle AIN Preamp
+31	ENUM	1	Audio_PGA1_Setting                       0Db 6Db >12Db 18Db 24Db 30Db
+32	ENUM	1	Audio_PGA2_Setting                       0Db 6Db >12Db 18Db 24Db 30Db
+33	ENUM	1	Audio_PGA3_Setting                       >0Db 6Db 12Db 18Db 24Db 30Db
+34	ENUM	1	Audio_PGA4_Setting                       >0Db 6Db 12Db 18Db 24Db 30Db
+35	ENUM	1	Audio_MicSource1_Setting                 >ADC1 ADC2 ADC3 ADC4
+36	ENUM	1	Audio_MicSource2_Setting                 >ADC1 ADC2 ADC3 ADC4
+37	ENUM	1	Audio_MicSource3_Setting                 >ADC1 ADC2 ADC3 ADC4
+38	ENUM	1	Audio_MicSource4_Setting                 >ADC1 ADC2 ADC3 ADC4
+39	ENUM	1	Audio_MIC1_Mode_Select                   ACCMODE >DCCMODE DMIC DCCECMDIFFMODE DCCECMSINGLEMODE
+40	ENUM	1	Audio_MIC2_Mode_Select                   ACCMODE >DCCMODE DMIC DCCECMDIFFMODE DCCECMSINGLEMODE
+41	ENUM	1	Audio_MIC3_Mode_Select                   >ACCMODE DCCMODE DMIC DCCECMDIFFMODE DCCECMSINGLEMODE
+42	ENUM	1	Audio_MIC4_Mode_Select                   >ACCMODE DCCMODE DMIC DCCECMDIFFMODE DCCECMSINGLEMODE
+43	ENUM	1	Audio_Mic_Power_Mode                     >normal lowpower
+44	ENUM	1	Audio_Preamp2_Switch                     OPEN >IN_ADC1 IN_ADC2 IN_ADC3
+45	ENUM	1	Audio_UL_LR_Swap                         >Off On
+46	ENUM	1	Audio_AMIC_DCC_Setting                   >Off On
+47	ENUM	1	Audio_MICBIAS0_Switch                    >Off On
+48	ENUM	1	SineTable_DAC_HP                         >Off On
+49	ENUM	1	DAC_LOOP_DAC_HS                          >Off On
+50	ENUM	1	DAC_LOOP_DAC_HP                          >Off On
+51	ENUM	1	Voice_Call_DAC_DAC_HS                    >Off On
+52	ENUM	1	SineTable_UL2                            >Off On
+53	ENUM	1	Pmic_Loopback                            >Off LPBK3
+54	INT	1	Codec_Debug_Enable                       0 (dsrange 0->-1)
+55	INT	1	Audio AUXADC Data                        0 (dsrange 0->524288)
+56	ENUM	1	Audio_capture_hd_Switch                  >Off On
+57	INT	1	Audio IRQ2 CNT                           0 (dsrange 0->260000)
+58	ENUM	1	capture_use_adc2_for_ch1_ch2             >Off On
+59	INT	1	Speech_A2M_Msg_ID                        0 (dsrange 0->65535)
+60	INT	1	Speech_MD_Status                         1 (dsrange 0->-1)
+61	INT	1	Speech_MD_Ext_Status                     0 (dsrange 0->-1)
+62	BOOL	1	Speech_Mic_Mute                          Off
+63	BOOL	1	Speech_DL_Mute                           Off
+64	BOOL	1	Speech_UL_Mute                           Off
+65	INT	1	Speech_Phone1_MD_Idx                     0 (dsrange 0->2)
+66	INT	1	Speech_Phone2_MD_Idx                     0 (dsrange 0->2)
+67	BOOL	1	Speech_Phone_ID                          Off
+68	BOOL	1	Speech_MD_EPOF                           Off
+69	BOOL	1	Speech_BT_SCO_WB                         Off
+70	BOOL	1	Speech_MD_Active                         Off
+71	ENUM	1	loopback_use_single_input                >Off Left Right
+72	ENUM	1	LPBK_IN_USE_LCH                          >Off On
+73	ENUM	1	Audio_i2s0_SideGen_Switch                >Off On8000 On16000 On32000 On44100 On48000 On96000 On192000
+74	ENUM	1	Audio_i2s0_hd_Switch                     >Off On
+75	ENUM	1	Audio_always_hd_Switch                   >Off On
+76	ENUM	1	Audio_ExtCodec_EchoRef_Switch            >Off MD1 MD3 SCP
+77	INT	1	Audio Mrgrx Volume                       65536 (dsrange 0->524288)
+78	ENUM	1	cmb stub Audio Control                   >CMB_STUB_AIF_0 CMB_STUB_AIF_1 CMB_STUB_AIF_2 CMB_STUB_AIF_3
+79	ENUM	1	Audio_I2S0dl1_hd_Switch                  >Off On
+80	INT	1	Audio IRQ1 CNT                           0 (dsrange 0->260000)
+81	ENUM	1	deep_buffer_dl_hd_Switch                 >Off On
+82	INT	1	deep_buffer_irq_cnt                      0 (dsrange 0->260000)
+83	ENUM	1	dl1bt_memif_select                       >dl1 dl2
+84	ENUM	1	Audio_FMTX_hd_Switch                     Off >On
+85	ENUM	1	Audio_SineGen_Switch                     I0I1 I2 I3I4 I5I6 I7I8 I9 I10I11 I12I13 I14 I15I16 I17I18 I19I20 I21I22 O0O1 O2 O3O4 O5O6 O7O8 O9O10 O11 O12 O13O14 O15O16 O17O18 O19O20 O21O22 O23O24 >OFF O3 O4 I25I26 O25 O28O29 I23I24 O32O33 I27I28 O30O31 O34 O36O37 O38O39 I34I35
+86	ENUM	1	Audio_SineGen_SampleRate                 8K 11K 12K 16K 22K 24K 32K 44K >48K 88k 96k 176k 192k
+87	ENUM	1	Audio_SineGen_Amplitude                  1/128 1/64 1/32 1/16 1/8 1/4 >1/2 1
+88	ENUM	1	Audio_Sidetone_Switch                    Off >On
+89	INT	1	Sidetone_Gain                            0 (dsrange 0->32767)
+90	INT	1	Sidetone_Positive_Gain_dB                0 (dsrange 0->100)
+91	ENUM	1	Audio_Mode_Switch                        >Normal_Mode Ringtone_Mode Incall_Mode Communication_Mode Incall2_Mode Incall_External_Mode
+92	ENUM	1	Audio_Debug_Setting                      >Off On
+93	ENUM	1	Audio_Ipoh_Setting                       >Off On
+94	ENUM	1	Audio_I2S1_Setting                       >Off On
+95	INT	2	Audio_DL2_DataTransfer                   -1 -1 (dsrange 0->65536)
+96	INT	1	Audio_LowLatency_Debug                   0 (dsrange 0->131072)
+97	ENUM	1	Audio_DPD_Switch                         >Off On
+98	INT	1	Audio_Assign_DRAM                        0 (dsrange 0->131072)
+99	ENUM	1	MTK_SPK_TYPE_GET                         >MTK_SPK_NOT_SMARTPA MTK_SPK_RICHTEK_RT5509 MTK_SPK_TI_TAS5782M MTK_SPK_MTK_MT6660
+100	ENUM	1	Pmic_Anc_Switch                          >ANCON ANCOFF
+101	INT	1	Audio FM I2S Volume                      65536 (dsrange 0->524288)
+102	ENUM	1	fast_dl_hd_Switch                        >Off On
+103	ENUM	1	USB_Modem_Select                         >md1 md2
+104	ENUM	1	USB_Voice_UL_Select                      >primary usb
+105	ENUM	1	USB_Voice_Loopback_Switch                >Off On
+106	INT	1	USB_Voice_Debug                          0 (dsrange 0->-1)
+107	INT	1	USB_Voice_Echo_Ref                       0 (dsrange 0->-1)
+108	ENUM	1	USB_EchoRef_Modem_Select                 >md1 md2
+109	INT	1	USB_EchoRef_Voice_Debug                  0 (dsrange 0->-1)
+110	ENUM	1	BTCVSD Band                              >NB WB
+111	BOOL	1	BTCVSD Loopback Switch                   Off
+112	BOOL	1	BTCVSD Bypass Switch                     On
+113	BOOL	1	BTCVSD Tx Mute Switch                    Off
+114	BOOL	1	BTCVSD Tx Irq Received Switch            Off
+115	BOOL	1	BTCVSD Tx Timeout Switch                 Off
+116	BOOL	1	BTCVSD Rx Irq Received Switch            Off
+117	BOOL	1	BTCVSD Rx Timeout Switch                 Off
+118	BYTE	16	BTCVSD Rx Timestamp                       00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00
+119	BYTE	16	BTCVSD Tx Timestamp                       00  00  00  00  00  00  00  00  00  00  00  00  00  00  00  00
