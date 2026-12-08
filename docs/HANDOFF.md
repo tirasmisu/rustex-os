@@ -1,0 +1,379 @@
+# Handoff: getting VoLTE calls working on the Vortex V3 (Rustex OS)
+
+**Audience:** an AI agent (or engineer) picking this up cold. Read this file top to
+bottom before touching anything. It is written to save you the weeks already spent
+on wrong theories — Section 6 lists them explicitly so you do not re-run them.
+
+**Last updated:** 2026-12-08, after build v361.
+
+---
+
+## 1. The device and the goal
+
+| | |
+|---|---|
+| Device | Vortex V3 flip phone |
+| SoC | MediaTek MT6739, armv7 (32-bit) |
+| PMIC | MT6357 |
+| Kernel | Linux 4.14.186 (MediaTek BSP) |
+| Userspace | **Rustex OS** — custom `no_std` Rust, `vortex-init` as PID 1, `/vortex` UI |
+| Repo | `C:\Users\edu09\Documents\VortexOS` (private: `tirasmisu/rustex-os`) |
+
+There is **no Android Java framework running**. We boot the MediaTek kernel, start
+our own Rust PID 1, and then start the *stock vendor daemons* ourselves. Everything
+the phone does has to be driven from AT commands, netlink, or those vendor binaries.
+
+**Goal:** make a VoLTE phone call, then SMS. Data already works.
+
+**Ground truth the user confirmed:** the same SIM made VoLTE/HD calls on the stock
+Android OS. So the SIM is provisioned, the carrier supports it, and the modem
+firmware is capable. This is a software-integration problem, not a provisioning one.
+
+---
+
+## 2. What works today
+
+- **Boot** to UI in ~110 s (was ~384 s; the big fix is done).
+- **Cellular data**: `+CGATT: 1`, `+CREG: 0,1`, `+CGACT: 0,1`, `IP 172.26.38.2` on
+  `ccmni0`. IPv4 and IPv6 both proven end-to-end (TCP to `1.1.1.1:80` -> HTTP 301).
+- **Modem registration**: AT&T, `+COPS`, `CSQ 20-25`, stable.
+- **AT command channel**: `/dev/radio/atci1` via `gsm0710muxd`, plus `pttynwcmd`
+  command channels. Console commands `at`, `atx`, `atraw <hex>`.
+- **Charging**: fixed (DTB `algorithm_name` was `LinearCharging`, which the kernel
+  does not implement; patched to `SwitchCharging`).
+- **SMS send path exists**; `+CMTI` receive parsing still pending.
+
+## 3. What is broken — the one remaining blocker
+
+**IMS never registers, so no VoLTE call can be placed.**
+
+The chain dies at exactly one hop. Here is our boot's IMS trace:
+
+```
+[D] Mx: IMCB -> IMSM : [0] PDN_ACT_IND
+[D] M: receive MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND, transaction_id = 14 emer_ind:1
+[D] M: receive MSG_ID_WRAP_IMSMMD_PDN_ACT_RSP, trans_id=14 AID=2/0 pdn_count=1 is_emer:0
+[D] M: receive MSG_ID_WRAP_IMSMMD_EIMSPDN_ACT_RSP, transaction_id=14 interface_id=1 pdn_count=1
+[D] M: send MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_REJ_RSP, transaction_id = 14, cause = 31
+[D] Mx: IMSM -> IMCB : [0] PDN_ACT_REJ_RSP
+```
+
+And here is **stock Android's** trace of the same exchange, captured from the real
+original OS (`logs/stock-logcat.txt`):
+
+```
+17453 IMCB-0: pdn_act_ind->emergency_indication =  1
+17526 IMSM: receive MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_IND, transaction_id = 14 emer_ind:1
+18314 IMSM: receive MSG_ID_WRAP_IMSMMD_PDN_ACT_RSP, trans_id=14 AID=1/0 pdn_count=1 is_emer:0
+18316 imsm_save_pdn_act_info: aid(1) -> cid(1)
+21054 IMSM: Sending MSG_ID_WRAP_IMSA_IMCB_PDN_ACT_ACK_RSP! sim_id:0 is_emer:0
+        trans_id=14 cid:1 p_cid:1 mtu size:1430
+```
+
+### The difference is one number
+
+```
+stock: AID=1/0  ->  aid(1) -> cid(1)  ->  ACK
+ours:  AID=2/0  ->  aid(2) -> cid(2)  ->  REJ cause 31
+```
+
+`AID` is the modem's own APN/bearer index, and `volte_imsm_93` saves it straight to
+`cid`. **So the cid is not chosen by the AP at all** — it is whatever AID the modem
+reports. We do not write it, cannot write it, and every attempt to pin it from the
+AP side has failed (see §6).
+
+Correspondingly, ours reports:
+
+```
+EPDN INFO: 2, 1, "IPv4v6", 1, 13, 0, 0, 0     (ours)
+EPDN INFO: 1, 1, "IPv4v6", 0, 13, 0, 0, 0     (stock)
+```
+
+The first field is the cid. The fourth field (1 vs 0) is the modem's own
+emergency classification, formatted *inside the modem firmware* by
+`dataasst_send_eapninfo()` in `md1img` — not settable from the AP.
+
+### So the question to answer is:
+
+> **Why does this modem assign AID 2 to the `ims` APN when stock's assigns AID 1?**
+
+Everything else in the chain is already matching. Solve AID and the ACK should
+follow.
+
+---
+
+## 4. Where the code is
+
+| Path | What it is |
+|---|---|
+| `os/src/init.rs` | **The whole OS.** ~25,000 lines. PID 1, console, modem bring-up, UI glue, charging. |
+| `fn ims_bringup` | The APN/IMS transaction (search `fn ims_bringup`, ~line 18592) |
+| `fn ims_keep` | Post-handover IMS keeper (~line 14776) |
+| `fn pdn_keeper` | Keeps the default data bearer up |
+| `fn eapnset_profile` / `eapn_build` / `EAPN_PARTS` | APN profile writes and the bisect |
+| `fn at_exchange_budget`, `fn at_once`, `fn at_io` | The three AT shapes (see §7 — this matters) |
+| `tools/mk-vNNN.sh` | One packaging script per build; newest is `mk-v361.sh` |
+| `build/boot_A.vNNN.img` | Flashable boot images |
+| `docs/MODEM-CALLS.md` | **7,200 lines of prior findings.** Long, but §13 is the live chapter. |
+| `docs/ARCHITECTURE.md`, `docs/STATUS.md` | System shape and status |
+
+### Original-OS artifacts available (use these — they are the ground truth)
+
+| Artifact | Contents |
+|---|---|
+| `device-dump/vendor-lib/libmtk-ril.so` | Stock RIL. Stripped, but `.gnu_debugdata` yields 3,125 symbols. armv7. |
+| `device-dump/volte_imsm_93.bin` | Stock IMSM/IMSMMD daemon (the one logging `AID=`). |
+| `logs/stock-logcat.txt` | 23,096-line capture of the **original Android OS running**. Best single resource. |
+| `logs/cccidump-stock-full.txt` | **Uncensored** AT dump of stock boot. Stock's logcat censors AT args to `***`; this does not. |
+| `out/stockrd/root/` | Extracted stock ramdisk: `prop.default`, `init`, `init.rc`. |
+| `build/md1img.img` | Modem firmware — contains the `EPDN INFO` format strings. |
+
+**Note:** the stock `vendor/` partition was never dumped, so
+`/vendor/etc/init/hw/` (stock's service definitions and ordering for the IMS
+daemons) is *not* available. Any theory resting on stock's init ordering cannot be
+verified from what is here.
+
+---
+
+## 5. Stock's exact boot sequence (uncensored, from `cccidump-stock-full.txt`)
+
+This is the reference to reproduce. Timestamps in seconds.
+
+```text
+34.727  AT+EAPNLOCK=1
+34.750  AT+EAPNSET="ereseller",1,"",""
+34.759  AT+EAPNSET="ereseller",2,"type=default;..."        (218 bytes)
+34.766  AT+EAPNSET="resellermht",1,""
+34.773  AT+EAPNSET="resellermht",2,"..."                   (191 bytes, body UNKNOWN)
+34.781  AT+EAPNSET="ims",1,"",""
+34.786  AT+EAPNSET="ims",2,"type=ims;..."                  (183 bytes, we match exactly)
+34.790  AT+EAPNSET="ereseller",101,"",""
+34.795  AT+EAPNSET="ereseller",102,"..."                   (192 bytes, body UNKNOWN)
+34.810  AT+EAPNSET="ims",101,"",""
+34.817  AT+EAPNSET="ims",102,"type=i..."                   (182 bytes, body UNKNOWN)
+34.832  AT+EAPNSET="",1,"",""
+34.840  AT+EAPNSET="",2,"type=emerge..."                   (182 bytes, body UNKNOWN)
+34.854  AT+EAPNSET="sos",1,"",""
+34.862  AT+EAPNSET="sos",2,"type=eme..."                   (185 bytes, body UNKNOWN)
+34.869  AT+EAPNLOCK=0
+34.878  AT+EIAAPN="ereseller",0          <- binds the DEFAULT to cid 0
+34.908  AT+EIAAPN="ereseller",0          <- stock sends it twice
+41.948  AT+EAPNACT=1,"ims","ims",0       -> +CGEV: ME PDN ACT 1
+```
+
+Then stock's own view of the result:
+
+```text
+20837  AT< +CGACT: 0,0        <- cid 0 defined, inactive
+20838  AT< +CGACT: 1,1        <- THE IMS BEARER
+```
+
+**Key structural fact:** the `1` in `AT+EAPNACT=1,...` is *not* a cid. The RIL's own
+error string in `libmtk-ril.so` is
+`activatePdn failed for apn [name="%s",type="%s",cmdIndex=%d]`, and the `EAPNSET`
+number is a **cmdIndex** (an APN-table record index). Likewise `libmtk-ril.so`
+contains **no** `AT+CGDCONT=<n>` or `AT+CGACT=<n>` write at all — only the response
+parser and the `=?` query. The stock RIL never names a context id.
+
+---
+
+## 6. DO NOT RE-RUN THESE — already measured and disproven
+
+Each of these consumed a flash and a boot. Do not spend another.
+
+1. **`emer_ind:1` is not a divergence.** Stock sends `emer_ind:1` on the same
+   transaction 14 (`stock-logcat.txt:17453`, `:17526`). Anyone telling you our
+   emergency flag differs is comparing our field A against stock's field B
+   (`is_emer` in the *response* is a different field and is `0` in both).
+2. **`Normal ABORT 2, to D2CM` is an IMCB branch label**, not a cid rejection.
+   The strings `Normal ABORT 0/1/2/3/4` are internal code labels.
+3. **Missing properties are not the cause.** `ro.vendor.md_auto_setup_ims` does not
+   exist in `libmtk-ril.so` or `volte_imsm_93.bin` at all. The RIL's entire IMS
+   property table is five entries, all read on the `AT+EIMSCFG` config path, none
+   reachable from `CGDCONT`/`CGACT`/`EAPNACT`.
+4. **Pinning the cid from the AP does not work.** v359 wrote `AT+CGDCONT=1,...` for
+   IMS, v360 cleared cid 2 first, and both failed: the modem immediately re-derives
+   `ims` onto cid 2 from its own PDN table. Measured:
+   ```
+   > AT+CGDCONT=2,"IP",""          (our clear)
+   > AT+CGDCONT=1,"IPV4V6","ims"   (our pin)
+   > AT+CGDCONT?
+     +CGDCONT: 1,"IPV4V6","ims","",,,,,,,,,,             <- ours, no parameters
+     +CGDCONT: 2,"IPV4V6","ims","",0,0,0,2,0,0,,0,1,0    <- modem restored it
+   ```
+   Our cid 1 row is a bare shell `EAPNACT` will not use (it answers `ERROR`).
+   Clearing the cid 2 row is also actively harmful — it broke activation.
+5. **APN write ORDER is not the cause.** v361 reordered our writes to stock's exact
+   grouping (`1/2` series fully before the `10x` series). Result: cid unchanged at 2.
+6. **Activation alone is not enough, and a definition alone is not the issue.**
+   - With no context defined: `pdn_count=0` -> `REJ cause 31`.
+   - With a definition at cid 2: `pdn_count=1`, but still `AID=2` -> `REJ cause 31`.
+   So both are necessary and neither is sufficient.
+7. **`EAPNACT` cannot be replaced by `CGACT`.** The 3GPP `CGDCONT`+`CGACT` pair
+   brings packets up on `ccmni` but never tells the modem's own IMS PDN manager, so
+   `pdn_count` stays 0 and no P-CSCF is ever delivered.
+8. **The profile bodies cannot be recovered.** See §8.
+
+---
+
+## 7. Hard-won operational knowledge (get these wrong and you will chase ghosts)
+
+### AT channel shapes — three different ones, and the choice matters
+
+- `at_io(-1, ...)` — single-shot open/write/read/close. **The reliable one.**
+  On v277 a held descriptor answered *nothing for 109 consecutive exchanges* while
+  single-shot on the same node answered in 0.4 s.
+- `at_exchange_budget(fd, ...)` — reuse a held descriptor. Fast, but the mux can
+  stop answering on it without closing.
+- **A held session is often invalid after handover** (`session < 0`). Until v360 the
+  bring-up was gated on `session >= 0`, so on those boots the *entire* APN/IMS
+  transaction silently never ran — and that looked exactly like "the modem ignores
+  our profile". v360 added a per-command fallback. **Do not remove it.**
+
+### One reader per AT port
+
+`rild` steals every AT reply. The boot defers `rild` until the radio sequence hands
+over. If you talk to `atci1` while `mtkfusionrild` is alive you will get silence and
+misdiagnose it as a modem fault. `atx`/`atraw` stand rild down first.
+
+### Console watchdog
+
+Rapid console bursts (`ps`, `tail`, multiple `grep`s) can trigger a reboot via a
+wedge watchdog. **Keep probes to a few small reads per session**, spaced ~8 s apart.
+`tools/_rawcon.py "<cmd>" <seconds>` is the safe way to read one thing.
+
+### Build discipline
+
+Every build has a packaging script with **guard literals** — it greps the built
+binary for specific strings and aborts if the change did not actually ship. When you
+remove or add a log string, update the guard list. Constant-folded strings (inside
+`if false` branches) will NOT be in the binary; verify with `grep -a` before listing
+them.
+
+Build/flash cycle:
+
+```bash
+bash tools/build-os.sh          # cargo build (armv7)
+bash tools/build-ramdisk.sh     # assemble cpio
+bash tools/mk-vNNN.sh           # produce build/boot_A.vNNN.img
+fastboot flash boot build/boot_A.vNNN.img && fastboot reboot
+```
+
+### Reading results after a boot
+
+```text
+grep EPDN /tmp/logd.log              <- cid the modem reports
+grep PDN_ACT /tmp/logd.log           <- pdn_count, AID, and REJ cause
+cat /tmp/modsem-at.log               <- /tmp/modem-at.log: every AT we sent + reply
+chat pttynwcmd AT+CGACT?             <- live context states
+chat pttynwcmd AT+CIREG?             <- IMS registration (want 2,1,x)
+```
+
+Two different logs, easy to confuse: `/tmp/ims.log` receives **keeper** notes only.
+The **bring-up** writes to the console and to `/tmp/modem-at.log`. A missing line in
+`/tmp/ims.log` therefore does not mean the bring-up did not run — check
+`/tmp/modem-at.log`.
+
+---
+
+## 8. Why the unknown APN profile bodies are blocked (do not "just guess")
+
+Stock writes five attribute records whose bodies cannot be read from this machine:
+
+| write | stock bytes | our best guess | delta |
+|---|---|---|---|
+| `ereseller,2` | 218 | 193 + `;mvno_match_data="310410"` (25) = **218** | **exact** |
+| `ims,2` | 183 | 183 | **exact** |
+| `ims,102` | 182 | 185 | −3 |
+| `ereseller,102` | 192 | 220 | −28 |
+| `resellermht,2` | 191 | ? | ? |
+| `"",2` | 182 | 167 | −15 |
+| `sos,2` | 185 | 167 | −18 |
+
+- `ereseller,2`'s 25-byte field **is identified** (`;mvno_match_data="310410"`), and
+  the arithmetic closes to the byte. Documented in `docs/MODEM-CALLS.md`.
+- The `102` series is **structurally different, not re-numbered** — a consistent −3
+  on both, and −28 on `ereseller,102`.
+- **There is no read-back**: `AT+EAPNSET?` -> `CME ERROR: 100`, and bare
+  `AT+EAPNSET` (with `EAPNLOCK=1`) answers just `OK`. The table cannot be dumped.
+- Also: this firmware **refuses `max_conns_time` and every key after it**, so even
+  stock's write stores only the prefix up to `max_conns=0`. Stock's write returns
+  `ERROR` and stock ignores it.
+
+**The trap to avoid:** a malformed attribute string is answered `OK` by the modem,
+which then stores an unparseable profile, and `EAPNACT` later fails with `ERROR`.
+That exact failure has already burned this project once. Do not write guessed
+attribute bodies.
+
+---
+
+## 9. The sharpest open lead
+
+`AID` is assigned by **the modem**, from its own APN/PDN table, and both stock and
+we send a byte-identical `AT+EAPNACT=1,"ims","ims",0`. Yet stock gets `AID=1` and we
+get `AID=2`.
+
+That means the difference is **state in the modem's persistent table before
+`EAPNACT` runs**, i.e. which record occupies index 1. Concretely worth investigating:
+
+1. **Which APN record owns index 1 in our table.** Our `10x` writes appear in the
+   transaction, and index 1 may be taken by a record stock writes *after* `ims`
+   (stock writes `ereseller,101` at 34.790, `ims,1` at 34.781 — stock's `ims` gets
+   its index before `ereseller,101` exists). v361 tested the AP-side order and it
+   did not change the AID — so the occupancy may be coming from an **earlier build's
+   residue** in NVRAM that `AT+EAPNSET` (the table clear) does not purge.
+2. **Whether a true table reset exists.** Look in `libmtk-ril.so` and `md1img` for
+   a clear/reset/format command beyond `AT+EAPNSET`. Also check whether the table
+   survives `CFUN=0/1`, `CFUN=4`, or an EF/NVRAM clear. If residue is the cause,
+   this is the fix and it needs no unknown bodies.
+3. **What `cause = 31` means.** Confirm it in the IMCB/IMSM disassembly or MTK
+   documentation. If it means "emergency PDN" rather than "wrong cid", the fourth
+   field of `EPDN INFO` (1 vs 0) becomes the target instead — and that field is
+   modem-side, derived from the APN record's type.
+4. **`interface_id=1`** in our `EIMSPDN_ACT_RSP` — stock does not log this hop at
+   all in the captured window. Worth understanding whether it indicates the modem
+   ran a second (wrong) interface.
+
+**Do not** start by rewriting the RIL in Rust. The RIL is not in the failing path —
+`volte_imsm_93` is, and it is already running and already talking to the modem.
+
+---
+
+## 10. Constraints (violating these loses hours or the device)
+
+- **Never flash bootloader/LK or `para` casually.** A stale `bootonce-bootloader`
+  BCB in `para` put LK in `boot_mode=2`, which skips `md1img`, which makes the modem
+  not exist. Recovery: clear `para`, `boot_mode=0`.
+- **Do not hold the preloader on COM9/COM6.** The console must be free to enumerate
+  as a normal CDC port after boot.
+- **Boot time is precious** — the user explicitly wants it low, and it was just cut
+  from ~384 s to ~110 s. Do not add blocking waits to the boot path.
+- **`/vortex` (the UI binary) must stay byte-identical** unless the task is the UI;
+  every packaging script asserts its md5 (`f514945adeb2622c7135d82876236d8d`).
+- **Battery**: the device is often on a charger and has a limited window per session.
+  Batch work; do not spend a flash on a single unverified hypothesis.
+
+---
+
+## 11. Suggested first moves for a fresh agent
+
+1. Read `logs/stock-logcat.txt` around lines **17400-17550** and **18300-18400** and
+   **20800-21100**. That is stock's whole successful IMS PDN transaction.
+2. Read our latest `/tmp/logd.log` `PDN_ACT` block and diff it against the above.
+   The `AID=2/0` vs `AID=1/0` line is the split.
+3. Search `libmtk-ril.so` and `md1img` for anything that resets or re-indexes the
+   APN/PDN table. That is the highest-value unknown.
+4. Only then propose a change, and change **one** variable per build.
+
+---
+
+## 12. What "done" looks like
+
+```text
+AT+CIREG?   -> +CIREG: 2,1,...      (IMS registered)
++CGACT?     -> 1,1                  (IMS bearer on cid 1, matching stock)
+PDN_ACT     -> ACK, not REJ cause 31
+```
+
+Then a VoLTE call follows: `volte_stack`/`volte_ua` register over the P-CSCF that
+`+CGCONTRDP` returns, and the UI dial path issues the call.
