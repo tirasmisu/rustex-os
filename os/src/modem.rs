@@ -50,6 +50,10 @@ pub const NO_VENDOR: i32 = -4;
 /// reads that file. Nothing in this process opens the AT port.
 pub const DIRECT: i32 = -5;
 
+/// `cached().2` value meaning init read the state from rild's own log: rild owns
+/// the AT channel, so nothing else may probe it.
+pub const RILD_LOG: i32 = -6;
+
 pub fn variant_name() -> &'static [u8] {
     match cached().2 {
         i if i >= 0 && (i as usize) < NAMES.len() => NAMES[i as usize],
@@ -57,6 +61,7 @@ pub fn variant_name() -> &'static [u8] {
         NO_VENDOR => b"AT: NO VENDOR",
         NO_SOCKET => b"AT: NO SOCKET",
         DIRECT => b"AT: TTY C0",
+        RILD_LOG => b"AT: RILD LOG",
         _ => b"AT: SILENT",
     }
 }

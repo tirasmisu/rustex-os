@@ -23390,6 +23390,116 @@ fn push_dec(buf: &mut [u8], n: &mut usize, v: i32) {
     }
 }
 
+/// Published variant when the reading came from rild's log, matching
+/// `modem::RILD_LOG` so the UI labels it "AT: RILD LOG".
+const MODEM_VAR_RILD: i32 = -6;
+
+/// Where `publish_from_rild_trace` resumes in `/tmp/logd.log`, and what it has
+/// learned so far: `trace <offset> <csq> <cs stat> <ps stat>`.
+const RILD_TRACE_STATE: &[u8] = b"/tmp/modem-trace\0";
+
+/// Publish signal and registration from rild's own indications.
+///
+/// Once rild owns the AT channel nothing may probe it, and the reading left on
+/// screen was taken before the radio registered: on v367 `/tmp/modem-state` said
+/// `-1 -1 -5` (no bars, "--") with IMS registered. rild logs what the framework
+/// would have been told: `< +ECSQ: <rssi>,...` every few seconds, in CSQ units,
+/// and the decoded registration in `[handleCsNetworkStateChanged] mMdEreg n=0,
+/// stat=1, ...` and `[handlePsNetworkStateChanged] mMdEgreg n=0, stat=1, ...`
+/// (the URCs themselves are censored, `+EREG=***`). Registration lines are rare,
+/// so the state carries over between rounds and only appended bytes are read.
+fn publish_from_rild_trace() {
+    let mut st = [0i32, -1, -1, -1];
+    let mut sb = [0u8; 64];
+    let sn = read_file_bytes(RILD_TRACE_STATE, &mut sb);
+    if ints_after(&sb[..sn], b"trace", &mut st) < 4 {
+        st = [0, -1, -1, -1];
+    }
+    let fd = unsafe { open(b"/tmp/logd.log\0", O_RDONLY, 0) };
+    if fd < 0 {
+        return;
+    }
+    let size = unsafe { sys3(SYS_LSEEK, fd as usize, 0, 2) };
+    let mut pos = st[0].max(0) as usize;
+    if size >= 0 && pos > size as usize {
+        st = [0, -1, -1, -1];
+        pos = 0;
+    }
+    let mut buf = [0u8; 4096];
+    loop {
+        unsafe { sys3(SYS_LSEEK, fd as usize, pos, 0) };
+        let got = unsafe { read_fd(fd, &mut buf) };
+        if got <= 0 {
+            break;
+        }
+        let got = got as usize;
+        let mut done = 0usize;
+        let mut i = 0usize;
+        while i < got {
+            if buf[i] == b'\n' {
+                let line = &buf[done..i];
+                let mut v = [0i32; 1];
+                if ints_after(line, b"< +ECSQ:", &mut v) == 1 {
+                    st[1] = if v[0] == 99 { -1 } else { v[0] };
+                } else if find_bytes(line, b"mMdEreg ").is_some() {
+                    if ints_after(line, b"stat=", &mut v) == 1 {
+                        st[2] = v[0];
+                    }
+                } else if find_bytes(line, b"mMdEgreg ").is_some() {
+                    if ints_after(line, b"stat=", &mut v) == 1 {
+                        st[3] = v[0];
+                    }
+                }
+                done = i + 1;
+            }
+            i += 1;
+        }
+        if done == 0 && got == buf.len() {
+            done = got;
+        }
+        pos += done;
+        if done == 0 || got < buf.len() {
+            break;
+        }
+    }
+    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    st[0] = pos as i32;
+
+    let mut out = [0u8; 64];
+    let mut k = 0usize;
+    out[..6].copy_from_slice(b"trace ");
+    k += 6;
+    for v in st {
+        push_dec(&mut out, &mut k, v);
+        out[k] = b' ';
+        k += 1;
+    }
+    out[k - 1] = b'\n';
+    write_file_atomic(RILD_TRACE_STATE, b"/tmp/modem-trace.new\0", &out[..k]);
+
+    // 1 registered home, 5 roaming; voice (CS) or data (PS) either counts.
+    let on = |s: i32| s == 1 || s == 5;
+    let reg = if st[2] < 0 && st[3] < 0 {
+        -1
+    } else if on(st[2]) || on(st[3]) {
+        1
+    } else {
+        0
+    };
+    let mut out = [0u8; 32];
+    let mut k = 0usize;
+    push_dec(&mut out, &mut k, st[1]);
+    out[k] = b' ';
+    k += 1;
+    push_dec(&mut out, &mut k, reg);
+    out[k] = b' ';
+    k += 1;
+    push_dec(&mut out, &mut k, MODEM_VAR_RILD);
+    out[k] = b'\n';
+    k += 1;
+    write_file_atomic(b"/tmp/modem-state\0", b"/tmp/modem-state.new\0", &out[..k]);
+}
+
 /// Ask the modem for signal and registration, then publish `csq reg variant`.
 ///
 /// Always called in a child (see the loop's `MODEM_PROBE` bookkeeping) so a
@@ -23449,6 +23559,7 @@ fn publish_modem_state() {
     // away -- see docs/MODEM-CALLS.md 8.5.
     if rild_owns_at() {
         unsafe { signal_close() };
+        publish_from_rild_trace();
         return;
     }
     if !signal {
