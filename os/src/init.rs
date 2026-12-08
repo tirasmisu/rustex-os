@@ -15079,11 +15079,13 @@ fn ims_keep(fd: isize, log: isize) {
 ///
 /// It runs with one open descriptor, because opening and closing the AT channel
 /// per command is what makes the mux tear the channel down and rebuild it.
-/// Wait out rild's own radio cycle, then put the radio back on.
+/// Wait out rild's own radio cycle before anything is provisioned.
 ///
-/// rild's init sends `AT+EFUN=0`. Stock's follows it with `AT+EFUN=1` 0.3 s later
-/// and writes its APN table and arms IMS ~20 s after that; on this OS nothing asks
-/// rild for radio power, so the baseband stays at CFUN 4 until someone restores it.
+/// rild's init sends `AT+EFUN=0` and later `AT+EFUN=1`. Stock's are 0.3 s apart and
+/// its APN writes and IMS arm come ~20 s after them. On this OS the gap is longer
+/// (v364: lines 1783 -> 2073 of `/tmp/logd.log`, re-attach at 2274), but rild does
+/// power the radio back on by itself, so this waits for rild's own two lines and
+/// only repairs CFUN when the second never comes.
 ///
 /// Measured on v363, in `/tmp/logd.log` line order: the IMS bearer `ims_bringup`
 /// had brought up before the handover was ACKed on cid 2
@@ -15118,47 +15120,101 @@ fn await_rild_radio(fd: isize, log: isize) {
         m[k + 1] = b'\n';
         keeper_note(&m[..k + 2]);
     }
+    /// Offset of the first `needle` in `/tmp/logd.log` at or after `from`.
+    /// rild's AT trace lands there via the logd sink, and the file only grows.
+    unsafe fn logd_find(needle: &[u8], from: usize) -> Option<usize> {
+        let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
+        if fd < 0 {
+            return None;
+        }
+        sys3(SYS_LSEEK, fd as usize, from, 0);
+        let mut buf = [0u8; 4096];
+        let mut base = from;
+        let mut keep = 0usize;
+        let mut found = None;
+        loop {
+            let n = read_fd(fd, &mut buf[keep..]);
+            if n <= 0 {
+                break;
+            }
+            let end = keep + n as usize;
+            if let Some(i) = find_bytes(&buf[..end], needle) {
+                found = Some(base + i);
+                break;
+            }
+            // Carry the tail so a line split across two reads is still found.
+            let tail = if end >= needle.len() { needle.len() - 1 } else { end };
+            // By hand: this crate provides no `memmove` for `copy_within`.
+            let mut j = 0usize;
+            while j < tail {
+                buf[j] = buf[end - tail + j];
+                j += 1;
+            }
+            base += end - tail;
+            keep = tail;
+        }
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        found
+    }
     if proc_pid_named("mtkfusionrild") <= 0 {
         keeper_note(b"rild radio: rild not running, not waiting\n");
         return;
     }
     let start = now_ms();
-    let mut off = -1i32;
+    let mut off_at = None;
     while now_ms() - start < 120_000 {
-        if let Some(v) = unsafe { cfun_now(fd, log) } {
-            if v != 1 {
-                off = v;
-                break;
-            }
+        off_at = unsafe { logd_find(b"> AT+EFUN=0", 0) };
+        if off_at.is_some() {
+            break;
         }
         sleep_ms(2_000);
     }
-    if off < 0 {
-        keeper_note(b"rild radio: no radio-off within 120 s\n");
-        unsafe { say(-1, log, "vortex-init: rild radio: no radio-off seen, provisioning anyway\n") };
-        return;
+    let off_at = match off_at {
+        Some(p) => p,
+        None => {
+            keeper_note(b"rild radio: no radio-off within 120 s\n");
+            unsafe { say(-1, log, "vortex-init: rild radio: no radio-off seen, provisioning anyway\n") };
+            return;
+        }
+    };
+    note(b"rild radio: EFUN=0 seen, pos=", off_at as i32, (now_ms() - start) / 1000);
+    // rild deactivates what it does not own (`AT+EAPNACT=2,<aid>`, v363) before it
+    // powers the radio back on, so its `AT+EFUN=1` also marks that as done.
+    let t_off = now_ms();
+    let mut back = false;
+    while now_ms() - t_off < 90_000 {
+        if unsafe { logd_find(b"> AT+EFUN=1", off_at) }.is_some() {
+            back = true;
+            break;
+        }
+        sleep_ms(2_000);
     }
-    note(b"rild radio: cfun=", off, (now_ms() - start) / 1000);
-    // rild answers its own detach with `AT+EAPNACT=2,<aid>` for every bearer it
-    // does not own; that must be over before anything is provisioned.
-    sleep_ms(10_000);
-    // The keeper's measured repair, on this channel. `radio_power_on` would
-    // re-open `atci1` (see the radio check in `pdn_keeper`).
     let mut got = -1i32;
-    for _pass in 0..3 {
-        let mut rr = [0u8; 96];
-        let _ = unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000) };
-        sleep_ms(1_500);
-        let _ = unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000) };
-        sleep_ms(3_000);
+    if back {
         if let Some(v) = unsafe { cfun_now(fd, log) } {
             got = v;
-            if v == 1 {
-                break;
+        }
+        note(b"rild radio: back on by itself, cfun=", got, (now_ms() - start) / 1000);
+    } else {
+        // The keeper's measured repair, on this channel. `radio_power_on` would
+        // re-open `atci1` (see the radio check in `pdn_keeper`).
+        for _pass in 0..3 {
+            let mut rr = [0u8; 96];
+            let _ =
+                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000) };
+            sleep_ms(1_500);
+            let _ =
+                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000) };
+            sleep_ms(3_000);
+            if let Some(v) = unsafe { cfun_now(fd, log) } {
+                got = v;
+                if v == 1 {
+                    break;
+                }
             }
         }
+        note(b"rild radio: cfun_ok=", got, (now_ms() - start) / 1000);
     }
-    note(b"rild radio: cfun_ok=", got, (now_ms() - start) / 1000);
     // The automatic attach lands ~30 s after CFUN=1. `ims_bringup` sends its own
     // `CGATT=1` and polls, so this only spares it a cold start.
     let t0 = now_ms();
@@ -15180,9 +15236,11 @@ fn await_rild_radio(fd: isize, log: isize) {
     }
     note(b"rild radio: cgatt=", att, (now_ms() - start) / 1000);
     unsafe {
-        say(-1, log, "vortex-init: rild radio: cfun=");
-        put_dec(log, off);
-        say(-1, log, " -> cfun_ok=");
+        say(-1, log, if back {
+            "vortex-init: rild radio: cycled by rild, cfun="
+        } else {
+            "vortex-init: rild radio: repaired by us, cfun="
+        });
         put_dec(log, got);
         say(-1, log, " cgatt=");
         put_dec(log, att);
@@ -21403,7 +21461,18 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                         // v343/v344 used a bare `pttycmd11`, which is rild's own
                         // `RIL_CMD_IMS`, and the keeper could only ever report
                         // "gave no verdict".
-                        let (kfd, kname) = keeper_open(log);
+                        // Retried: right after rild starts neither channel answers
+                        // (v364: both "opened but did not answer" at t+118 s, while
+                        // `pttynwcmd` answered `AT+CFUN?` at t+280 s).
+                        let (mut kfd, mut kname) = keeper_open(log);
+                        let mut tries = 1u32;
+                        while kfd < 0 && tries < 12 {
+                            sleep_ms(5_000);
+                            let r = keeper_open(log);
+                            kfd = r.0;
+                            kname = r.1;
+                            tries += 1;
+                        }
                         if kfd >= 0 {
                             // Record the chosen channel without its trailing NUL.
                             let mut nm = [0u8; 32];
