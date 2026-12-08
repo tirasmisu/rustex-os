@@ -14677,6 +14677,80 @@ fn keeper_open(log: isize) -> (isize, &'static [u8]) {
 /// activation, and it is not what competes.
 ///
 /// Flip this back to `true` to restore the AP-side forcing in one line.
+/// Bring the DEFAULT (data) PDN back after an RF repair.
+///
+/// Only the default profile is touched. The IMS PDN is deliberately left to
+/// IMCB/IMSMMD (see `IMS_AP_SIDE_ACTIVATION`): v355 measured that our activation
+/// there collided with IMCB's own request and produced
+/// `cid is valid = 0, abort transaction_id = 14`. The default PDN was never the
+/// one in conflict -- in stock it is the framework's job, which on this OS is ours.
+///
+/// Verifies with `+CGACT?` rather than trusting `OK`: this firmware answers `OK`
+/// to `EAPNACT` even when no context appears (the same trap documented at the
+/// boot's activation).
+fn restore_default_pdn(fd: isize, log: isize) -> bool {
+    /// Is any context active? Returns `None` when the modem did not answer, so a
+    /// silent channel never reads as "nothing is up" and cannot trigger a burst
+    /// of activating commands.
+    unsafe fn any_context_up(fd: isize, log: isize) -> Option<bool> {
+        let mut v = [0u8; 160];
+        let n = at_exchange_budget(fd, -1, log, b"AT+CGACT?", &mut v, false, 6_000)?;
+        let hay = &v[..n];
+        let mut up = false;
+        let mut from = 0usize;
+        while let Some(rel) = find_bytes(&hay[from..], b"+CGACT:") {
+            let at = from + rel;
+            let end = match find_bytes(&hay[at..], b"\n") {
+                Some(e) => at + e,
+                None => hay.len(),
+            };
+            let mut f = [0i32; 2];
+            if ints_after(&hay[at..end], b"+CGACT:", &mut f) >= 2 && f[1] == 1 {
+                up = true;
+            }
+            from = at + 6;
+        }
+        Some(up)
+    }
+    unsafe {
+        if any_context_up(fd, log) == Some(true) {
+            return true;
+        }
+        // Stock's own command, with the same three first-argument variants the
+        // boot tries. 2 is IPV4V6, which the ereseller profile is declared as.
+        for first in [2i32, 0, 1] {
+            let mut c = [0u8; 56];
+            c[..11].copy_from_slice(b"AT+EAPNACT=");
+            let mut cn = 11usize;
+            push_dec(&mut c, &mut cn, first);
+            let tail = b",\"ereseller\",\"default\",0";
+            c[cn..cn + tail.len()].copy_from_slice(tail);
+            cn += tail.len();
+            let mut r = [0u8; 160];
+            let ok = match at_exchange_budget(fd, -1, log, &c[..cn], &mut r, false, 12_000) {
+                Some(n) => find_bytes(&r[..n], b"OK").is_some(),
+                None => false,
+            };
+            sleep_ms(2_500);
+            if ok && any_context_up(fd, log) == Some(true) {
+                let mut m = [0u8; 32];
+                m[..10].copy_from_slice(b"def_first=");
+                let mut k = 10usize;
+                push_dec(&mut m, &mut k, first);
+                m[k] = b'\n';
+                k += 1;
+                keeper_note(&m[..k]);
+                return true;
+            }
+        }
+        // The 3GPP fallback: a bare packet context on cid 0.
+        let mut r = [0u8; 160];
+        let _ = at_exchange_budget(fd, -1, log, b"AT+CGACT=1,0", &mut r, false, 12_000);
+        sleep_ms(2_000);
+        any_context_up(fd, log) == Some(true)
+    }
+}
+
 const IMS_AP_SIDE_ACTIVATION: bool = false;
 
 fn ims_keep(fd: isize, log: isize) {
@@ -15129,6 +15203,20 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
             // would report 0 and send the round down the "detached" path for no
             // reason, so give the radio its settle first.
             sleep_ms(18_000);
+            // v356: after this repair the modem has dropped every PDP context, and
+            // nothing puts them back. Measured on v355 (where AP-side IMS
+            // activation was disabled to remove the IMCB abort): attach came back
+            // (`+CGATT: 1`, `+CREG: 0,1`) but `+CGACT?` reported
+            // `0,0 / 1,0 / 2,0` -- every context down, so no data and no IMS.
+            //
+            // Stock splits this work: the framework owns the DEFAULT PDN and the
+            // modem's own stack owns the IMS PDN. v355 correctly stopped competing
+            // for the IMS one, but also stopped restoring the default one, which
+            // was never the thing in conflict. So only the default half comes back
+            // here, and only after an RF repair (the event that kills it).
+            if got == 1 && restore_default_pdn(fd, log) {
+                keeper_note(b"default restored\n");
+            }
         } else if !cfun_seen {
             // Distinguishable in the log from "radio was already on", which
             // writes nothing. Without this, a silent channel and a healthy radio
@@ -19227,7 +19315,7 @@ fn ims_bringup(fd: isize, log: isize) {
         // is the obvious suspect. The APN profile written above is kept -- that is
         // provisioning data, not activation.
         let actn = if !IMS_AP_SIDE_ACTIVATION {
-            unsafe { say(-1, log, "  ims activation: left to IMCB (v355)\n") };
+            unsafe { say(-1, log, "  ims activation: left to IMCB\n") };
             0
         } else {
             modem_at_logged_buf(
@@ -20328,7 +20416,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // retries. Rewriting the table on a timer is what produced a bearer that
         // existed only long enough to look healthy.
         let ok = if !IMS_AP_SIDE_ACTIVATION {
-            say(-1, log, "  ims activate: left to IMCB (v355)\n");
+            say(-1, log, "  ims activate: left to IMCB\n");
             false
         } else {
             match at_once(log, lf, b"AT+EAPNACT=1,\"ims\",\"ims\",0", &mut rep) {
