@@ -5839,7 +5839,16 @@ fn boot_step(name: &[u8]) {
         );
         if fd >= 0 {
             write_fd(fd, name);
-            write_fd(fd, b"\n");
+            // Monotonic ms since boot, so the cost of each stage is readable
+            // instead of inferred. Without this, "the boot takes forever" can
+            // only be answered by watching a console in real time -- and the
+            // expensive stages are fixed sleeps that happen before the console
+            // gadget is even up.
+            write_fd(fd, b" @");
+            if fd >= 0 {
+                put_dec(fd, (now_ms() / 1000) as i32);
+            }
+            write_fd(fd, b"s\n");
             sys3(SYS_CLOSE, fd as usize, 0, 0);
         }
     }
@@ -12288,6 +12297,48 @@ fn radio_cmd(fd: isize, tty: isize, log: isize, text: &[u8]) {
             }
         }
     }
+}
+
+/// Is the radio registered on the network right now?
+///
+/// `None` means the modem gave no usable answer. That distinction is the whole
+/// point: the boot uses this to decide whether it may stop waiting, so a silent
+/// or truncated reply must not be read as "registered" (ends the wait too early)
+/// nor as "not registered" (a silent channel is not evidence about the network --
+/// the same rule the bearer keeper follows for `AT+CFUN?`).
+///
+/// A two-field `+CREG: <n>,<stat>` is required. A one-field `+CREG: 0` is
+/// byte-for-byte the unsolicited form, and decoding it as a status is how a
+/// truncated read becomes a phantom "no signal".
+fn radio_is_registered(fd: isize) -> Option<bool> {
+    if fd < 0 {
+        return None;
+    }
+    let mut answer = 0usize;
+    let mut any = false;
+    for (cmd, tag) in [
+        (&b"AT+CREG?"[..], &b"+CREG:"[..]),
+        (&b"AT+CGREG?"[..], &b"+CGREG:"[..]),
+    ] {
+        let mut buf = [0u8; 160];
+        let got = unsafe { at_exchange_budget(fd, -1, -1, cmd, &mut buf, false, 4_000) };
+        let n = match got {
+            Some(n) if n > 0 => n,
+            _ => continue,
+        };
+        any = true;
+        let mut v = [0i32; 2];
+        if ints_after(&buf[..n], tag, &mut v) >= 2 {
+            // 1 = registered home, 5 = registered roaming.
+            if v[1] == 1 || v[1] == 5 {
+                answer += 1;
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(answer > 0)
 }
 
 /// One AT exchange that is also written to a file, unmasked.
@@ -20866,9 +20917,32 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // been measured to change nothing, and the SIM comes up on its
                     // own schedule, so the useful signal is how CSQ and CREG
                     // evolve rather than what the first sample says.
+                    // Poll for registration instead of spending the window blind.
+                    //
+                    // This used to be eight fixed 15 s rounds: 120 s of sleeping
+                    // whatever the radio did. Registration lands ~30 s after
+                    // CFUN=1, so the remaining ~90 s bought nothing -- and together
+                    // with the 60 s settle above it was ~180 s of fixed waiting
+                    // before rild even starts, which is the "boot takes forever"
+                    // the display shows as a stalled boot screen.
+                    //
+                    // Now it samples every 5 s and stops as soon as registration is
+                    // confirmed, but never before the t+30 s mark. That mark is not
+                    // arbitrary: stock sets its APNs at t+34 s and activates the IMS
+                    // bearer at t+42 s, and `ims_bringup` has to land inside that
+                    // window, so an early exit must not skip it.
+                    //
+                    // The 120 s cap is unchanged, so a radio that never registers
+                    // still gets the full window and the same MODEM_READY timing as
+                    // before. Worst case this is exactly the old behaviour; if the
+                    // held session has gone silent (the v277 failure mode) the probe
+                    // returns None and the loop simply runs out its window.
                     let mut round = 0u32;
-                    while round < 8 {
-                        sleep_ms(15_000);
+                    let mut waited = 0i64;
+                    let mut bringup_done = false;
+                    while waited < 120_000 {
+                        sleep_ms(5_000);
+                        waited += 5_000;
                         round += 1;
                         unsafe {
                             say(-1, log, "vortex-init: radio poll ");
@@ -20886,26 +20960,39 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             at_send(-1, log, b"AT+CREG?");
                             at_send(-1, log, b"AT+COPS?");
                         }
-                        // Stock sets its APNs at t+34 s and activates the IMS
-                        // bearer at t+42 s, so round 2 (t+30 s, CFUN=1 at t+12)
-                        // is the matching window. Before rild starts, so this has
-                        // the channel to itself; see ims_bringup.
-                        if round == 2 && session >= 0 {
-                            ims_bringup(session, log);
+                        // The APN/IMS bring-up, at the t+30 s mark rather than at a
+                        // round number, so re-sampling the registration faster does
+                        // not move it.
+                        if !bringup_done && waited >= 30_000 {
+                            if session >= 0 {
+                                ims_bringup(session, log);
+                            }
+                            bringup_done = true;
                         }
                         // Then keep trying for the rest of the window. That
                         // activation cannot work before PS attach, and attach is a
                         // NAS procedure that lands whenever the network says so --
                         // so the bearer is requested on a timer instead of once,
-                        // with the APN table locked and the result verified.
+                        // with the APN table locked and the result verified. It
+                        // keeps its original 15 s cadence: the thing it waits for
+                        // is on the network's schedule, and asking three times as
+                        // often only spends AT traffic.
                         //
                         // It deliberately does NOT take `session`: every command
                         // inside opens its own descriptor (see at_once), because a
                         // held session is the one shape this mux never answers.
-                        // That also means it works on boots where the session
-                        // could not be established at all.
-                        if round >= 2 {
+                        if bringup_done && round % 3 == 0 {
                             ims_ensure(log, -1);
+                        }
+                        if bringup_done {
+                            if let Some(true) = radio_is_registered(session) {
+                                unsafe {
+                                    say(-1, log, "vortex-init: registered after ");
+                                    put_dec(log, (waited / 1000) as i32);
+                                    say(-1, log, "s, ending the poll early\n");
+                                }
+                                break;
+                            }
                         }
                     }
                     // Tell the background publisher it may start probing. Doing
