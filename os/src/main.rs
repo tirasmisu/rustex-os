@@ -144,13 +144,19 @@ pub unsafe fn poll_in(fd: isize, ms: i32) -> bool {
     r > 0 && (p.revents & 1) != 0
 }
 
-/// The AT path inside `init.rs` polls for writability inline; this crate no
-/// longer opens the AT port at all (see `modem::publish`), so there is no
-/// writable-wait helper here to keep.
+/// The AT path inside `init.rs` polls for writability inline; this crate does
+/// not talk to the modem at all (see `modem.rs`), so there is no writable-wait
+/// helper here to keep.
 
 /// Connect a UNIX stream socket to `path`. Returns the fd, or a negative errno.
+///
+/// Non-blocking: a blocking connect to a listener whose queue is full sleeps in
+/// `unix_wait_for_peer` until something accepts, which for a stalled daemon is
+/// never -- and this is the painter's thread. Non-blocking, a full queue is an
+/// immediate -EAGAIN, and a UNIX connect that is accepted completes at once, so
+/// nothing else changes. Callers poll before they read.
 pub unsafe fn socket_unix_connect(path: &[u8]) -> isize {
-    let fd = sys3(SYS_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */, 0);
+    let fd = sys3(SYS_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */ | 0o4000 /* SOCK_NONBLOCK */, 0);
     if fd < 0 {
         return fd;
     }
@@ -1067,7 +1073,7 @@ fn read_status() -> Status {
         registered: modem_state.1 == 1 || link,
         reg_known: modem_state.1 >= 0 || link,
         link_up: link,
-        ril_up: modem::relay_up(),
+        ril_up: modem::ril_up(),
         bright: read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0),
         mnt: mount_bits(),
         ringer: ringer::mode(),
@@ -1261,16 +1267,6 @@ pub unsafe extern "C" fn _start() -> ! {
     let lid = sub::Lid::open();
     put(out, "vortex: lid ");
     put(out, if lid.available() { "up\n" } else { "unavailable\n" });
-
-    // Modem conversations are slow by nature (the relay needs seconds), so they
-    // live in a child and publish to /tmp/modem-state. If the fork fails the UI
-    // still runs and simply reports no modem, which is the honest answer.
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
-        if pid == 0 {
-            modem::supervisor();
-        }
-    }
 
     let mut front: u32 = 0;
     let mut aimed = false;
