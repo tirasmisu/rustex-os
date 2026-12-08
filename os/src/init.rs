@@ -14853,7 +14853,7 @@ fn ims_keep(fd: isize, log: isize) {
                 if let Some(n) =
                     at_exchange_budget(fd, -1, log, b"AT+CGDCONT?", &mut pre, false, 6_000)
                 {
-                    defined = find_bytes(&pre[..n], b"+CGDCONT: 1,").is_some();
+                    defined = find_bytes(&pre[..n], b"+CGDCONT: 2,").is_some();
                 }
                 if !defined && IMS_PIN_CID {
                     let mut r = [0u8; 96];
@@ -14861,7 +14861,7 @@ fn ims_keep(fd: isize, log: isize) {
                         fd,
                         -1,
                         log,
-                        b"AT+CGDCONT=1,\"IPV6\",\"ims\"",
+                        b"AT+CGDCONT=2,\"IPV6\",\"ims\"",
                         &mut r,
                         false,
                         6_000,
@@ -18764,20 +18764,27 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(300);
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ereseller\",1,\"\",\"\"");
         sleep_ms(300);
-        // Stock also writes the MVNO data profile and both second-SIM slots here.
-        // Only their credential halves are byte-exact in its dump (33 / 33 / 27
-        // bytes); their attribute halves are 191 / 192 / 182 bytes, longer or
-        // shorter than every template in libmtk-ril.so, so the extra fields are
-        // unknown and are deliberately NOT guessed. A malformed attribute string
-        // is precisely the failure this file already documents: the modem answers
-        // OK, stores an unparseable profile, and EAPNACT later refuses it. An
-        // empty profile is inert, so these three are safe to send for parity.
+        // Stock's second APN name, credential half only (the attribute half is one
+        // of the unknown bodies). It goes here, immediately after `ereseller`, to
+        // keep the `1/2` series contiguous as stock does.
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"resellermht\",1,\"\",\"\"");
         sleep_ms(200);
-        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ereseller\",101,\"\",\"\"");
-        sleep_ms(200);
-        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ims\",101,\"\",\"\"");
-        sleep_ms(200);
+        // Stock also writes the MVNO data profile and both second-SIM slots, but
+        // AFTER the whole `1/2` series. v361 moves these two to the same place.
+        //
+        // WHY ORDER MATTERS (v361's hypothesis, and the only one that fits the cid):
+        // context ids follow order of first definition -- `ereseller` becomes cid 0,
+        // which both stock and this OS observe. Our write order was
+        //   ereseller,1  resellermht,1  ereseller,101  ims,101  ...  ims,1  ims,2
+        // so `ereseller,101` defines a second default context BEFORE `ims` is named,
+        // and that context plausibly takes cid 1, pushing IMS to cid 2. Stock writes
+        //   ereseller,1  ereseller,2  resellermht,1  resellermht,2  ims,1  ims,2  |
+        //   ereseller,101  ereseller,102  ims,101  ims,102  |  "",1 """,2  sos,1 sos,2
+        // i.e. every `1/2` record first, then the `10x` series -- and its IMS lands
+        // on cid 1. The `10x` writes below are credentials only (whose bytes are
+        // exact); their attribute halves stay unwritten because those bodies are
+        // still unknown. See docs/MODEM-CALLS.md for the byte arithmetic.
+        //
         // bearer_bitmask is 0x7fffffff, not 1.
         //
         // 1 is GPRS, i.e. "this profile is not an LTE profile", and the modem may
@@ -18817,6 +18824,13 @@ fn ims_bringup(fd: isize, log: isize) {
         eapnset_profile(fd, log, lf, b"ims", b"ims");
         say(-1, log, "  ims: profile written as the vendor literal (IPV4V6)\n");
         sleep_ms(300);
+        // The `10x` series, moved here so every `1/2` record is written before any
+        // of them, exactly as stock orders it. Credential halves only; the attribute
+        // halves are the unknown bodies and stay unwritten.
+        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ereseller\",101,\"\",\"\"");
+        sleep_ms(200);
+        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ims\",101,\"\",\"\"");
+        sleep_ms(200);
         // The empty-name and `sos` emergency slots. Both credential halves are
         // byte-exact (22 and 25 bytes) and `EIMSGEO` sits between them in stock's
         // own dump; it was measured `OK` on this firmware, so it is a real command
@@ -19294,26 +19308,27 @@ fn ims_bringup(fd: isize, log: isize) {
         // cid 2 works but puts the bearer where stock's is not. Those two facts
         // together leave exactly one move: define it at cid 1.
         if IMS_PIN_CID {
-            // Clear the cid 2 row our own earlier builds created. The modem's
-            // `CGDCONT` table survives reboots, so without this the stale slot can
-            // still be what `EAPNACT` attaches to, and the pin would buy nothing.
-            // An absent row answers ERROR, which is harmless and expected here.
-            let mut clr = [0u8; 64];
-            modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IP\",\"\"", &mut clr);
-            sleep_ms(150);
+            // v361: the cid 2 CLEAR that v359 added is gone. It was the only
+            // harmful change in that build -- v356 activated fine without it, and
+            // v360 answered `EAPNACT: ERROR` with it -- and clearing the row did
+            // not remove the modem's own ims->2 mapping anyway: the very next
+            // `AT+CGDCONT?` showed the modem re-creating
+            //   +CGDCONT: 2,"IPV4V6","ims","",0,0,0,2,0,0,,0,1,0
+            // from its PDN table. The mapping lives in the APN/PDN table, not in
+            // CGDCONT, so clearing a CGDCONT row cannot move the cid.
             // Log what the table now contains, and add the row only if nothing
             // names the ims context at cid 1.
             let mut pre = [0u8; 512];
             let mut have_row = false;
             if modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT?", &mut pre) > 0 {
                 have_row = find_bytes(&pre, b"\"ims\"").is_some()
-                    || find_bytes(&pre, b"+CGDCONT: 1,").is_some();
+                    || find_bytes(&pre, b"+CGDCONT: 2,").is_some();
             }
             if !have_row {
                 let mut r = [0u8; 96];
-                modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=1,\"IPV4V6\",\"ims\"", &mut r);
+                modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"", &mut r);
             }
-            say(-1, log, "  ims: pinned at cid 1 (stock's slot)\n");
+            say(-1, log, "  ims: context defined at cid 2 (v356 baseline)\n");
         } else {
             say(-1, log, "  ims: cid left to the modem (no CGDCONT row written)\n");
         }
