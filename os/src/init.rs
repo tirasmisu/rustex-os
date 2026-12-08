@@ -14751,7 +14751,29 @@ fn restore_default_pdn(fd: isize, log: isize) -> bool {
     }
 }
 
-const IMS_AP_SIDE_ACTIVATION: bool = false;
+/// Do we send the modem-side IMS activation (`AT+EAPNACT=1,"ims","ims",0`)?
+///
+/// MEASURED, and the two halves must stay separate:
+///   * v355 turned this OFF and IMCB's request stopped being aborted, which is
+///     what it was turned off for.
+///   * v357 also turned off the cid pinning below, and then `PDN_ACT_RSP` came
+///     back `pdn_count=0` and IMCB answered `PDN_ACT_REJ_RSP ... cause = 31`.
+///     So the modem-side IMS PDN that `EAPNACT` creates is *required*; without it
+///     IMCB has nothing to proceed with, and the cid question never arises.
+///
+/// Stock sends it too (`cccidump-stock-full.txt:7972`
+/// `41.948 AT+EAPNACT=1,"ims","ims",0` -> `+CGEV: ME PDN ACT 1`).
+const IMS_AP_SIDE_ACTIVATION: bool = true;
+
+/// Do we tell the modem *which* cid the IMS context gets?
+///
+/// This is the half that was wrong, and it is off. Stock never writes a
+/// `CGDCONT` for IMS at all; it binds the default with `AT+EIAAPN="ereseller",0`
+/// (cid 0) and lets `EAPNACT` take the lowest free cid, which its own transcript
+/// shows landing on 1 (`+CGACT: 0,0 / 1,1 / 2,0`). We wrote
+/// `AT+CGDCONT=2,"IPV4V6","ims"` and got cid 2, and `EPDN INFO` said so.
+/// The contract is one cid per write: name it (this), or activate it (above).
+const IMS_PIN_CID: bool = false;
 
 fn ims_keep(fd: isize, log: isize) {
     // v357: the IMS cid is the modem's to choose, and stock's own transcript shows
@@ -14788,16 +14810,16 @@ fn ims_keep(fd: isize, log: isize) {
         //    manager this bearer exists; the 3GPP `CGACT` fallback does not, which
         //    is why it is only the fallback.
         if !up {
-            // v355: with AP-side activation off, a down cid 2 is IMCB's and
-            // IMSMMD's business, not ours. Say so once and leave it alone rather
-            // than spending a round trip competing with the daemon that stock
-            // lets own this.
+            // With activation off, a down IMS context is IMCB's and IMSMMD's
+            // business; say so once rather than competing with the daemon that
+            // stock lets own this. (v358 keeps activation ON, so this arm is for
+            // the flag-off build only.)
             if !IMS_AP_SIDE_ACTIVATION {
                 static mut LAST_DOWN: i64 = 0;
                 let now = now_ms();
                 if now - LAST_DOWN >= 60_000 {
                     LAST_DOWN = now;
-                    ims_note(log, b"ims keep: cid 2 down, left to IMCB (AP forcing off)");
+                    ims_note(log, b"ims keep: IMS context down, left to IMCB (activation off)");
                 }
                 return;
             }
@@ -14815,7 +14837,7 @@ fn ims_keep(fd: isize, log: isize) {
                 {
                     defined = find_bytes(&pre[..n], b"+CGDCONT: 2,").is_some();
                 }
-                if !defined {
+                if !defined && IMS_PIN_CID {
                     let mut r = [0u8; 96];
                     let _ = at_exchange_budget(
                         fd,
@@ -15332,7 +15354,7 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
         //    is the one measured to hold (75 s, then still 1): the vendor
         //    `EAPNACT` returned OK and its PDN was the one that vanished.
         let mut reactivated = false;
-        if !up && IMS_AP_SIDE_ACTIVATION {
+        if !up && IMS_PIN_CID {
             let mut c = [0u8; 32];
             let mut cn = 0usize;
             c[..11].copy_from_slice(b"AT+CGACT=1,");
@@ -19246,8 +19268,8 @@ fn ims_bringup(fd: isize, log: isize) {
         // modem is free to place it on cid 1 exactly as it does for stock. The
         // reported table is still logged, because knowing what already exists is
         // what makes the next boot diagnosable.
-        if IMS_AP_SIDE_ACTIVATION {
-            // Kept only for the flag-on path: log what the table already contains,
+        if IMS_PIN_CID {
+            // Kept only for the pinning path: log what the table already contains,
             // and add a row only if nothing names the ims context.
             let mut pre = [0u8; 512];
             let mut have_row = false;
