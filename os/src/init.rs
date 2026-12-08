@@ -18764,49 +18764,53 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(300);
         modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"ereseller\",1,\"\",\"\"");
         sleep_ms(300);
-        say(-1, log, "  ims: resellermht NOT written (it took an index ahead of ims)\n");
-        // v362: DO NOT WRITE `resellermht` AT ALL.
+        // v363: `resellermht,1` is BACK, because v362's removal was refuted on the
+        // handset and cost more than it gained.
         //
-        // This is the prime suspect for why `ims` lands on AID/cid 2 instead of
-        // stock's 1. Stock writes BOTH halves of it (`resellermht,1` and
-        // `resellermht,2`, the latter 191 bytes), so the modem can compare it
-        // against `ereseller` and treat it as an ALIAS -- which is a real mechanism
-        // in the modem firmware, not an inference:
+        // v362's hypothesis was that this profile consumes the PDN index ahead of
+        // `ims`, because the modem has a real alias mechanism:
         //
         //   dataasst_act_data_call(): APN "%s" has an alias "%s"!!
         //   dataasst_cmp_pdn_tbl_entry(): is_alias
-        //   dataasst_insert_pdn_tbl_by_apn_idx(DEBUG): APN with apn_idx = "%s"(%d)!!
         //   dataasst_dump_pdn_tbl_hdl(ASSERT): No default PDN with APN index 0!!
         //
-        // The last line establishes that apn_idx 0 is the DEFAULT PDN, and
-        // `dataasst_search_pdn_tbl_by_apn()` resolves an EAPNACT by APN name to that
-        // index -- which `volte_imsm_93` then saves straight to `cid`. Stock's IMS
-        // gets apn_idx 1; ours gets 2.
+        // The reasoning was sound -- `resellermht,1` precedes `ims,1` in every build
+        // that produced cid 2, and v361 moved every other variable with no effect --
+        // but the measurement said no:
         //
-        // We write ONLY the credential half (the attribute half is one of the
-        // unknown bodies), so the modem cannot match it to `ereseller` and it is a
-        // distinct profile occupying an index of its own -- ahead of `ims`.
+        //   v362 (no resellermht):  +CGEV: ME PDN ACT 2   <- cid did NOT move
+        //                           AID=0/0 pdn_count=0    <- and the PDN vanished
+        //   v361 (with it):         AID=2/0 pdn_count=1
         //
-        // Why this is the prime suspect and not a guess: `resellermht,1` precedes
-        // `ims,1` in EVERY build that produced AID=2 (v356, v360, v361), and v361
-        // moved every other variable (the whole `10x` series after `ims`) with no
-        // effect on the AID. It is the only candidate present in both orders.
+        // So it does not own the index, and its absence breaks activation outright:
+        // the modem then resolves `ims` to the default (apn_idx 0) and IMSMMD has no
+        // PDN to save. With the write present the bearer at least exists.
         //
-        // It is also the right thing to drop on its own merits: `resellermht` is an
-        // MVNO reseller profile and this SIM is AT&T postpaid, so it serves nothing.
-        //
-        // If `ims` moves to cid 1 with this removed, the cause is established and
-        // the unknown attribute bodies were never needed. If it stays at 2, the
-        // index is consumed elsewhere and the next probe is the PDN-table dump.
+        // Keep it. It is inert for an AT&T postpaid SIM, and it is load-bearing for
+        // `pdn_count`, which is not obvious and cost a flash to learn.
+        modem_at_logged(fd, log, lf, b"AT+EAPNSET=\"resellermht\",1,\"\",\"\"");
+        sleep_ms(200);
+        // How `ims` gets its cid is still open, and these are now known precisely:
+        //   * apn_idx 0 IS the default PDN (`dataasst_dump_pdn_tbl_hdl(ASSERT)`).
+        //   * EAPNACT resolves the name to an apn_idx (`dataasst_search_pdn_tbl_by_apn`)
+        //     and `volte_imsm_93` saves it straight to cid (`aid(1) -> cid(1)`).
+        //   * refuted: pinning the cid (v359/v360), APN write order (v361), and
+        //     `resellermht` (v362).
+        //   * Therefore the occupancy is most likely residue in the modem's
+        //     persistent table. `+ECFGRESET` is advertised by the modem
+        //     (`EMDVER: "ECFGRESET Supported","1"`) and is the untried lever;
+        //     `dataasst_reset_pdn_tbl_entry` exists in the firmware as its analogue.
+        //   * There is NO AT read-back of the table: `AT+EAPNINFO` answers
+        //     `CME ERROR: 100` in every form tried (bare, `=?`, `=0`), with and
+        //     without `EAPNLOCK=1`; `+EAPNINFO:` is an unsolicited prefix only.
         sleep_ms(100);
         // The `10x` series goes AFTER the whole `1/2` series, as stock orders it.
         //
         // This was v361's hypothesis for the cid: that `ereseller,101` defined a
         // second default context before `ims` was named and took cid 1. **v361
-        // REFUTED it** -- the reorder ran and the AID stayed 2. The hypothesis that
-        // survived is the one above: `resellermht` consuming an index. The order is
-        // kept anyway because it matches stock and costs nothing; it is no longer
-        // claimed to be the cause.
+        // REFUTED it** -- the reorder ran and the AID stayed 2. v362 refuted
+        // `resellermht` in the same way. The order is kept because it matches stock
+        // and costs nothing; it is no longer claimed to be the cause of the cid.
         //
         // The `10x` writes are credentials only (byte-exact); their attribute halves
         // stay unwritten because those bodies are unknown. See
