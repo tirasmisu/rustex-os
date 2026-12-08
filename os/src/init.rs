@@ -17757,17 +17757,27 @@ fn stage_iface(log: isize, lf: isize, name: &[u8], addr: &[u8; 16], prefix: u32,
 /// `max` answers, so a modem that spams the URC cannot hold the boot up.
 unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -> u32 {
     let mut answered = 0u32;
-    let mut waited = 0i64;
+    // Wall-clock deadline, NOT an accumulated count of poll timeouts.
+    //
+    // This loop used to advance `waited` only when poll timed out or read failed,
+    // so every chunk of modem traffic re-ran it without advancing the clock. The
+    // modem's URC stream is continuous, so `waited` could stay below `ms` forever
+    // and the function never returned. That is what stopped the bearer keeper on
+    // v350: `/proc/353/stat` showed state `R` with `stime` climbing (348 -> 359
+    // ticks in 20 s, utime only 12) while `/tmp/keeper.log` never reached round 2,
+    // and cid 2 stayed down because the round never got back to the top. A process
+    // blocked on io would have been state `S` with a flat `stime`; a pure userspace
+    // spin would have been all `utime`. Syscall-bound `R` is what a loop that keeps
+    // reading fresh data looks like.
+    let deadline = now_ms() + ms;
     let mut buf = [0u8; 256];
-    while waited < ms && answered < max {
+    while now_ms() < deadline && answered < max {
         let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
         if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200) <= 0 {
-            waited += 200;
             continue;
         }
         let got = read_fd(fd, &mut buf);
         if got <= 0 {
-            waited += 200;
             continue;
         }
         let hay = &buf[..got as usize];
@@ -24215,7 +24225,11 @@ unsafe fn wait_for_prompt(tty: isize, log: isize, fd: isize, ms: i64) -> bool {
     let mut tn = 0usize;
     let mut waited = 0i64;
     let mut heard = false;
-    while waited < ms {
+    // Wall-clock bound. `waited` below only advances when a poll times out or a
+    // read errors, so a continuous URC stream kept this loop running past `ms`
+    // forever. Same defect as `answer_eimspdis`, where it is measured on hardware.
+    let deadline = now_ms() + ms;
+    while now_ms() < deadline {
         let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
         if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
             waited += 100;
@@ -24293,7 +24307,9 @@ unsafe fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
     let mut waited = 0i64;
     let mut heard = false;
     let mut verdict = 0i32;
-    while waited < ms && verdict == 0 {
+    // Wall-clock bound; see `answer_eimspdis` and `wait_for_prompt`.
+    let deadline = now_ms() + ms;
+    while now_ms() < deadline && verdict == 0 {
         let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
         if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
             waited += 100;
