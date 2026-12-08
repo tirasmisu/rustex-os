@@ -137,18 +137,52 @@ so even stock's own write returns `ERROR` and stock ignores it.
 
 `AT+EAPNACT=1,"ims","ims",0` is byte-identical between stock and ours, yet stock gets
 AID 1 and we get AID 2. So the difference is **state in the modem's persistent
-APN/PDN table before `EAPNACT` runs** — i.e. which record occupies index 1.
+APN/PDN table before `EAPNACT` runs**.
+
+**The modem firmware names the decider.** From `md1img.img`:
+
+```text
+dataasst_send_eapninfo(): dataasst_search_pdn_tbl_by_apn() error!!
+dataasst_send_eapninfo(): dataasst_search_bearer_tbl_by_cid() error!!
+```
+
+`dataasst_search_pdn_tbl_by_apn()` searches the modem's PDN table **by APN name** and
+uses the matched record's index as the AID. So the AID is a property of *which record
+the modem matched* — nothing in our AT command sets it.
+
+Narrowed question: **which record does the modem match for the name `ims`, and why is
+it at index 2 rather than 1?**
 
 Concretely: does the table retain **residue from earlier builds** that `AT+EAPNSET`
-(the table clear) does not purge? If so, this needs no unknown strings and no code
-change — find the reset path. Also worth decoding: what `cause = 31` actually means
-(if it is "emergency PDN" rather than "bad cid", the target changes entirely).
+(the table clear) does not purge? If so this needs no unknown strings and no code
+change — find the reset path. Note `AT+EAPNSET` clears the *APN* table; it is not
+established that anything clears the *PDN* table, which is the one that matters here.
+
+Also worth decoding: what `cause = 31` actually means. If it is "emergency PDN"
+rather than "bad cid", the fourth field of `EPDN INFO` is the target instead — and
+that field is derived from the same matched record's type.
+
+## Recovering symbols from `libmtk-ril.so` (verified recipe)
+
+The RIL is stripped but carries an XZ-compressed mini-ELF; this yields **3,125 named
+symbols**, which is what makes it readable:
+
+```python
+import lzma
+d = open('libmtk-ril.so','rb').read()
+i = d.find(b'.gnu_debugdata')
+starts = [k for k in range(i, i+4096) if d[k:k+6] == b'\xfd7zXZ\x00']
+open('/tmp/dbg.elf','wb').write(lzma.decompress(d[starts[0]:]))
+```
+
+Then `nm --defined-only /tmp/dbg.elf`. Names come out like
+`_ZN21RmcDcCommonReqHandler10onMePdnActERKN7android2spI13RfxMclMessageEE`.
 
 ## Available ground-truth artifacts
 
 | Artifact | Contents |
 |---|---|
-| `libmtk-ril.so` | Stock RIL, stripped; `.gnu_debugdata` yields 3,125 symbols; armv7 |
+| `libmtk-ril.so` | Stock RIL, stripped; `.gnu_debugdata` yields **3,125 symbols** (verified — recipe below); armv7 |
 | `volte_imsm_93.bin` | Stock IMSM/IMSMMD — the daemon logging `AID=` |
 | `stock-logcat.txt` | 23,096-line capture of the original Android OS **running** |
 | `cccidump-stock-full.txt` | **Uncensored** AT dump of stock boot (logcat censors args to `***`) |

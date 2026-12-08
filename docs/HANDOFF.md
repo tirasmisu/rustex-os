@@ -107,21 +107,26 @@ follow.
 | Path | What it is |
 |---|---|
 | `os/src/init.rs` | **The whole OS.** ~25,000 lines. PID 1, console, modem bring-up, UI glue, charging. |
-| `fn ims_bringup` | The APN/IMS transaction (search `fn ims_bringup`, ~line 18592) |
-| `fn ims_keep` | Post-handover IMS keeper (~line 14776) |
-| `fn pdn_keeper` | Keeps the default data bearer up |
-| `fn eapnset_profile` / `eapn_build` / `EAPN_PARTS` | APN profile writes and the bisect |
-| `fn at_exchange_budget`, `fn at_once`, `fn at_io` | The three AT shapes (see §7 — this matters) |
+| `fn ims_bringup` | The APN/IMS transaction (~line 18610) |
+| `fn ims_keep` | Post-handover IMS keeper (~line 14796) |
+| `fn pdn_keeper` | Keeps the default data bearer up (~line 15082) |
+| `fn eapnset_profile` / `fn eapn_build` / `EAPN_PARTS` | APN profile writes and the bisect (~lines 12575 / 12525) |
+| `fn at_exchange_budget`, `fn at_once`, `fn at_io` | The three AT shapes (see §7 — this matters) (~lines 22942 / 20196 / 22726) |
 | `tools/mk-vNNN.sh` | One packaging script per build; newest is `mk-v361.sh` |
 | `build/boot_A.vNNN.img` | Flashable boot images |
 | `docs/MODEM-CALLS.md` | **7,200 lines of prior findings.** Long, but §13 is the live chapter. |
+
+**Line numbers drift** — they were correct for the tree at v361 (`637b4ec` onwards).
+Search by function name, not by line. The names above are stable; the numbers are
+convenience only. Note `modem_at_logged_buf` is where the v360 per-command fallback
+lives, and it must stay.
 | `docs/ARCHITECTURE.md`, `docs/STATUS.md` | System shape and status |
 
 ### Original-OS artifacts available (use these — they are the ground truth)
 
 | Artifact | Contents |
 |---|---|
-| `device-dump/vendor-lib/libmtk-ril.so` | Stock RIL. Stripped, but `.gnu_debugdata` yields 3,125 symbols. armv7. |
+| `device-dump/vendor-lib/libmtk-ril.so` | Stock RIL. Stripped, but `.gnu_debugdata` yields **3,125 symbols** (verified). armv7. Extraction recipe below. |
 | `device-dump/volte_imsm_93.bin` | Stock IMSM/IMSMMD daemon (the one logging `AID=`). |
 | `logs/stock-logcat.txt` | 23,096-line capture of the **original Android OS running**. Best single resource. |
 | `logs/cccidump-stock-full.txt` | **Uncensored** AT dump of stock boot. Stock's logcat censors AT args to `***`; this does not. |
@@ -132,6 +137,35 @@ follow.
 `/vendor/etc/init/hw/` (stock's service definitions and ordering for the IMS
 daemons) is *not* available. Any theory resting on stock's init ordering cannot be
 verified from what is here.
+
+#### Recovering symbols from `.gnu_debugdata` (verified recipe)
+
+`libmtk-ril.so` is stripped, but it carries an XZ-compressed mini-ELF section. This
+yields 3,125 named symbols, which is what makes the RIL readable at all:
+
+```python
+import lzma
+d = open('device-dump/vendor-lib/libmtk-ril.so','rb').read()
+i = d.find(b'.gnu_debugdata')
+starts = [k for k in range(i, i+4096) if d[k:k+6] == b'\xfd7zXZ\x00']   # xz magic
+open('/tmp/dbg.elf','wb').write(lzma.decompress(d[starts[0]:]))
+```
+
+Then `nm --defined-only /tmp/dbg.elf | wc -l` -> 3125, and names are available, e.g.
+`_ZN21RmcDcCommonReqHandler10onMePdnActERKN7android2spI13RfxMclMessageEE`.
+
+Also verified in `build/md1img.img` (the modem firmware):
+
+```text
+EPDN INFO: %d, %d, "%s", %d, %x, %x, %x, %x
+(%4d) dataasst_send_eapninfo(): Invalid argument!!
+(%4d) dataasst_send_eapninfo(): dataasst_search_bearer_tbl_by_cid() error!!
+(%4d) dataasst_send_eapninfo(): dataasst_search_pdn_tbl_by_apn() error!!
+```
+
+The format string confirms the first `%d` is the cid and the fourth `%d` (the 1-vs-0
+we see) is the emergency classification — both formatted **inside the modem**, not by
+the AP. The function names are the useful part: see §9.
 
 ---
 
@@ -313,26 +347,38 @@ attribute bodies.
 we send a byte-identical `AT+EAPNACT=1,"ims","ims",0`. Yet stock gets `AID=1` and we
 get `AID=2`.
 
-That means the difference is **state in the modem's persistent table before
-`EAPNACT` runs**, i.e. which record occupies index 1. Concretely worth investigating:
+**The modem firmware names the decider.** From `build/md1img.img`:
 
-1. **Which APN record owns index 1 in our table.** Our `10x` writes appear in the
-   transaction, and index 1 may be taken by a record stock writes *after* `ims`
-   (stock writes `ereseller,101` at 34.790, `ims,1` at 34.781 — stock's `ims` gets
-   its index before `ereseller,101` exists). v361 tested the AP-side order and it
-   did not change the AID — so the occupancy may be coming from an **earlier build's
-   residue** in NVRAM that `AT+EAPNSET` (the table clear) does not purge.
-2. **Whether a true table reset exists.** Look in `libmtk-ril.so` and `md1img` for
-   a clear/reset/format command beyond `AT+EAPNSET`. Also check whether the table
-   survives `CFUN=0/1`, `CFUN=4`, or an EF/NVRAM clear. If residue is the cause,
-   this is the fix and it needs no unknown bodies.
-3. **What `cause = 31` means.** Confirm it in the IMCB/IMSM disassembly or MTK
-   documentation. If it means "emergency PDN" rather than "wrong cid", the fourth
-   field of `EPDN INFO` (1 vs 0) becomes the target instead — and that field is
-   modem-side, derived from the APN record's type.
-4. **`interface_id=1`** in our `EIMSPDN_ACT_RSP` — stock does not log this hop at
-   all in the captured window. Worth understanding whether it indicates the modem
-   ran a second (wrong) interface.
+```text
+dataasst_send_eapninfo(): dataasst_search_pdn_tbl_by_apn() error!!
+dataasst_send_eapninfo(): dataasst_search_bearer_tbl_by_cid() error!!
+```
+
+`dataasst_search_pdn_tbl_by_apn()` is the lookup the modem performs when `EAPNACT`
+arrives: **it searches its PDN table by APN name** and uses the matching record's
+index as the AID. That is the function to understand. It means the AID is a property
+of *which record the modem's table matched*, not of anything in our AT command.
+
+So the question narrows to: **which record does the modem's PDN table match for the
+name `ims`, and why is that record at index 2 rather than index 1?**
+
+That makes the following the concrete lines of work:
+
+1. **Residue in the persistent table.** Our table may hold a record (from an earlier
+   build, or a duplicate `ims`) that sits at a lower index than the one stock ends up
+   with, or the `ims` record may simply have been inserted second. Search
+   `md1img.img` and `libmtk-ril.so` for every clear/reset/format/re-index command, and
+   test whether the table survives `CFUN=0/1`, `CFUN=4` or a modem restart. **This is
+   the highest-value lead because it needs no unknown APN bodies and no code change.**
+2. **Whether a true table reset exists at all.** `AT+EAPNSET` (bare) is only one clear
+   path. If the PDN table (as opposed to the APN table) has no clear command, residue
+   is permanent and must be addressed differently.
+3. **What `cause = 31` means.** Confirm it in `volte_imsm_93.bin` disassembly. If it
+   means "emergency PDN" rather than "wrong cid", the fourth field of `EPDN INFO`
+   becomes the target instead — and that field is derived from the matched record's
+   type, which points back at the same table.
+4. **`interface_id=1`** in our `EIMSPDN_ACT_RSP` — stock does not log this hop in the
+   captured window. Worth understanding whether it indicates a second (wrong) interface.
 
 **Do not** start by rewriting the RIL in Rust. The RIL is not in the failing path —
 `volte_imsm_93` is, and it is already running and already talking to the modem.
