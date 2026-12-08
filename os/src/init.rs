@@ -14754,7 +14754,11 @@ fn restore_default_pdn(fd: isize, log: isize) -> bool {
 const IMS_AP_SIDE_ACTIVATION: bool = false;
 
 fn ims_keep(fd: isize, log: isize) {
-    const IMS_CID: i32 = 2;
+    // v357: the IMS cid is the modem's to choose, and stock's own transcript shows
+    // it choosing 1 (`AT+CGACT: 0,0 / 1,1 / 2,0` right after `AT+EAPNACT=1,
+    // "ims","ims",0`). This constant is only used to READ state for reporting while
+    // `IMS_AP_SIDE_ACTIVATION` is false; it no longer drives any command.
+    const IMS_CID: i32 = 1;
     unsafe {
         // 0. Is cid 2 actually up? This is a read, so it is safe every round.
         let mut rep = [0u8; 640];
@@ -19217,64 +19221,46 @@ fn ims_bringup(fd: isize, log: isize) {
         // IMS -- see the long note at the EAPNACT call below for the measurement
         // that settles it.
         //
-        // cid 2 is not arbitrary: `+CGDCONT?` already lists `2,"IPV4V6","ims"` on
-        // this firmware, and cid 1 is the profile `EIAAPN` binds, which the comment
-        // below is right to protect.
+        // v357: DO NOT DEFINE A cid AT ALL.
         //
-        // PDP TYPE: IPV6 first, and this is measured, not stylistic. Stock's own
-        // IMS data call reports
+        // This block used to write `AT+CGDCONT=2,"IPV4V6","ims"` (IPV6 as a
+        // fallback) and its comment justified cid 2 by saying "`+CGDCONT?` already
+        // lists 2,"IPV4V6","ims" on this firmware" -- which is our OWN earlier
+        // write being cited as evidence for itself. The premise is also wrong:
+        // "cid 1 is the profile EIAAPN binds" does not match stock, whose own
+        // `AT+CGACT?` reads `0,0 / 1,1 / 2,0`, i.e. 0 is the inactive default and
+        // 1 is the IMS bearer.
         //
-        //     protocolType=1
-        //     addresses=[2600:381:ad6c:34b7:9254:13c5:b0b1:5818/64]
-        //     pcscf list number v4(0) v6(3)
+        // Stock never sends a CGDCONT for IMS. It sends `AT+EAPNACT=1,"ims","ims",0`
+        // and the MODEM allocates the lowest free context, answering
+        // `+CGEV: ME PDN ACT 1`. Disassembly of `libmtk-ril.so` agrees: the library
+        // contains no `AT+CGDCONT=<n>` or `AT+CGACT=<n>` write at all (the only
+        // CGDCONT strings are the `=?` capability query and the response parser),
+        // so the RIL never names a cid and cannot.
         //
-        // i.e. an IPv6-ONLY PDN: one address, zero IPv4 anchors. Ours requested
-        // IPV4V6 and, on v309/v310, was given a link-local and no global at all --
-        // 13 Router Solicitations over 60 s went unanswered (`/tmp/ra-trace`) while
-        // the internet bearer's IPv6 came up normally. Asking for the same PDP type
-        // stock asks for is the cheapest explanation left to test.
+        // We named 2, and we got 2. Measured on v355/v356: ours reports
+        // `EPDN INFO: 2, ...` where stock reports `EPDN INFO: 1, ...`.
         //
-        // The IPV4V6 form is kept as a fallback: if this firmware refuses IPV6 for
-        // cid 2 the previous behaviour is restored exactly, so the change cannot
-        // cost the bearer.
-        {
-            let mut r = [0u8; 96];
-            // Only add a CGDCONT row when the table has none for cid 2.
-            //
-            // The `ims` profile write above already creates that row, so this write
-            // added a SECOND definition of the same cid. Measured on the handset
-            // 2026-12-07, `AT+CGDCONT?` answered with both:
-            //   +CGDCONT: 2,"IPV6","ims","",,,,,,,,,,
-            //   +CGDCONT: 2,"IPV6","ims","",0,0,0,2,0,0,,0,1,0
-            // Two definitions of one context is not something to make a modem
-            // arbitrate; we cannot tell which of them EAPNACT used, and the bare one
-            // carries no request type, qci or flags at all.
+        // So the row is no longer written. With AP-side activation also off
+        // (`IMS_AP_SIDE_ACTIVATION`), nothing here pins the IMS context, and the
+        // modem is free to place it on cid 1 exactly as it does for stock. The
+        // reported table is still logged, because knowing what already exists is
+        // what makes the next boot diagnosable.
+        if IMS_AP_SIDE_ACTIVATION {
+            // Kept only for the flag-on path: log what the table already contains,
+            // and add a row only if nothing names the ims context.
             let mut pre = [0u8; 512];
-            let mut have_cid2 = false;
+            let mut have_row = false;
             if modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT?", &mut pre) > 0 {
-                have_cid2 = find_bytes(&pre, b"+CGDCONT: 2,").is_some();
+                have_row = find_bytes(&pre, b"\"ims\"").is_some()
+                    || find_bytes(&pre, b"+CGDCONT: 2,").is_some();
             }
-            if have_cid2 {
-                say(-1, log,
-                    "  ims: cid 2 already defined by the profile write, not adding a CGDCONT row\n");
-            } else {
+            if !have_row {
                 let mut r = [0u8; 96];
-                // Same family as the profile above: the modem's own literal asks for
-                // IPV4V6, and a row that disagrees with the profile EAPNACT reads is
-                // the inconsistency that produced a duplicate cid 2 in v329.
-                let rn =
-                    modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"", &mut r);
-                let ok6 = rn > 0
-                    && find_bytes(&r[..rn as usize], b"ERROR").is_none()
-                    && find_bytes(&r[..rn as usize], b"OK").is_some();
-                if !ok6 {
-                    say(-1, log, "  ims: CGDCONT IPV4V6 refused, falling back to IPV6\n");
-                    modem_at_logged(fd, log, lf, b"AT+CGDCONT=2,\"IPV6\",\"ims\"");
-                } else {
-                    say(-1, log,
-                        "  ims: CGDCONT cid 2 = IPV4V6 (no profile row existed)\n");
-                }
+                modem_at_logged_buf(fd, log, lf, b"AT+CGDCONT=2,\"IPV4V6\",\"ims\"", &mut r);
             }
+        } else {
+            say(-1, log, "  ims: cid left to the modem (no CGDCONT row written)\n");
         }
         sleep_ms(400);
         // EAPNACT FIRST, and this order is the whole point of v287.
@@ -20235,9 +20221,12 @@ static mut IMS_EIF_ID: i32 = -1;
 /// 0 is active afterwards -- the cid is not assumed, because with data on 0 the
 /// modem assigned the ims bearer cid 2 (`+CGEV: ME PDN ACT 2`).
 fn ims_ensure(log: isize, lf: isize) -> bool {
-    // The IMS cid is not a guess: `ims_bringup` writes `AT+CGDCONT=2,"IPV6","ims"`,
-    // so cid 2 is this project's IMS context on every boot.
-    const IMS_CID: i32 = 2;
+    // v357: the old comment here read "The IMS cid is not a guess: `ims_bringup`
+    // writes `AT+CGDCONT=2,...`" -- which was our own write being cited as evidence
+    // for itself. Stock never writes a CGDCONT for IMS and the modem puts it on
+    // cid 1 (`AT+CGACT: 0,0 / 1,1 / 2,0`). With AP-side activation off this
+    // constant only labels what is reported, so it follows stock.
+    const IMS_CID: i32 = 1;
     unsafe {
         // 0. Wait for the channel to actually carry a command.
         //
