@@ -23956,6 +23956,230 @@ unsafe fn modem_repair(log: isize) -> bool {
     done
 }
 
+/// One call-progress event, as rild's URC handler logged it.
+#[derive(Clone, Copy)]
+enum CallEv {
+    /// `+ECPI` message type: 130 call id assigned, 2 alerting, 6 connected,
+    /// 132 active, 133 released. 129 is not an end: v365 logged it ahead of the
+    /// IMS redial that then rang.
+    Ecpi(i32),
+    /// `+ESPEECH: <on>`: the modem opened (1) or closed (0) its speech path.
+    Speech(i32),
+}
+
+/// Byte length of `/tmp/logd.log`, i.e. where anything logged from now on starts.
+unsafe fn logd_len() -> usize {
+    let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
+    if fd < 0 {
+        return 0;
+    }
+    let end = sys3(SYS_LSEEK, fd as usize, 0, 2);
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    if end > 0 {
+        end as usize
+    } else {
+        0
+    }
+}
+
+/// Call events rild logged in `/tmp/logd.log` from `*pos` on, oldest first.
+/// `*pos` moves past the last complete line read, so each event is seen once.
+unsafe fn logd_call_events(pos: &mut usize, out: &mut [CallEv; 8]) -> usize {
+    let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
+    if fd < 0 {
+        return 0;
+    }
+    let mut n = 0usize;
+    let mut buf = [0u8; 4096];
+    loop {
+        sys3(SYS_LSEEK, fd as usize, *pos, 0);
+        let got = read_fd(fd, &mut buf);
+        if got <= 0 {
+            break;
+        }
+        let got = got as usize;
+        let mut done = 0usize;
+        let mut full = false;
+        let mut i = 0usize;
+        while i < got {
+            if buf[i] == b'\n' {
+                let line = &buf[done..i];
+                let mut v = [0i32; 2];
+                // The censored `< +ECPI=***` line carries nothing; the handler's
+                // `AT< +ECPI: <id>, <msg>, ...` copy does.
+                let ev = if ints_after(line, b"AT< +ECPI:", &mut v) >= 2 {
+                    Some(CallEv::Ecpi(v[1]))
+                } else if ints_after(line, b"< +ESPEECH:", &mut v) >= 1 {
+                    Some(CallEv::Speech(v[0]))
+                } else {
+                    None
+                };
+                if let Some(e) = ev {
+                    if n == out.len() {
+                        full = true;
+                        break;
+                    }
+                    out[n] = e;
+                    n += 1;
+                }
+                done = i + 1;
+            }
+            i += 1;
+        }
+        if done == 0 && got == buf.len() {
+            // A line longer than the buffer is none of ours.
+            done = got;
+        }
+        *pos += done;
+        if full || done == 0 || got < buf.len() {
+            break;
+        }
+    }
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    n
+}
+
+/// `call_hold` while rild runs: dial and hang up on `fd` (`atci1`) write-only, and
+/// follow the call through rild's own trace.
+///
+/// Nothing is read from `fd`. rild sends its own commands on that channel and its
+/// ATCI reader takes every reply there: on v365 our six `AT+CLCC` answers went to
+/// RIL_ATCI_READER, so the call was never seen, the audio never came up, and the
+/// 45 s timer hung up a call that had rung over VoLTE. A read here could equally
+/// take a reply rild is waiting for. Writes do reach the modem: that dial rang the
+/// far end, and our `ATH` released it (`OK` on rild's reader, then ECPI 133).
+unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8]) {
+    let mut pos = logd_len();
+    let mut dial = [0u8; 40];
+    let n = number.len();
+    dial[..3].copy_from_slice(b"ATD");
+    dial[3..3 + n].copy_from_slice(number);
+    dial[3 + n] = b';';
+    out2(tty, log, b"init: dialing ");
+    out2(tty, log, number);
+    out2(tty, log, b" (call state from rild's trace)\n");
+    at_put(fd, &dial[..4 + n]);
+
+    let started = now_ms();
+    let mut assigned = false;
+    let mut rang = false;
+    let mut ended = false;
+    let mut audio_on = false;
+    let mut answered_at = 0i64;
+    let mut minutes_reported = 0i64;
+    let mut evs = [CallEv::Speech(0); 8];
+    loop {
+        if exists(CALL_ABORT) {
+            out2(tty, log, b"init: hangup requested\n");
+            break;
+        }
+        sleep_ms(1_000);
+        let k = logd_call_events(&mut pos, &mut evs);
+        for e in &evs[..k] {
+            match *e {
+                CallEv::Ecpi(m) => {
+                    out2(tty, log, b"init: call progress ECPI ");
+                    put_dec(tty, m);
+                    if log >= 0 && log != tty {
+                        put_dec(log, m);
+                    }
+                    out2(tty, log, b"\n");
+                    match m {
+                        130 => assigned = true,
+                        2 => {
+                            assigned = true;
+                            rang = true;
+                        }
+                        6 | 132 => {
+                            assigned = true;
+                            rang = true;
+                            if answered_at == 0 {
+                                answered_at = now_ms();
+                            }
+                            if !audio_on {
+                                audio_on = true;
+                                speech_up(log);
+                            }
+                        }
+                        133 => ended = true,
+                        _ => {}
+                    }
+                }
+                // The modem's own word that the speech path is live; on v365 it
+                // came between alerting and connect, which carries the ringback.
+                CallEv::Speech(1) => {
+                    if !audio_on {
+                        audio_on = true;
+                        out2(tty, log, b"init: modem speech on (ESPEECH 1)\n");
+                        speech_up(log);
+                    }
+                }
+                CallEv::Speech(_) => {}
+            }
+        }
+        if ended {
+            out2(tty, log, b"init: the call ended\n");
+            break;
+        }
+        let waited = now_ms() - started;
+        if !assigned && waited > 45_000 {
+            out2(tty, log, b"init: dial never reached the network\n");
+            break;
+        }
+        // v365's dial, placed during the IMS bring-up, was held by the modem until
+        // registration finished and only then rang, so an assigned call gets longer.
+        if assigned && !rang && waited > 120_000 {
+            out2(tty, log, b"init: the network never rang the far end\n");
+            break;
+        }
+        let since = if answered_at > 0 { answered_at } else { started };
+        let secs = (now_ms() - since) / 1000;
+        if secs / 60 > minutes_reported {
+            minutes_reported = secs / 60;
+            out2(tty, log, b"init: call up ");
+            put_dec(tty, (secs / 60) as i32);
+            if log >= 0 && log != tty {
+                put_dec(log, (secs / 60) as i32);
+            }
+            out2(tty, log, b" min\n");
+        }
+        if secs > 7_200 {
+            out2(tty, log, b"init: call timed out\n");
+            break;
+        }
+    }
+
+    if !ended {
+        out2(tty, log, b"init: hanging up\n");
+        at_put(fd, b"ATH");
+        if assigned {
+            let t = now_ms();
+            let mut retried = false;
+            while !ended && now_ms() - t < 15_000 {
+                sleep_ms(1_000);
+                let k = logd_call_events(&mut pos, &mut evs);
+                for e in &evs[..k] {
+                    if let CallEv::Ecpi(133) = *e {
+                        ended = true;
+                    }
+                }
+                if !ended && !retried && now_ms() - t >= 3_000 {
+                    retried = true;
+                    at_put(fd, b"ATH");
+                }
+            }
+            if ended {
+                out2(tty, log, b"init: the call ended\n");
+            } else {
+                out2(tty, log, b"init: could not confirm the hangup\n");
+            }
+        }
+    }
+    if audio_on {
+        speech_down(log);
+    }
+}
+
 /// Dial a call the user placed, and stay on the line until it ends.
 ///
 /// `call_test` is a *test*: six polls and hang up, which is right when the point
@@ -23970,6 +24194,13 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
     let fd = open_at_retry();
     if fd < 0 {
         out2(tty, log, b"call: cannot open /dev/ttyC0\n");
+        return;
+    }
+    if proc_pid_named("mtkfusionrild") > 0 {
+        write_file_create(CALL_ACTIVE, b"1\n");
+        call_follow_rild(tty, log, fd, number);
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
         return;
     }
     // Stale URCs from boot so the state below belongs to this call.
