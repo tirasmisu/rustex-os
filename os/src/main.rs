@@ -70,7 +70,11 @@ pub const SYS_EXECVE: usize = 11;
 /// every unlink here returned -ENOSYS. chime.rs uses it to remove the WAV it
 /// stages for the vendor player, which is why those files piled up in /tmp.
 pub const SYS_UNLINKAT: usize = 328;
+/// getdents64 reads a directory's entries; chime.rs lists the ringtones with it.
+pub const SYS_GETDENTS64: usize = 217;
 pub const SYS_WAIT4: usize = 114;
+/// kill(2) is 37 on ARM EABI. chime.rs uses it to cut a ringtone short.
+pub const SYS_KILL: usize = 37;
 const CLOCK_REALTIME: usize = 0;
 const CLOCK_MONOTONIC: usize = 1;
 
@@ -87,6 +91,7 @@ pub const O_CREAT: usize = 0o100;
 pub const O_TRUNC: usize = 0o1000;
 pub const O_APPEND: usize = 0o2000;
 pub const O_CLOEXEC: usize = 0o2000000;
+pub const O_DIRECTORY: usize = 0o200000;
 
 const FBIOGET_VSCREENINFO: usize = 0x4600;
 const FBIOGET_FSCREENINFO: usize = 0x4602;
@@ -98,13 +103,26 @@ const MTKFB_TRIG_OVERLAY_OUT: usize = 0x4F01;
 // _IOW('O', 101, unsigned long). Kernel #11 has this. It aims the panel at a
 // page and clears that page, so the draw has to come after it.
 const MTKFB_META_RESTORE_SCREEN: usize = 0x4004_4F65;
+// mtkfb's private display power pair, _IO('O', 12) and _IO('O', 13). These are
+// the only userspace calls that reach primary_display_resume() /
+// primary_display_suspend() -- the fb0/blank node reaches them too, but writing
+// FB_BLANK_POWERDOWN (4) there reboots this kernel (docs/POWER.md, 2026-11-18),
+// so no code in this tree writes it. Both handlers are guarded against a second
+// call ("already sleep, skip"), which is why issuing them from here composes
+// with PID 1's nap instead of fighting it.
+const MTKFB_POWERON: usize = 0x4F0C;
+const MTKFB_POWEROFF: usize = 0x4F0D;
 
 fn cstr(s: &[u8]) -> *const u8 {
     s.as_ptr()
 }
 
 pub unsafe fn open(path: &[u8], flags: usize) -> isize {
-    sys4(SYS_OPENAT, (-100isize) as usize, cstr(path) as usize, flags, 0)
+    // 0o644, not 0: the mode argument applies when O_CREAT actually creates the
+    // file, and a created-as-0000 file is only reachable by root. The UI and
+    // init both run as root so nothing is broken today, but a settings file
+    // that nothing else can read is a trap for whatever reads it next.
+    sys4(SYS_OPENAT, (-100isize) as usize, cstr(path) as usize, flags, 0o644)
 }
 
 pub unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
@@ -290,23 +308,87 @@ struct InputEvent {
 const EV_KEY: u16 = 1;
 
 // Compiler/ABI support -------------------------------------------------------
+//
+// These are the crate-wide `memcpy`/`memset`/`bcmp` symbols: every
+// `copy_from_slice`, slice comparison and buffer clear in this binary compiles
+// to a call here. Their inner loop is therefore the price of every frame -- the
+// backdrop copy alone moves 307 KB -- and a byte-at-a-time loop costs roughly
+// four times the cycles of a word loop on this A53 (RUST-01/CPU-11).
+//
+// They also have to be exactly correct, because a wrong memcpy in a process with
+// no allocator is not a slow frame, it is memory corruption. So the shape is the
+// textbook one: a byte head that aligns the destination, a word body, a byte
+// tail. The destination is what gets aligned; the source may still be odd, so
+// the body loads go through `read_unaligned`, which lowers to a plain load and
+// is never widened into a multi-register access that would fault on an
+// unaligned address. Nothing reads past `n`: the head and tail consume bytes,
+// and the body consumes only whole words that fit.
+
+/// Machine word: 4 bytes on this target. Alignment equals size for `usize`.
+const WORD: usize = core::mem::size_of::<usize>();
 
 #[no_mangle]
 pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    let mut i = 0;
-    while i < n {
-        unsafe { *dst.add(i) = *src.add(i) };
-        i += 1;
+    unsafe {
+        let mut d = dst;
+        let mut s = src;
+        let mut left = n;
+        // Head: single bytes until a word store at `d` is aligned.
+        while left > 0 && (d as usize) & (WORD - 1) != 0 {
+            *d = *s;
+            d = d.add(1);
+            s = s.add(1);
+            left -= 1;
+        }
+        // Body: whole words. `d` is aligned here; `s` need not be.
+        while left >= WORD {
+            core::ptr::write_unaligned(
+                d as *mut usize,
+                core::ptr::read_unaligned(s as *const usize),
+            );
+            d = d.add(WORD);
+            s = s.add(WORD);
+            left -= WORD;
+        }
+        // Tail: fewer than WORD bytes remain.
+        while left > 0 {
+            *d = *s;
+            d = d.add(1);
+            s = s.add(1);
+            left -= 1;
+        }
     }
     dst
 }
 
 #[no_mangle]
 pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
-    let mut i = 0;
-    while i < n {
-        unsafe { *dst.add(i) = c as u8 };
-        i += 1;
+    unsafe {
+        let mut d = dst;
+        let mut left = n;
+        let byte = c as u8;
+        // Head to a word boundary, exactly as memcpy does.
+        while left > 0 && (d as usize) & (WORD - 1) != 0 {
+            *d = byte;
+            d = d.add(1);
+            left -= 1;
+        }
+        if left >= WORD {
+            // Splat the byte once. usize::MAX / 255 is 0x01010101 on arm32, so
+            // the multiply replicates it into every byte of the word; building
+            // that in the loop would cost four shifts and ors per word.
+            let word = (byte as usize).wrapping_mul(usize::MAX / 255);
+            while left >= WORD {
+                core::ptr::write_unaligned(d as *mut usize, word);
+                d = d.add(WORD);
+                left -= WORD;
+            }
+        }
+        while left > 0 {
+            *d = byte;
+            d = d.add(1);
+            left -= 1;
+        }
     }
     dst
 }
@@ -325,15 +407,37 @@ pub extern "C" fn rust_eh_personality() {}
 
 #[no_mangle]
 pub extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    let mut i = 0;
-    while i < n {
-        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
-        if x != y {
-            return x as i32 - y as i32;
+    unsafe {
+        let mut i = 0usize;
+        // Words first. Neither side needs a head: both loads are unaligned, and
+        // the only requirement is that a word read fits inside `n`.
+        while n - i >= WORD {
+            let x = core::ptr::read_unaligned(a.add(i) as *const usize);
+            let y = core::ptr::read_unaligned(b.add(i) as *const usize);
+            if x != y {
+                // Narrow to the first differing byte inside this word. Equality
+                // only needs the sign, but the old byte loop returned the byte
+                // difference and callers are allowed to have been relying on it.
+                let mut k = i;
+                while k < i + WORD {
+                    let (p, q) = (*a.add(k), *b.add(k));
+                    if p != q {
+                        return p as i32 - q as i32;
+                    }
+                    k += 1;
+                }
+            }
+            i += WORD;
         }
-        i += 1;
+        while i < n {
+            let (x, y) = (*a.add(i), *b.add(i));
+            if x != y {
+                return x as i32 - y as i32;
+            }
+            i += 1;
+        }
+        0
     }
-    0
 }
 
 
@@ -371,6 +475,14 @@ pub fn write_file(path: &[u8], data: &[u8]) -> bool {
     }
 }
 
+/// Remove a marker file, ignoring "it was not there". Used for the flags whose
+/// presence is the value (the silent chime, the awake marker).
+pub fn unlink_file(path: &[u8]) -> bool {
+    unsafe {
+        sys3(SYS_UNLINKAT, (-100isize) as usize, cstr(path) as usize, 0) == 0
+    }
+}
+
 /// Decimal i32 with a leading minus when negative. Returns the bytes written.
 pub fn fmt_i32(v: i32, buf: &mut [u8]) -> usize {
     let mut tmp = [0u8; 12];
@@ -405,7 +517,16 @@ pub fn fmt_i32(v: i32, buf: &mut [u8]) -> usize {
 /// is shut. Long enough to read the time, short enough that the backlight is not
 /// on all night. Closing the cover turns both panels off immediately; this is
 /// only the "I pressed a key with the phone closed" case.
+/// Marker the UI keeps while the main panel is lit, for PID 1's bearer keeper.
+/// Presence, not contents: absent means "nobody is looking".
+const AWAKE: &[u8] = b"/tmp/vx-awake\0";
+
 const LID_LIT_SECS: i64 = 10;
+
+/// One pass of the ringtone, then a gap. `ring.wav` is a 1.6 s two-tone burst,
+/// so this leaves about a second of silence between passes — a phone's cadence
+/// rather than a loop.
+const RING_PERIOD_MS: i64 = 2_600;
 
 /// How often the hinge pin is sampled, in milliseconds.
 ///
@@ -422,6 +543,52 @@ const LID_POLL_MS: i64 = 40;
 /// hinge is still read 5x a second, which is imperceptible on a flip phone, and
 /// the poll itself is a wakeup source we do not want running at 25 Hz forever.
 const IDLE_FAST_MS: i64 = 3_000;
+
+/// Orbit speed, in physics steps per second, independent of how often we paint.
+///
+/// This used to be implied by the frame rate: one step per painted frame in the
+/// fast mode and three in the throttled one. That only held the drift speed
+/// steady while both modes hit their nominal rate, which -- per the note below --
+/// they never did, so on the handset the fast mode had always run at whatever
+/// frame rate it could manage and the throttle was never reached at all.
+///
+/// Counting from elapsed milliseconds makes the speed a property of the clock
+/// rather than of the paint rate, so the paint rate can be changed for smoothness
+/// without that also changing how fast the orbs travel. It is kept at 30 steps a
+/// second because that is the temporal resolution the screen has, and temporal
+/// resolution *is* what reads as smoothness. The travel per step is what gets
+/// reduced instead (see ORBIT_NUM/ORBIT_DEN in ui.rs).
+const DRIFT_STEPS_PER_SEC: i64 = 30;
+
+/// Never advance the drift by more than this in one frame.
+///
+/// The accumulator below is fed elapsed wall time, so any stall -- a dark
+/// screen, a nap, a slow ADC read -- would otherwise land every missed step in a
+/// single frame and teleport the orbs across the screen. Capping it costs
+/// nothing visible: the drift resumes from where it was instead of jumping.
+const DRIFT_MAX_STEPS: i64 = 3;
+
+/// How long a page slide takes, in milliseconds.
+///
+/// 220 ms is about six painted frames at 30 fps: long enough to read as a slide
+/// rather than a cut, short enough that the key still feels answered. The slide
+/// costs one draw plus one band copy per frame, not two draws -- see the paint
+/// block for why that distinction is what makes it affordable at all.
+const SLIDE_MS: i64 = 220;
+
+/// A gap between painted frames longer than this was not animation.
+///
+/// The backdrop throttle counts *continuous* animation, not wall time since the
+/// last key, and this is the constant that draws the line. Boot is why: init
+/// spawns `/vortex` at the end of bring-up and immediately forks the eight-
+/// exec audio teardown, so the loop's first seconds run against a busy machine
+/// and drop frames. Charging those dropped frames to the three-second fast
+/// window is how the phone could arrive at the throttled rate without ever
+/// having shown the fast one -- and then a key press, which restarts the window,
+/// reads as "fixed by changing a menu setting". 250 ms is more than twice the
+/// slow period (100 ms), so a loop that is keeping up never trips it, and a gap
+/// that does trip it restarts the window from the next frame.
+const IDLE_STALL_MS: i64 = 250;
 
 /// Nothing has been touched for this long: drop the panel to DIM_LEVEL. The
 /// backlight is the largest power consumer we control, so dimming it after a
@@ -530,6 +697,36 @@ fn lid_shut() -> Option<bool> {
     lid_gpio()
 }
 
+/// Closing the cover ends a call that is already under way, the way a flip phone
+/// does.
+///
+/// Deliberately *not* an incoming call. The outer display exists to show a
+/// ringing call and let it be answered, so ending one here would decline it the
+/// instant the lid came down and that whole screen would be unreachable -- the
+/// user would never see who was calling without opening the phone. It keeps
+/// ringing and is answered by opening, or declined from the outer display's own
+/// key.
+///
+/// Dialing and Ringing are both outgoing: the number has been sent and the far
+/// end is being rung. Those end with the lid too, or a misdialed call keeps
+/// ringing with no way to stop it but opening the phone again.
+///
+/// One function for both lid paths (the sysfs poll and the HALL event) on
+/// purpose. They are separate code paths that set the same `shut` flag, and the
+/// event path is the one that normally runs -- a hang-up wired into only the
+/// poll would look like it worked in testing and never fire on a real close.
+fn end_call_on_close(call: &modem::CallState) -> bool {
+    let under_way = matches!(
+        call.phase,
+        Some(modem::Phase::Active) | Some(modem::Phase::Dialing) | Some(modem::Phase::Ringing)
+    );
+    if under_way {
+        let _ = modem::hangup();
+        ui_log(b"lid: shut ends the call\n");
+    }
+    under_way
+}
+
 /// Read the hinge pin straight out of the SoC.
 ///
 /// Why not the driver: `vortex_lid` needs `pinctrl-1` on the `hall` node and
@@ -620,7 +817,7 @@ fn read_starts_with(path: &[u8], prefix: &[u8]) -> bool {
 }
 
 
-fn sleep_ms(ms: i64) {
+pub fn sleep_ms(ms: i64) {
     #[repr(C)]
     struct Ts {
         sec: i32,
@@ -642,7 +839,7 @@ fn sleep_ms(ms: i64) {
 /// ticking even if the write-back to CLOCK_REALTIME was refused.
 static SEED_OFFSET: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(i64::MIN);
 
-fn monotonic() -> i64 {
+pub fn monotonic() -> i64 {
     #[repr(C)]
     #[derive(Default)]
     struct Ts {
@@ -975,7 +1172,7 @@ fn log_event(type_: u16, code: u16, value: i32) {
 /// Writes are O_APPEND and one per transition, not per frame: this must not
 /// become the thing that wears out the display loop. Overflow is handled by the
 /// file being truncated at startup, not by seeking to the end of a growing file.
-fn ui_log(s: &[u8]) {
+pub fn ui_log(s: &[u8]) {
     unsafe {
         let fd = open(b"/tmp/vortex-ui.log\0", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
         if fd < 0 {
@@ -986,7 +1183,20 @@ fn ui_log(s: &[u8]) {
     }
 }
 
-fn ui_log_num(v: i64) {
+/// Log a tag followed by the current millisecond count.
+///
+/// The hinge fixes came from guessing at timings twice and being wrong twice, so
+/// the transitions this file records carry their own timestamps. One close and
+/// one open on the handset then gives the dwell times directly, and any window
+/// can be set from the measurement instead of invented.
+pub fn ui_log_ms(tag: &[u8]) {
+    ui_log(tag);
+    ui_log(b" t=");
+    ui_log_num(now_ms());
+    ui_log(b"\n");
+}
+
+pub fn ui_log_num(v: i64) {
     let mut buf = [0u8; 24];
     let n = fmt_u64(v.max(0) as u64, &mut buf);
     ui_log(&buf[..n]);
@@ -1236,15 +1446,22 @@ pub unsafe extern "C" fn _start() -> ! {
     // Keypad, power and hall each register their own event node, and the
     // order is not fixed. Read every one that opened. The hinge state itself
     // comes from the lid driver, not from which node carried the event.
-    let event_paths: [&[u8]; 6] = [
+    //
+    // Eight, not six: the hall driver now registers a "HALL" input device of its
+    // own, and on a boot where the touch panel and the keypad both come up that
+    // lands past event5. A node that is not opened is a hinge that cannot wake
+    // the screen, which is exactly the bug this list is meant to avoid.
+    let event_paths: [&[u8]; 8] = [
         b"/dev/input/event0\0",
         b"/dev/input/event1\0",
         b"/dev/input/event2\0",
         b"/dev/input/event3\0",
         b"/dev/input/event4\0",
         b"/dev/input/event5\0",
+        b"/dev/input/event6\0",
+        b"/dev/input/event7\0",
     ];
-    let mut ev_fds = [-1isize; 6];
+    let mut ev_fds = [-1isize; 8];
     let mut nopen = 0usize;
     let mut ei = 0usize;
     while ei < event_paths.len() {
@@ -1301,7 +1518,25 @@ pub unsafe extern "C" fn _start() -> ! {
     // The level actually written to the backlight, so a steady state does not
     // rewrite it every pass.
     let mut panel_applied: i64 = -1;
+    // Whether the DSI/OVL have been told to stop (MTKFB_POWEROFF). Tracked
+    // rather than inferred from `want`, because an ioctl can fail: a false here
+    // makes the next pass try again, where a derived value would assume the
+    // display is down and leave it scanning a framebuffer nobody can see.
+    let mut panel_powered_down = false;
+    // Set when the state of the display engine is *unknown*, not when it is
+    // known to be down: a gap in this loop means PID 1 may have run its own
+    // POWEROFF/POWERON around a nap, and after that the hardware is not
+    // whatever we last commanded. Both ioctls are idempotent (POWER.md), so the
+    // safe response is to re-issue the one that matches `want` this pass --
+    // a redundant POWERON costs a resume() and a repaint, while a *missing*
+    // one is a black screen with the backlight on.
+    let mut panel_reassert = false;
     let mut screen = ScreenId::Home;
+    // Where BACK goes from SYSTEM / DISPLAY / LOG. They are opened either from
+    // the menu (so BACK returns to the menu) or from SETTINGS (BACK returns to
+    // SETTINGS) -- opening one from SETTINGS and being dropped at HOME loses the
+    // place you were working in.
+    let mut back_screen = ScreenId::Home;
     let mut sel: usize = 0;
     let mut skin = load_skin();
     let mut look = load_look();
@@ -1344,7 +1579,15 @@ pub unsafe extern "C" fn _start() -> ! {
     // row is a person insisting, not a pocket: see the key handler below.
     let mut lid_key_streak: u32 = 0;
     let mut lid_key_ms: i64 = 0;
-    let mut last_lid: i64 = -1;
+    // Separate key for the lid's call screen, so a call repaint and a clock
+    // repaint cannot cancel each other's invalidation.
+    let mut lid_call_key: i64 = -1;
+    // Whether `/tmp/vx-awake` currently exists, so the marker is written on the
+    // transition instead of every pass.
+    let mut awake_published = false;
+    // Set by a key event: the two hand-changed settings are re-read once, in the
+    // loop, instead of twice a second forever. See the refresh below.
+    let mut settings_stale = false;
     // The pin is read from /dev/mem, which cannot tell a settled pad from a
     // floating one, and a spurious read would blank the main screen mid-use.
     // A state has to be seen twice running before it is believed.
@@ -1355,9 +1598,74 @@ pub unsafe extern "C" fn _start() -> ! {
     // 0 made the phone look as if it had been untouched for the whole boot and
     // it dimmed on the first frame.
     let mut last_key_ms: i64 = now_ms();
+    // When the backdrop's own freshness clock started: the first frame that was
+    // actually painted, not when this process was forked. The two are not the
+    // same, and treating them as the same is what made the orbs stutter from
+    // boot while a key press cured it (see the throttle below).
+    //
+    // `last_key_ms` cannot serve here. It is the *idle timer's* baseline and has
+    // to start before the first pass because `screen_off` is derived from it; a
+    // zero there dimmed the panel on frame one (see the comment above). But
+    // everything between this line and the first paint is startup work: the
+    // 64-step seed, the first `read_status()` with its three PMIC ADC
+    // conversions, the first `draw_app`. Charging all of that to "the user has
+    // not touched the phone for three seconds" throttles the very first visible
+    // frame of a slow boot, and only a key press (which re-stamps the baseline)
+    // ever undoes it. 0 means "not started yet".
+    let mut anim_from_ms: i64 = 0;
+    // When the paint loop last completed a pass. A gap larger than a slow tick
+    // means the process was not scheduled -- see the resume check in the loop.
+    let mut last_pass_ms: i64 = 0;
+    // When a frame was last actually painted. The throttle below restarts its
+    // clock when this gap is too large, because a gap is not animation.
+    let mut last_paint_ms: i64 = 0;
+    // The drift clock. `drift_from_ms` is the last time the orb positions were
+    // advanced and `drift_acc` carries the sub-step remainder, so the orbit speed
+    // is derived from elapsed time (DRIFT_STEPS_PER_SEC) instead of from the paint
+    // rate. Without the carry, rounding to whole steps per frame would either
+    // lose or double-count time at every rate that is not an exact divisor.
+    let mut drift_from_ms: i64 = 0;
+    let mut drift_acc: i64 = 0;
+    // Page-slide state. `slide_active` runs the transition; `slide_dir` is +1 when
+    // the incoming page enters from the right (a forward move) and -1 when it
+    // enters from the left, so the two paging keys slide the way the hand expects
+    // instead of always using one direction.
+    let mut slide_active = false;
+    let mut slide_start_ms: i64 = 0;
+    // The pager's position, in 256ths of a screen, at the ends of the current
+    // transition: 0 is the clock page and 256 is the menu page. Both panes are
+    // drawn from this one number -- the clock at -p and the menu at (256 - p) --
+    // which is what keeps them exactly a screen apart at every frame instead of
+    // being two animations that have to be kept in step by hand.
+    let mut slide_p_from: i32 = 0;
+    let mut slide_p_to: i32 = 256;
     let mut sound_on = !chime::muted();
     // Which DISPLAY row the arrows act on: 0 brightness, 1 flip sound, 2 ringer.
     let mut disp_row = 0usize;
+    // The home screen's page: 0 is the clock and the apps, 1 is SETTINGS. Paging
+    // is by running off the end of the list -- down from the last app row, up
+    // from the first setting -- because that is what "moves along as we go down
+    // the screen" means with a five-way pad: no key is spent on a page key, and
+    // left/right stay free for the value of the lit row.
+    let mut hpage: usize = 0;
+    // Which SETTINGS row the keys act on. Separate from `sel` because the two
+    // lists are different lengths.
+    let mut set_row: usize = 0;
+    // The ringtone being auditioned from the SETTINGS page, so picking a tone
+    // can be heard instead of guessed.
+    let mut preview_pid: isize = 0;
+
+    // The call screen: which action is picked, the ringtone's player and its
+    // next pass, and whether a volume key has silenced this call's ring.
+    let mut call_sel: usize = 0;
+    let mut ring_pid: isize = 0;
+    let mut ring_next: i64 = 0;
+    let mut ring_silenced = false;
+    let mut was_ringing = false;
+    let mut was_in_call = false;
+    // When to put the audio path back after a flap sound, in ms. 0 = no flap
+    // sound is waiting for its amplifier to be switched off.
+    let mut chime_settle_at: i64 = 0;
 
     // Start the UI log fresh and record the state this process began in. A
     // stale log from a previous boot is worse than no log: it is the file someone
@@ -1385,6 +1693,46 @@ pub unsafe extern "C" fn _start() -> ! {
         // requiring two agreeing samples put the worst case at two seconds,
         // which reads as "it reacts eventually", not as responsive.
         let pt = now_ms();
+        // A gap in this loop's own clock means the process was not running: the
+        // SoC suspended (`idle auto`), or something stalled the loop for longer
+        // than a frame. Either way the glass is showing whatever it showed
+        // before the gap, and the diff the driver paints from is stale relative
+        // to it. Forget both, so this pass draws a whole frame.
+        //
+        // 1500 ms is comfortably more than any legitimate pass: the slowest
+        // tick here is a second, and one skipped pass is not a reason to repaint
+        // 307 KB.
+        if pt - last_pass_ms > 1_500 {
+            if last_pass_ms != 0 {
+                shown_sec = -1;
+                panel_dirty = true;
+                ui::invalidate_backdrop();
+                // The outer display is a separate panel with its own driver and
+                // its own shadow; it needs the same treatment or it comes back
+                // showing the frame from before the sleep.
+                lid_key = NO_LID_KEY;
+                lid_call_key = -1;
+                // PID 1 powered the main display down before the suspend and
+                // back up after it (MTKFB_POWEROFF/POWERON). POWERON runs
+                // primary_display_resume(), which re-initialises the panel, so
+                // neither the backlight level nor the scanout page is what we
+                // left them as. panel_applied and front are this process's
+                // beliefs, not the hardware's: clear them, or the backlight
+                // block below skips its write because "nothing changed" and the
+                // phone resumes with a correct frame behind a dark panel.
+                panel_applied = -1;
+                front = 0;
+                aimed = false;
+                // PID 1's resume leaves the engine *up*, even when the panel
+                // was dark before the nap -- so from here our POWEROFF cannot be
+                // assumed to still hold. Without this, a phone that naps with
+                // the glass dark comes back scanning 307 KB at 60 Hz behind an
+                // unlit LED until the next nap, which is the drain DISP-01
+                // exists to stop.
+                panel_reassert = true;
+            }
+        }
+        last_pass_ms = pt;
         // How long since the last key, and whether the panel should be lit.
         // LIT drives the animation, the repaint loop and the hinge rate; the
         // only thing that turns it off is the screen-off timer or the cover.
@@ -1396,10 +1744,174 @@ pub unsafe extern "C" fn _start() -> ! {
         // covered, and the sixty-second timer is what saves the battery.
         let covered = shut && lid_trusted;
         let lit = !covered && panel_on && !screen_off;
+
+        // Publish "somebody is looking at this phone" for PID 1's bearer keeper.
+        // That keeper is a repair loop, not a service: while the panel is dark
+        // and no call is up, nothing it does is useful, yet it polls the modem
+        // through a full AT round every 15 s -- all night, 240 rounds an hour,
+        // each one a baseband wakeup that keeps the modem out of its own idle
+        // state. It reads this marker to slow down instead. Written on the
+        // transition only, so this is two file operations per wake/sleep.
+        if lit != awake_published {
+            awake_published = lit;
+            if lit {
+                write_file(AWAKE, b"1\n");
+            } else {
+                unlink_file(AWAKE);
+            }
+        }
+
+        // ------------------------------------------------------------- the call
+        // init publishes the call child's state to a file, so the screen never
+        // has to ask the modem anything. The end is read from its timestamp: the
+        // file outlives the call, and "CALL ENDED" should be a glance, not a
+        // screen you have to dismiss.
+        let mut call = modem::call_state();
+        if let Some(ph) = call.phase {
+            if (ph == modem::Phase::Ended || ph == modem::Phase::Missed)
+                && monotonic() - call.since > 3
+            {
+                call.phase = None;
+            }
+        }
+        let call_live = call.phase.is_some();
+        if call_live != was_in_call {
+            was_in_call = call_live;
+            // Every call starts with END CALL selected, not whatever the last
+            // call left picked.
+            call_sel = 0;
+            if call_live {
+                ui_log(b"call: view up\n");
+            }
+        }
+        if call_live && !covered {
+            // A call keeps the panel awake: nobody wants it to blank mid-sentence,
+            // and an incoming call must bring the screen up by itself.
+            //
+            // The panel being up is not the same as the user being here, and
+            // this used to confuse the two: `last_key_ms = now_ms()` on every
+            // pass meant `idle_for` never grew for the whole call, which pinned
+            // the hinge poll at 40 ms (25 Hz, 90 000 wakeups an hour) and the
+            // frame gate at its "just touched" rate -- a full backdrop rebuild
+            // plus a 307 KB write, once a second, for a timer that displays
+            // whole seconds. Only a real key may refresh the baseline. What
+            // keeps the panel lit across the call now is the timer's own
+            // `!call_live` condition below, not a fake key every pass.
+            if !panel_on || screen_off || dimmed {
+                panel_on = true;
+                screen_off = false;
+                dimmed = false;
+                panel_dirty = true;
+                shown_sec = -1;
+            }
+        }
+
+        // --------------------------------------------------------- the ringtone
+        let ringing = call.phase == Some(modem::Phase::Incoming);
+        if ringing != was_ringing {
+            was_ringing = ringing;
+            if ringing {
+                // A new call gets its ring back even if the last one was
+                // silenced with the volume key.
+                ring_silenced = false;
+                ring_next = 0;
+                ui_log(b"call: incoming, ringing\n");
+            }
+        }
+        if ringing && !ring_silenced && ringer::mode() != ringer::SILENT {
+            if now_ms() >= ring_next {
+                ring_next = now_ms() + RING_PERIOD_MS;
+                if ringer::mode() == ringer::SOUND && !chime::muted() {
+                    // Only the player is stopped between passes: the loudspeaker
+                    // route stays up, because switching the amp off and on every
+                    // 2.6 s is a crackle, not a ring.
+                    chime::ring_stop(ring_pid);
+                    ring_pid = chime::ring_start();
+                    // The player is bounded now (vxplay arms its own SAR
+                    // deadline), so a wedged audio path shows up as "no player
+                    // started" rather than as a process that never exits. The
+                    // motor is still the fallback for a genuine failure, but it
+                    // is no longer papering over a hung player: the old comment
+                    // here claimed the playback PCM refused every format, which
+                    // was the symptom of a player stuck in write() -- it had
+                    // already opened the device, so its error was never about
+                    // formats.
+                    if ring_pid <= 0 {
+                        ringer::buzz(400);
+                    }
+                } else {
+                    ringer::buzz(600);
+                }
+            }
+        } else if ring_pid > 0 {
+            // Answered, declined or silent: stop this pass at once and put the
+            // earpiece route back, or the call would come up on the loudspeaker.
+            chime::ring_finish(ring_pid);
+            ring_pid = 0;
+        }
+
+        // A call owns the audio path. A ringtone being auditioned from SETTINGS
+        // must not still be playing under it -- and must not leave the
+        // loudspeaker route up for the call that just arrived.
+        if preview_pid > 0 && call.phase.is_some() {
+            chime::ring_finish(preview_pid);
+            preview_pid = 0;
+        }
+
+        // A held open is sounded here, once no close has contradicted it. A close
+        // is sounded from the edge itself (see `chime::flap_edge`), which is why
+        // this only ever returns true for an opening.
+        if chime::flap_tick(now_ms()) {
+            // Long enough to cover the route being built in the child (~eight
+            // tinymix execs) and the recording, then switch the amplifier off
+            // again. Too short a window cuts the tail off, and the amplifier's
+            // own switch-off is audible as a click.
+            chime_settle_at = now_ms() + 3_500;
+        }
+
+        // The flap sound ends, and the loudspeaker it played through is switched
+        // off again -- at its deadline, or sooner if a call has just taken the
+        // audio path (the chime route is a speaker route, and a call wants the
+        // earpiece). A ring or an auditioned tone owns the path itself, and
+        // tears its own route down, so theirs is not touched.
+        if chime_settle_at > 0 && (now_ms() >= chime_settle_at || call.phase.is_some()) {
+            chime_settle_at = 0;
+            if ring_pid <= 0 && preview_pid <= 0 {
+                chime::chime_route_off();
+            }
+        }
+
         // Hinge sampling: fast for a moment after a key (see IDLE_FAST_MS), and
-        // slow while the panel is off, where the next meaningful event is the
-        // cover opening and a fifth of a second is unnoticeable.
-        let lid_ms = if lit && idle_for < IDLE_FAST_MS { LID_POLL_MS } else { 200 };
+        // slow while the panel is off. A fifth of a second is unnoticeable when
+        // someone is looking; with the panel dark it is a wakeup per fifth of a
+        // second for the entire night, and a wakeup is what keeps the CPU from
+        // its deepest idle state. The HALL input node is a real edge detector:
+        // it reports the hinge the moment it moves and wakes poll() at once, so
+        // a wide ceiling here does not delay a flip at all -- it only bounds how
+        // often a *pad* fallback is re-read.
+        let dark_idle = !lit && !call_live;
+        // `!call_live` is on the fast branch as well as the dark one, because a
+        // call that arrives just after a key press -- answering it *is* a key
+        // press -- would otherwise sit at the fast hinge rate for three seconds
+        // and then drop, which is the same wakeup count by a slower route.
+        let lid_ms = if lit && idle_for < IDLE_FAST_MS && !call_live {
+            LID_POLL_MS
+        } else if dark_idle {
+            // Nothing is lit and no call is up: the only reason to wake is the
+            // hinge *pad* fallback, and the HALL input node reports a real
+            // movement as an edge that wakes poll() directly, so this ceiling
+            // only bounds how often a kernel without that node re-reads a pin.
+            // A second was 3,600 wakeups an hour for an unchanged value.
+            5_000
+        } else if call_live {
+            // A call is not activity, but it does not need the 200 ms lid tick
+            // either: the only thing on that screen that changes by itself is
+            // the elapsed seconds. A quarter second is four times the headroom
+            // the timer needs and a fifth of what a call used to wake at.
+            250
+        } else {
+            200
+        };
         // The HALL input node, when it exists, is the hardware's own edge
         // detector: it reports the hinge at the moment it moves. The pad read is
         // only a fallback for a kernel with no such node.
@@ -1444,10 +1956,10 @@ pub unsafe extern "C" fn _start() -> ! {
                     // Log every transition. Without this, "it did not wake" is
                     // guesswork: the next report can be answered from the file
                     // instead of from the phone's behaviour.
-                    ui_log(if shut {
-                        b"lid: shut\n"
+                    ui_log_ms(if shut {
+                        b"lid: shut"
                     } else {
-                        b"lid: open\n"
+                        b"lid: open"
                     });
                     if shut {
                         // The main panel is behind the cover now. Clearing every
@@ -1455,10 +1967,12 @@ pub unsafe extern "C" fn _start() -> ! {
                         // state it was in when it was closed.
                         dimmed = false;
                         screen_off = false;
-                        // Both panels off on close, as asked. The outer clock is
-                        // still one key press away: any key while shut lights it
-                        // for LID_LIT_SECS and nothing else.
-                        lit_until = 0;
+                        // The outer display comes on with the cover, the way it
+                        // does on the phone this one replaces: you close it and
+                        // the lid shows the time. It is not left lit -- it runs
+                        // for LID_LIT_SECS and then sleeps, which is also the
+                        // timeout a key press while shut gets.
+                        lit_until = now + LID_LIT_SECS;
                         lid_key = NO_LID_KEY;
                         panel_dirty = true;
                     } else {
@@ -1474,14 +1988,43 @@ pub unsafe extern "C" fn _start() -> ! {
                         lit_until = 0;
                         lid_key = NO_LID_KEY;
                     }
-                    chime::flap(shut);
+                    // Not during a call: the flap sound is a doorbell for an
+                    // idle phone, and on a live call it lands in the earpiece
+                    // over the far end. The driver has already settled the pad,
+                    // so this one edge is the whole gesture and the sound starts
+                    // from here.
+                    if !call_live && chime::flap_edge(shut) {
+                        // Long enough to cover the route being built in the
+                        // child (~eight tinymix execs) and the recording, then
+                        // switch the amplifier off again. Too short a window
+                        // cuts the tail off, and the amplifier's own switch-off
+                        // is audible as a click.
+                        chime_settle_at = now_ms() + 3_500;
+                    }
+                    // Closing the display ends a call that is under way (see
+                    // end_call_on_close for what is and is not included). After
+                    // the flap decision above, so a call ending here cannot
+                    // leave a doorbell chime playing into a dead line.
+                    if shut {
+                        end_call_on_close(&call);
+                    }
                 }
             }
         }
 
-        // Once a second: the settings that are only ever changed by hand.
-        if last_lid != now {
-            last_lid = now;
+        // Two settings that only ever change on a key press: whether the flap
+        // sound is muted, and the ringer mode. This used to re-read both files
+        // on every whole second -- 2 opens + reads + closes per pass, 7,200
+        // opens an hour, for values that nothing else in this tree writes (the
+        // console has no command for them and PID 1 only mentions the paths in
+        // a comment). The write sites already keep `sound_on` and
+        // `cached.ringer` in step (`set_ringer`, and the DISPLAY/SETTINGS key
+        // arms), so the re-read is only a check that the file took: that check
+        // now runs once after a key, which is the only thing that can change it.
+        // Reading back on failure still snaps the screen back, exactly as the
+        // per-second read did.
+        if settings_stale {
+            settings_stale = false;
             sound_on = !chime::muted();
             cached.ringer = ringer::mode();
         }
@@ -1502,7 +2045,11 @@ pub unsafe extern "C" fn _start() -> ! {
         // and sleeping, and pressing the cover open changed nothing.
         {
             let idle = now_ms() - last_key_ms;
-            if !covered {
+            // A call is deliberately not counted as input (WAKE-06), so without
+            // this the sixty-second timer would blank the panel mid-sentence:
+            // `idle` keeps growing for the whole call now. The call block above
+            // clears the latch on the way in; this stops the timer re-arming it.
+            if !covered && !call_live {
                 if !screen_off && idle >= SCREEN_OFF_MS {
                     screen_off = true;
                     panel_dirty = true;
@@ -1543,6 +2090,50 @@ pub unsafe extern "C" fn _start() -> ! {
             } else {
                 bright
             };
+
+            // DISP-01, DISABLED. Do not re-enable without a hardware test of the
+            // lid cycle.
+            //
+            // The idea is sound: a backlight of 0 is not a dark display, because
+            // this driver only turns the LED string off while the DBI engine keeps
+            // clocking 307 KB at ~60 Hz. Wiring the power pair in here would stop
+            // that whenever the glass is dark but the SoC is awake -- on a
+            // charger, during a call, before the first nap.
+            //
+            // It does not work, and the failure is the worst kind: on the lid
+            // cycle the panel comes back LIT AND GREY AND FROZEN. `MTKFB_POWERON`
+            // runs primary_display_resume(), which tears the panel down and
+            // rebuilds it; the display then needs to be re-aimed the way boot aims
+            // it, and that re-aim lives in the `!flip_ok` branch below, so on this
+            // handset (where the flip ioctl exists) it never runs. A resumed panel
+            // that is never re-aimed scans whatever it was left pointed at, and
+            // `aimed = false` does nothing to help because nothing reads it.
+            //
+            // The nap path in PID 1 does not have this problem: display_power()
+            // brackets the whole device suspend and the UI rebuilds its state from
+            // the >1500 ms gap afterwards. So the large standby win is still
+            // banked, and what is given up here is only the awake-with-glass-dark
+            // case. That is the right trade while the alternative is a phone that
+            // cannot be woken by opening it.
+            //
+            // To bring it back: after POWERON, re-run the META_RESTORE_SCREEN aim
+            // exactly as the boot sequence does (var.activate = 0, yoffset =
+            // back * h) regardless of flip_ok, then draw and commit, and test that
+            // one lid cycle end to end before trusting it.
+            if false && want != 0 && (panel_powered_down || panel_reassert) {
+                if sys3(SYS_IOCTL, fb_fd as usize, MTKFB_POWERON, 0) == 0 {
+                    panel_powered_down = false;
+                    // Same reset as the nap resume above, for the same reason:
+                    // the panel was torn down and rebuilt, so the scanout page
+                    // and the cached frame are beliefs about hardware that no
+                    // longer holds them.
+                    front = 0;
+                    aimed = false;
+                    shown_sec = -1;
+                    ui::invalidate_backdrop();
+                }
+            }
+
             if want != panel_applied {
                 if write_int(b"/sys/class/leds/lcd-backlight/brightness\0", want) {
                     panel_applied = want;
@@ -1574,9 +2165,39 @@ pub unsafe extern "C" fn _start() -> ! {
                 panel_dirty = false;
                 shown_sec = -1;
             }
+
+            // The other edge, also disabled with the block above: once the LED is
+            // down, stop the engine too. After the backlight, never before, or the
+            // panel loses its frame while still lit and the dark-to-black
+            // transition flashes.
+            //
+            // Left wired but unreachable, so re-enabling DISP-01 is a one-line
+            // change rather than a rewrite. `panel_powered_down` therefore stays
+            // false, which is what it must be if the engine was never stopped --
+            // claiming otherwise would make the POWERON above the thing that gets
+            // skipped, and a skipped POWERON is a dark panel.
+            if false && want == 0 && (!panel_powered_down || panel_reassert) {
+                if sys3(SYS_IOCTL, fb_fd as usize, MTKFB_POWEROFF, 0) == 0 {
+                    panel_powered_down = true;
+                }
+            }
+            // One re-assertion per gap is enough. A failed ioctl is not lost by
+            // clearing this: the matching `panel_powered_down` value is left
+            // unchanged on failure, so the next pass takes the same branch on
+            // the strength of the state variable alone.
+            panel_reassert = false;
         }
 
-        if last_meta < 0 || now - last_meta >= 15 {
+        // How often the phone's own numbers (pack voltage, capacity, signal) are
+        // re-read. Each read is a sysfs file and two of them are PMIC ADC
+        // channels, so this is not free -- but it is only *visible* when
+        // something is lit: the main panel, or the outer display inside its
+        // LID_LIT_SECS window after a close. With both dark there is no reader,
+        // and a minute is the coarsest interval that still leaves a correct
+        // number on screen the moment either one comes back.
+        let showing = lit || (shut && now < lit_until);
+        let meta_every = if showing { 15 } else { 60 };
+        if last_meta < 0 || now - last_meta >= meta_every {
             cached = read_status();
             last_meta = now;
             // Keep a wall-clock copy outside the RTC, so a boot where neither
@@ -1615,28 +2236,131 @@ pub unsafe extern "C" fn _start() -> ! {
         // freeze that looked broken: a still backdrop behind a lit backlight.
         // The power saving it was reaching for now comes from turning the panel
         // off entirely at SCREEN_OFF_MS, which is both cheaper and obvious.
-        let animating = skin == Skin::Liquid && lit && screen == ScreenId::Home;
+        //
+        // It is throttled rather than stopped, because the two failures are not
+        // symmetric: stopping reads as a frozen phone, while painting slower
+        // reads as a calmer one. A touched screen runs at ~30 fps; three seconds
+        // after the last touch it drops to ~10 fps, which cuts the single most
+        // expensive thing in this loop (a full backdrop rebuild plus a 307 KB
+        // framebuffer write) to a third while the orbs keep drifting. The drift
+        // speed is preserved by stepping them three times per painted frame
+        // instead of once; only the paint rate changes.
+        //
+        // "Three seconds after the last touch" has to mean the last touch *or*
+        // the first frame, whichever is later. Keyed to `last_key_ms` alone the
+        // clock starts when this process is forked, so a boot -- which supplies
+        // no key at all -- spends its whole fast window on startup work and the
+        // first frame a person actually sees is already the throttled one. Then
+        // the first key press re-stamps the baseline and the motion "fixes
+        // itself", which is the reported asymmetry exactly.
+        // A call is excluded even though the call screen is drawn over HOME: it
+        // shows whole seconds and its own key, so it needs one repaint a second,
+        // not a metaball field rebuilt ten times a second underneath a panel
+        // nobody is looking past. Freezing the backdrop also lets the cached
+        // layer be reused (set_backdrop_static below), which is the same saving
+        // the static screens get.
+        let animating = skin == Skin::Liquid && lit && screen == ScreenId::Home
+            && !call_live
+            // A slide repaints on its own clock below. Leaving the orb animation
+            // on as well would rebuild the backdrop between the two pages on
+            // every transition frame, which is the one cost that does not fit in
+            // a 33 ms period alongside the draw itself.
+            && !slide_active;
         ui::set_backdrop_static(!animating);
+        // The clock starts at the first frame, not at process start, and it
+        // restarts whenever the loop stops keeping up. Both halves matter: the
+        // first is the boot frame this function can see (the loop is at the end
+        // of bring-up, and the frame before it may already be old), and the
+        // second keeps a stalled pass -- the eight-exec audio teardown, a slow
+        // ADC read, a deschedule -- from spending a fast window the user never
+        // got to see. Only a completely regular three seconds throttles.
+        if anim_from_ms == 0
+            || last_paint_ms == 0
+            || pt - last_paint_ms > IDLE_STALL_MS
+        {
+            anim_from_ms = pt;
+        }
+        let fresh_from = if last_key_ms > anim_from_ms { last_key_ms } else { anim_from_ms };
+        let anim_idle = pt - fresh_from;
+        let anim_slow = anim_idle >= IDLE_FAST_MS && !cached.charging;
+        // The paint period.
+        //
+        // 33 ms is the fast mode: 30 fps, the temporal resolution this backdrop is
+        // designed around and the rate the motion looked right at. It is also
+        // exactly one drift step per pass at DRIFT_STEPS_PER_SEC, so the common
+        // case is one physics step and one paint.
+        //
+        // 50 ms (20 fps) is the throttled mode. v387 shipped 100 ms (10 fps) here,
+        // and 10 distinct positions a second is below the point where slow drift
+        // reads as motion -- that is what "then it starts lagging" was. 50 ms is a
+        // third fewer paints than the fast mode while staying on the smooth side
+        // of that edge. The *speed* is unchanged between the modes: the drift
+        // accumulator carries the remainder, so a 20 fps pass steps once or twice
+        // and still advances 30 steps a second.
+        let anim_period: i64 = if anim_slow && !slide_active { 50 } else { 33 };
 
-        // The frame clock. While animating it advances ~30x a second. A static
+        // Charging is excluded from the throttle above. A phone on a cable is not
+        // paying for those frames out of a 2946 mAh pack, so there is nothing to
+        // buy by making the screen worse -- and "do not degrade the experience to
+        // save power that is not being spent" is the whole brief.
+
+        // The frame clock for the screens that are *not* animating. A static
         // screen ticks once a second for the first few seconds after a key (so
         // it feels live) and then once a minute, because the only thing on those
         // screens that changes on its own is HH:MM.
         //
         // LOG is exempt: it shows the init log and the point of that screen is
-        // to watch it change, so it keeps the one-second tick.
-        let frame = if animating {
-            now_ms() / 33
-        } else if screen == ScreenId::Log || idle_for < IDLE_FAST_MS {
+        // to watch it change, so it keeps the one-second tick. A live call is
+        // exempt for the same reason: its screen draws MM:SS, and with the
+        // throttle clock no longer reset by the call it would otherwise fall to
+        // `now / 60` and display a timer that only moves once a minute.
+        // `animating` is exempt from the gate. The loop period *is* the frame
+        // period (see `wait` at the bottom of the loop), so every completed pass
+        // is already a new frame at the intended rate. A time-derived gate on
+        // top of that was the second half of the stutter: with the gate and the
+        // loop period the same order, any jitter -- one pass running 40 ms --
+        // put two passes in one gate bucket, that pass dropped its paint, and
+        // the frame was replaced twice as late. Rate is enforced by the sleep
+        // deadline, not by comparing two clocks that drift against each other.
+        let frame = if animating || slide_active {
+            now_ms() / anim_period
+        } else if screen == ScreenId::Log || call_live || idle_for < IDLE_FAST_MS {
             now
         } else {
             now / 60
         };
-        if lit && frame != shown_sec {
+        if lit && (animating || slide_active || frame != shown_sec) {
             shown_sec = frame;
+            last_paint_ms = pt;
             if animating {
                 unsafe { WAVE = (now_ms() / 22 % 256) as i32; }
-                step_blobs(w as i32, h as i32);
+                // Advance the drift by however much time passed, not by one step
+                // per painted frame. The remainder is carried in `drift_acc`, so
+                // the orbit speed is exactly DRIFT_STEPS_PER_SEC whatever the
+                // paint rate is doing -- which is what keeps the throttle from
+                // also changing how fast the orbs travel.
+                //
+                // `drift_from_ms` is 0 on the first animated frame and after a
+                // screen change, so the first frame advances nothing rather than
+                // converting the whole idle period into motion.
+                let elapsed = if drift_from_ms == 0 { 0 } else { (pt - drift_from_ms).clamp(0, 1000) };
+                drift_from_ms = pt;
+                drift_acc += elapsed * DRIFT_STEPS_PER_SEC;
+                let mut steps = drift_acc / 1000;
+                drift_acc -= steps * 1000;
+                if steps > DRIFT_MAX_STEPS {
+                    // A real stall. Drop the debt instead of paying it back.
+                    steps = DRIFT_MAX_STEPS;
+                    drift_acc = 0;
+                }
+                for _ in 0..steps {
+                    step_blobs(w as i32, h as i32);
+                }
+            } else {
+                // Not animating: forget the clock so the first animated frame
+                // after this one starts from zero instead of from a stale time.
+                drift_from_ms = 0;
+                drift_acc = 0;
             }
             // On SYSTEM the strip under the actions is the modem's own report:
             // it is the one screen where "why is there no signal" is the
@@ -1647,21 +2371,63 @@ pub unsafe extern "C" fn _start() -> ! {
             } else {
                 note
             };
+            // ---- the page slide -------------------------------------------
+            // One number drives both panes. `p` is the pager's position in
+            // 256ths of a screen: 0 is the clock page fully shown, 256 is the
+            // menu page. The clock is drawn at -p and the menu at (256 - p), so
+            // they are always exactly one screen apart and cross in lockstep --
+            // the clock leaving left while the menu arrives from the right.
+            //
+            // What does not move is the backdrop (the discs are painted once,
+            // before this) and the status bar (drawn inside draw_app, unoffset).
+            // The two panes travel over a fixed surface, which is what was asked
+            // for, and neither of them is ever composited over the other.
+            let mut p: i32 = if hpage == 0 { 0 } else { 256 };
+            if slide_active {
+                let t = ((now_ms() - slide_start_ms) * 256 / SLIDE_MS).clamp(0, 256);
+                // Ease out: most of the travel happens early and it settles into
+                // place. A linear slide of this length reads as mechanical. It
+                // is used in both directions, so opening and closing feel like
+                // the same gesture rather than being mirrored.
+                let e = 256 - ((256 - t) * (256 - t) / 256);
+                if t >= 256 {
+                    slide_active = false;
+                } else {
+                    p = slide_p_from + (slide_p_to - slide_p_from) * (e as i32) / 256;
+                }
+            }
+            let wpx = w as i32;
+            let clock_off = -(p * wpx / 256);
+            let menu_off = wpx - (p * wpx / 256);
             draw_app(
                 &sc,
                 &cached,
                 screen,
                 sel,
+                hpage,
+                set_row,
                 bright,
                 &number[..nlen],
                 shown_note,
                 skin,
                 sys_row,
-                if screen == ScreenId::System { look_preview } else { look },
+                if screen == ScreenId::System {
+                    look_preview
+                } else if screen == ScreenId::Home && hpage == 1 {
+                    // The SETTINGS page shows the pending colour, not the saved
+                    // one, or the row would not change as it is stepped.
+                    look_preview
+                } else {
+                    look
+                },
                 sound_on,
                 disp_row,
                 read_log(&mut LOG_BUF),
                 log_scroll,
+                &call,
+                call_sel,
+                clock_off,
+                menu_off,
             );
             let back = if flip_ok {
                 (front + 1) % pages
@@ -1710,29 +2476,59 @@ pub unsafe extern "C" fn _start() -> ! {
         // Minute resolution is all it needs, plus a repaint when battery,
         // charging or registration changes. The driver sends only the pixels
         // that differ, so this is ~9 ms, not 450.
-        let awake = shut && (LID_STAY_ON || now < lit_until);
+        let awake = shut && (LID_STAY_ON || now < lit_until || call_live);
         if awake && lid.available() {
             // The driver refuses frames while blanked, so power on first.
             if !lid_powered {
                 lid_powered = true;
                 lid.sleep(false);
             }
-            let epoch = now + tz_offset_minutes() * 60;
-            let days = if epoch >= 0 {
-                epoch / 86400
+            if call_live {
+                // A call on the outer display: who, how long, and whether the
+                // microphone or the loudspeaker is on. Its own key so the clock
+                // below cannot paint over it.
+                let ph = call.phase.unwrap_or(modem::Phase::Active);
+                let code = match ph {
+                    modem::Phase::Incoming => 0i64,
+                    modem::Phase::Dialing => 1,
+                    modem::Phase::Ringing => 2,
+                    modem::Phase::Active => 3,
+                    modem::Phase::Ended => 4,
+                    modem::Phase::Missed => 5,
+                };
+                let secs = (monotonic() - call.since).max(0);
+                let mut nh = 0i64;
+                for &b in call.number[..call.nlen].iter() {
+                    nh = nh * 31 + b as i64;
+                }
+                let key = (code << 40)
+                    ^ (secs.min(9_999) << 20)
+                    ^ nh
+                    ^ (((call.mute as i64) << 9) | ((call.speaker as i64) << 8));
+                if key != lid_call_key {
+                    lid_call_key = key;
+                    sub::render_call(code as u8, &call.number[..call.nlen], secs,
+                                     call.mute, call.speaker);
+                    lid.present();
+                }
             } else {
-                (epoch - 86399) / 86400
-            };
-            let key = (cached.hour as i64, cached.min as i64, cached.batt,
-                       cached.charging, cached.csq as i64, cached.registered,
-                       cached.ringer);
-            if key != lid_key {
-                lid_key = key;
-                sub::render(cached.hour, cached.min, cached.month, cached.day,
-                            (days + 4).rem_euclid(7), cached.batt,
-                            cached.charging, cached.csq, cached.registered,
-                            cached.ringer);
-                lid.present();
+                let epoch = now + tz_offset_minutes() * 60;
+                let days = if epoch >= 0 {
+                    epoch / 86400
+                } else {
+                    (epoch - 86399) / 86400
+                };
+                let key = (cached.hour as i64, cached.min as i64, cached.batt,
+                           cached.charging, cached.csq as i64, cached.registered,
+                           cached.ringer);
+                if key != lid_key {
+                    lid_key = key;
+                    sub::render(cached.hour, cached.min, cached.month, cached.day,
+                                (days + 4).rem_euclid(7), cached.batt,
+                                cached.charging, cached.csq, cached.registered,
+                                cached.ringer);
+                    lid.present();
+                }
             }
         }
         if !awake && lid_powered {
@@ -1744,12 +2540,13 @@ pub unsafe extern "C" fn _start() -> ! {
             }
             lid_powered = false;
             lid_key = NO_LID_KEY;
+            lid_call_key = -1;
         }
 
         // Keys. Drain every input node that opened. A code with no binding is
         // ignored: exiting here used to make menu, power, star and pound look
         // like a crash.
-        let mut pfds = [PollFd { fd: -1, events: 1, revents: 0 }; 6];
+        let mut pfds = [PollFd { fd: -1, events: 1, revents: 0 }; 8];
         let mut slot = 0usize;
         while slot < nopen {
             pfds[slot] = PollFd { fd: ev_fds[slot] as i32, events: 1, revents: 0 };
@@ -1759,12 +2556,43 @@ pub unsafe extern "C" fn _start() -> ! {
         // rarely as the paint loop wakes -- 200 ms on the non-Liquid skins --
         // and the fast tick above would be pointless.
         //
-        // The Liquid skin animates, so it wants ~33 fps while you are using it.
-        // Sleep until the next frame is due, or the lid tick, whichever is
-        // sooner. This has to match `animating`: a 30 ms frame with a 200 ms
-        // sleep would animate at 5 fps and look broken.
-        let wait = if animating { 30 } else { 200 };
-        let wait: usize = (wait as i64).min(lid_ms) as usize;
+        // The Liquid skin animates, so it wants ~30 fps while you are using it.
+        // Sleep until the next frame is *due*, or the lid tick, whichever is
+        // sooner. That distinction is the whole frame-rate bug: sleeping a full
+        // `anim_period` here starts the next pass a period after this one
+        // finished, so the achieved period was always `period + frame cost`.
+        // Even a free frame could not reach 10 fps that way: the sleep alone was
+        // 100 ms against a 100 ms gate, so every pass was late by its own work
+        // and the mode ran a step short of its own rate. The fast path had the
+        // same defect (a 30 ms sleep against a 33 ms period), which is why the
+        // "30 fps" and "10 fps" modes were really ~20 and ~8 on the handset, and
+        // the drop between them is what a user sees as lag. Waiting for the
+        // boundary makes the achieved period the nominal one whenever the frame
+        // fits inside it, and degrades to back-to-back painting (1 ms) when it
+        // does not, rather than skipping a whole period.
+        //
+        // With the panel dark there is nothing to paint and nobody to paint it
+        // for, and this used to still wake five times a second all night, then
+        // once a second. A key press or a hinge edge wakes poll() directly, so
+        // the only thing the ceiling bounds is a sysfs re-read: five seconds is
+        // 720 wakeups an hour instead of 3,600, and neither is perceptible.
+        //
+        // The same is true with the panel *lit* and nothing animating. A screen
+        // that is not the backdrop is repainted when the minute rolls over
+        // (`now / 60`) or on input, not on a 5 Hz tick, so the 200 ms that used
+        // to sit here bought nothing and cost 18,000 wake-ups an hour -- the
+        // one part of "battery in use" that was pure waste. Input still lands
+        // at once, because the poll set holds the input and hinge descriptors.
+        let wait = if animating || slide_active {
+            let due = (pt / anim_period + 1) * anim_period;
+            (due - now_ms()).clamp(1, anim_period)
+        } else {
+            5_000
+        };
+        let wait: usize = (wait as i64)
+            .min(lid_ms)
+            .min(chime::flap_due_in(now_ms()))
+            .max(1) as usize;
         let ready = sys3(SYS_POLL, pfds.as_mut_ptr() as usize, nopen, wait);
         if ready > 0 {
             let mut slot = 0;
@@ -1782,6 +2610,11 @@ pub unsafe extern "C" fn _start() -> ! {
                     break;                }
                 if ev.type_ == EV_KEY {
                     last_key_ms = now_ms();
+                    // A key is the only thing that can change the flap-sound
+                    // switch or the ringer mode, including the keys handled
+                    // further down: refresh those two from their files on the
+                    // next pass instead of on a 1 Hz timer.
+                    settings_stale = true;
                     // Any key wakes the light. The value is applied by the single
                     // backlight block further down, from state, so this only
                     // clears the latches -- there is no code path where a key
@@ -1803,18 +2636,19 @@ pub unsafe extern "C" fn _start() -> ! {
                         let s = ev.code == 56;
                         if ev.value == 1 && s != shut {
                             shut = s;
-                            ui_log(if shut {
-                                b"lid(ev): shut\n"
-                            } else {
-                                b"lid(ev): open\n"
-                            });
+                    ui_log_ms(if shut {
+                        b"lid(ev): shut"
+                    } else {
+                        b"lid(ev): open"
+                    });
                             if shut {
                                 // Main panel is behind the cover. Clearing the
                                 // off-latches here is what makes opening always
-                                // light it again.
+                                // light it again, and the outer clock gets the
+                                // same lit window a close gives it.
                                 dimmed = false;
                                 screen_off = false;
-                                lit_until = 0;
+                                lit_until = now + LID_LIT_SECS;
                                 panel_dirty = true;
                             } else {
                                 // Opening wakes the phone and restarts the idle
@@ -1828,9 +2662,122 @@ pub unsafe extern "C" fn _start() -> ! {
                             }
                             lid_key = NO_LID_KEY;
                             shown_sec = -1;
-                            chime::flap(shut);
+                            // The sound starts on this edge; the driver has
+                            // already settled the pad. See the sysfs path above.
+                            if !call_live && chime::flap_edge(shut) {
+                                chime_settle_at = now_ms() + 3_500;
+                            }
+                            // Same rule as the sysfs path: a close ends a call
+                            // that is under way. This is the path that actually
+                            // runs on this handset, so leaving it out would make
+                            // the feature appear not to work at all.
+                            if shut {
+                                end_call_on_close(&call);
+                            }
                         }
                         continue;
+                    }
+                    // A live call owns the keypad. This has to sit before the
+                    // dark-panel wake and the shut-cover handling below: the red
+                    // key must end the call rather than blank the glass, and a
+                    // call has to be answerable whatever the hinge says.
+                    if ev.value == 1 && call_live {
+                        panel_on = true;
+                        screen_off = false;
+                        dimmed = false;
+                        last_key_ms = now_ms();
+                        panel_dirty = true;
+                        shown_sec = -1;
+                        let incoming = call.phase == Some(modem::Phase::Incoming);
+                        let mut used = true;
+                        if incoming {
+                            match ev.code {
+                                // Green, OK, menu and the soft keys answer.
+                                231 | 139 | 28 | 232 | 352 | 353 => {
+                                    let _ = modem::answer();
+                                }
+                                // Red and back decline; there is no separate
+                                // decline key on this keypad.
+                                116 | 158 | 122 | 107 | 1 => {
+                                    let _ = modem::hangup();
+                                }
+                                // A volume key silences the ring, which is what
+                                // it does on every phone with a ringer switch.
+                                115 | 114 | 256 => {
+                                    ring_silenced = true;
+                                    if ring_pid > 0 {
+                                        chime::ring_finish(ring_pid);
+                                        ring_pid = 0;
+                                    }
+                                }
+                                _ => used = false,
+                            }
+                        } else {
+                            match ev.code {
+                                // The red key is the hangup key. Back as well,
+                                // because Escape on a PC keyboard is code 1 and
+                                // there is no red key there.
+                                116 | 122 | 107 | 1 => {
+                                    let _ = modem::hangup();
+                                }
+                                139 => {
+                                    let _ = modem::set_mute(!call.mute);
+                                }
+                                158 => {
+                                    let _ = modem::set_speaker(!call.speaker);
+                                }
+                                115 => {
+                                    let _ = modem::set_volume(call.volume + 1);
+                                }
+                                // 256 is BTN_MISC: that is what this phone's
+                                // volume-down reports, which is why it "did
+                                // nothing" everywhere it was bound as 114.
+                                114 | 256 => {
+                                    let _ = modem::set_volume(call.volume - 1);
+                                }
+                                // The keypad sends tones; that is the whole point
+                                // of a keypad on a call (menus, extensions).
+                                2..=11 => {
+                                    let d = if ev.code == 11 {
+                                        b'0'
+                                    } else {
+                                        b'0' + (ev.code - 1) as u8
+                                    };
+                                    let _ = modem::dtmf(d);
+                                }
+                                227 => {
+                                    let _ = modem::dtmf(b'*');
+                                }
+                                228 => {
+                                    let _ = modem::dtmf(b'#');
+                                }
+                                103 | 105 => {
+                                    if call_sel > 0 {
+                                        call_sel -= 1;
+                                    }
+                                }
+                                108 | 106 => {
+                                    if call_sel < 2 {
+                                        call_sel += 1;
+                                    }
+                                }
+                                28 | 232 | 352 | 353 => match call_sel {
+                                    0 => {
+                                        let _ = modem::set_mute(!call.mute);
+                                    }
+                                    1 => {
+                                        let _ = modem::set_speaker(!call.speaker);
+                                    }
+                                    _ => {
+                                        let _ = modem::hangup();
+                                    }
+                                },
+                                _ => used = false,
+                            }
+                        }
+                        if used {
+                            continue;
+                        }
                     }
                     // Any key press on a dark panel wakes it and does nothing
                     // else. The power key is exempt because it is the on/off
@@ -1919,10 +2866,22 @@ pub unsafe extern "C" fn _start() -> ! {
                                 panel_dirty = true;
                                 shown_sec = -1;
                             }
-                            // Up / down move the menu selection.
+                            // Up / down move the menu selection, and running off
+                            // either end of the home list is the page change.
                             103 => {
-                                if screen == ScreenId::Home && sel > 0 {
-                                    sel -= 1;
+                                if screen == ScreenId::Home {
+                                    // PAGE-UP-DOWN-DISABLED: up no longer opens
+                                    // the menu page. That gesture was unwanted;
+                                    // paging is left/right, in both directions,
+                                    // and up/down belong to the menu list alone.
+                                    // The capability is untouched -- OK still
+                                    // opens the menu from the clock page.
+                                    if hpage == 1 && sel > 0 {
+                                        sel -= 1;
+                                        shown_sec = -1;
+                                    }
+                                } else if screen == ScreenId::Settings && set_row > 0 {
+                                    set_row -= 1;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::System && sys_row > 0 {
                                     sys_row -= 1;
@@ -1936,10 +2895,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                 }
                             }
                             108 => {
-                                if screen == ScreenId::Home
-                                    && sel + 1 < MENU.len()
-                                {
-                                    sel += 1;
+                                if screen == ScreenId::Home {
+                                    // PAGE-UP-DOWN-DISABLED: down likewise no
+                                    // longer opens the menu page. The clock page
+                                    // has no list, so there is nothing for down
+                                    // to move on it.
+                                    if hpage == 1 && sel + 1 < ui::MENU.len() {
+                                        sel += 1;
+                                        shown_sec = -1;
+                                    }
+                                } else if screen == ScreenId::Settings && set_row + 1 < ui::SET_N {
+                                    set_row += 1;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::System && sys_row < 3 {
                                     sys_row += 1;
@@ -1951,6 +2917,67 @@ pub unsafe extern "C" fn _start() -> ! {
                                     disp_row += 1;
                                     shown_sec = -1;
                                 }
+                            }
+                            // SETTINGS: left/right changes the value of the lit
+                            // row, the way the DISPLAY rows work. This is a
+                            // screen of its own now, so the guard names it
+                            // rather than a home page index.
+                            105 | 106 if screen == ScreenId::Settings => {
+                                let dir: i64 = if ev.code == 105 { -1 } else { 1 };
+                                match set_row {
+                                    0 => {
+                                        bright = (bright + dir * BRIGHT_STEP)
+                                            .clamp(BRIGHT_MIN, BRIGHT_MAX);
+                                        panel_dirty = true;
+                                    }
+                                    1 => {
+                                        if dir < 0 {
+                                            set_ringer(&mut cached, ringer::quieter);
+                                        } else {
+                                            set_ringer(&mut cached, ringer::louder);
+                                        }
+                                    }
+                                    2 => {
+                                        // Audition the tone as it is picked:
+                                        // a ringtone list you cannot hear is a
+                                        // list of filenames.
+                                        chime::ring_step(dir > 0);
+                                        if preview_pid > 0 {
+                                            chime::ring_finish(preview_pid);
+                                            preview_pid = 0;
+                                        }
+                                        preview_pid = chime::ring_preview();
+                                    }
+                                    3 => {
+                                        sound_on = dir > 0;
+                                        chime::set_muted(!sound_on);
+                                    }
+                                    4 => {
+                                        let n = SKINS.len() as i64;
+                                        let j = ((skin_index(skin) as i64 + dir)
+                                            .rem_euclid(n)) as usize;
+                                        skin = skin_from(j);
+                                        save_skin(skin);
+                                        if skin == Skin::Liquid {
+                                            apply_look(look_preview);
+                                        }
+                                    }
+                                    // Only the colour row steps here. The rows
+                                    // below it are screens to open, and the
+                                    // catch-all used to be the colour arm, so
+                                    // left/right on SYSTEM would have changed
+                                    // the colour instead of doing nothing.
+                                    5 => {
+                                        let n = ui::LOOKS.len() as i64;
+                                        look_preview = ((look_preview as i64 + dir)
+                                            .rem_euclid(n)) as usize;
+                                        if skin == Skin::Liquid {
+                                            apply_look(look_preview);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                shown_sec = -1;
                             }
                             // Left: backspace on a number, and on the display
                             // screen it changes whichever row is selected.
@@ -1989,6 +3016,18 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                         shown_sec = -1;
                                     }
+                                } else if screen == ScreenId::Home {
+                                    // Paging with left/right, which is what the
+                                    // page dots invite. Two pages, so either
+                                    // direction moves to the other one: the
+                                    // pager simply runs between 0 and 256.
+                                    slide_p_from = if hpage == 0 { 0 } else { 256 };
+                                    hpage = 1 - hpage;
+                                    slide_p_to = if hpage == 1 { 256 } else { 0 };
+                                    slide_active = true;
+                                    slide_start_ms = now_ms();
+                                    sel = 0;
+                                    shown_sec = -1;
                                 }
                             }
                             106 => {
@@ -2021,6 +3060,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                         shown_sec = -1;
                                     }
+                                } else if screen == ScreenId::Home {
+                                    // The other half of the paging pair. Same
+                                    // rule: the pager runs from where it is to
+                                    // the other page, and both panes follow it.
+                                    slide_p_from = if hpage == 0 { 0 } else { 256 };
+                                    hpage = 1 - hpage;
+                                    slide_p_to = if hpage == 1 { 256 } else { 0 };
+                                    slide_active = true;
+                                    slide_start_ms = now_ms();
+                                    sel = 0;
+                                    shown_sec = -1;
                                 }
                             }
                             // Center opens the selected item, and backs out of
@@ -2032,23 +3082,101 @@ pub unsafe extern "C" fn _start() -> ! {
                             352 | 353 | 28 | 232 => {
                                 match screen {
                                     ScreenId::Home => {
-                                        match sel {
-                                            0 => {
-                                                screen = ScreenId::Phone;
-                                                note = b"";
+                                        // The menu page opens the lit entry. The
+                                        // clock page has no list, so OK there
+                                        // opens the menu rather than doing
+                                        // nothing.
+                                        if hpage == 0 {
+                                            // Opening the menu is a forward
+                                            // page move like RIGHT: the same
+                                            // pager run, so the two ways into
+                                            // the menu do not look like two
+                                            // different gestures.
+                                            slide_p_from = 0;
+                                            slide_p_to = 256;
+                                            slide_active = true;
+                                            slide_start_ms = now_ms();
+                                            hpage = 1;
+                                            sel = 0;
+                                        } else {
+                                            match sel {
+                                                0 => {
+                                                    screen = ScreenId::Phone;
+                                                    note = b"";
+                                                }
+                                                1 => {
+                                                    screen = ScreenId::Text;
+                                                    note = b"";
+                                                }
+                                                _ => {
+                                                    // SETTINGS: the
+                                                    // configuration screens
+                                                    // (SYSTEM, DISPLAY, LOG) are
+                                                    // rows inside it now, so this
+                                                    // is the only door.
+                                                    screen = ScreenId::Settings;
+                                                    set_row = 0;
+                                                    look_preview = look;
+                                                }
                                             }
-                                            1 => {
+                                        }
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Settings => {
+                                        // OK acts on the lit row. Brightness and
+                                        // colour are sliders (left/right), so
+                                        // for those it commits rather than
+                                        // jumping.
+                                        match set_row {
+                                            1 => set_ringer(&mut cached, ringer::next),
+                                            2 => {
+                                                if preview_pid > 0 {
+                                                    chime::ring_finish(preview_pid);
+                                                }
+                                                preview_pid = chime::ring_preview();
+                                            }
+                                            3 => {
+                                                chime::set_muted(sound_on);
+                                                sound_on = !sound_on;
+                                            }
+                                            4 => {
+                                                let n = SKINS.len();
+                                                let j = (skin_index(skin) + 1) % n;
+                                                skin = skin_from(j);
+                                                save_skin(skin);
+                                                if skin == Skin::Liquid {
+                                                    apply_look(look_preview);
+                                                }
+                                            }
+                                            5 => {
+                                                look = look_preview;
+                                                save_look(look);
+                                                apply_look(look);
+                                            }
+                                            // The three screens that used to be
+                                            // menu peers. `back_screen` sends
+                                            // BACK here rather than home, so the
+                                            // way out is the way in.
+                                            6 => {
+                                                back_screen = ScreenId::Settings;
                                                 screen = ScreenId::System;
                                                 sys_row = 0;
                                                 note = b"";
                                                 look_preview = look;
                                             }
-                                            2 => {
+                                            7 => {
+                                                back_screen = ScreenId::Settings;
                                                 screen = ScreenId::Display;
                                                 disp_row = 0;
                                             }
+                                            8 => {
+                                                back_screen = ScreenId::Settings;
+                                                screen = ScreenId::Log;
+                                                log_scroll = 0;
+                                            }
                                             _ => {}
                                         }
+                                        shown_sec = -1;
                                     }
                                     ScreenId::Phone => {
                                         if nlen > 0 {
@@ -2071,7 +3199,8 @@ pub unsafe extern "C" fn _start() -> ! {
                                             look = look_preview;
                                             save_look(look);
                                             apply_look(look);
-                                            screen = ScreenId::Home;
+                                            screen = back_screen;
+                                            back_screen = ScreenId::Home;
                                         } else if sys_row == 2 {
                                             reboot_to_fastboot();
                                         } else {
@@ -2099,15 +3228,24 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                     }
                                     ScreenId::Log => {
+                                        screen = back_screen;
+                                        back_screen = ScreenId::Home;
+                                    }
+                                    // TEXT has nothing to act on; OK is the same
+                                    // as BACK so a press does not appear ignored.
+                                    ScreenId::Text => {
                                         screen = ScreenId::Home;
+                                        shown_sec = -1;
                                     }
                                 }
                                 shown_sec = -1;
                             }
                             // KEY_1 is code 2. On home, the number keys open the
-                            // matching row, so the menu can grow without this
-                            // match needing a new arm every time.
+                            // matching screen directly. They are shortcuts, so
+                            // they land at HOME and BACK returns there -- not
+                            // into SETTINGS, which is only the menu's route.
                             2..=5 if screen == ScreenId::Home => {
+                                back_screen = ScreenId::Home;
                                 match ev.code {
                                     2 => {
                                         screen = ScreenId::Phone;
@@ -2179,23 +3317,61 @@ pub unsafe extern "C" fn _start() -> ! {
                                     note = b"";
                                     screen = ScreenId::Home;
                                     shown_sec = -1;
+                                } else if screen == ScreenId::Settings {
+                                    // Out of SETTINGS on to the menu page it was
+                                    // opened from, and silence anything being
+                                    // auditioned.
+                                    if preview_pid > 0 {
+                                        chime::ring_finish(preview_pid);
+                                        preview_pid = 0;
+                                    }
+                                    look_preview = look;
+                                    screen = ScreenId::Home;
+                                    hpage = 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Home && hpage == 1 {
+                                    // Out of the menu on to the clock page.
+                                    look_preview = look;
+                                    // BACK leaves the way the menu was entered,
+                                    // so the pager runs back to the clock page
+                                    // and the clock slides in from the left.
+                                    slide_p_from = 256;
+                                    slide_p_to = 0;
+                                    slide_active = true;
+                                    slide_start_ms = now_ms();
+                                    hpage = 0;
+                                    shown_sec = -1;
                                 } else if screen != ScreenId::Home {
                                     if screen == ScreenId::System {
                                         look_preview = look;
                                         apply_look(look);
                                     }
-                                    screen = ScreenId::Home;
+                                    // Back to wherever this was opened from:
+                                    // SETTINGS if it was a settings row, the
+                                    // menu otherwise. TEXT always belongs to
+                                    // the menu.
+                                    screen = if screen == ScreenId::Text {
+                                        ScreenId::Home
+                                    } else {
+                                        back_screen
+                                    };
+                                    back_screen = ScreenId::Home;
                                     shown_sec = -1;
                                 }
                             }
                             // Menu, home, and the soft key all return home.
                             139 | 59 | 229 | 102 | 230 | 60 => {
                                 if screen != ScreenId::Home {
-                                    if screen == ScreenId::System {
+                                    if screen == ScreenId::System || screen == ScreenId::Settings {
                                         look_preview = look;
                                         apply_look(look);
                                     }
+                                    if screen == ScreenId::Settings && preview_pid > 0 {
+                                        chime::ring_finish(preview_pid);
+                                        preview_pid = 0;
+                                    }
                                     screen = ScreenId::Home;
+                                    hpage = 1;
                                     shown_sec = -1;
                                 }
                             }

@@ -17,6 +17,9 @@ const REQ: &[u8] = b"/tmp/vx-init.sock";
 /// init's marker that rild is running and owns the AT channel.
 const RILD_OWNS_AT: &[u8] = b"/tmp/rild-owns-at\0";
 
+/// init's call state, published by the call child.
+const CALL_STATE: &[u8] = b"/tmp/call-state\0";
+
 /// Names for the variants the relay poller used to publish (0..3). Nothing
 /// writes them any more; `variant_name` still decodes them.
 const NAMES: [&[u8]; 4] = [b"AT: BARE", b"AT: CR", b"AT: NUL", b"AT: CR+NUL"];
@@ -115,6 +118,132 @@ pub fn dial(number: &[u8]) -> bool {
 /// Hang up whatever the modem currently has up.
 pub fn hangup() -> bool {
     request(b"hangup\n")
+}
+
+/// Answer the call the modem is offering.
+pub fn answer() -> bool {
+    request(b"answer\n")
+}
+
+pub fn set_mute(on: bool) -> bool {
+    request(if on { b"mute 1\n" } else { b"mute 0\n" })
+}
+
+pub fn set_speaker(on: bool) -> bool {
+    request(if on { b"spk 1\n" } else { b"spk 0\n" })
+}
+
+/// In-call volume, 1..=VOL_MAX. init clamps.
+pub fn set_volume(v: i32) -> bool {
+    let mut line = [0u8; 16];
+    line[..4].copy_from_slice(b"vol ");
+    let mut k = 4usize;
+    k += crate::fmt_i32(v, &mut line[k..]);
+    line[k] = b'\n';
+    request(&line[..k + 1])
+}
+
+/// One keypad tone.
+pub fn dtmf(c: u8) -> bool {
+    if !(c.is_ascii_digit() || c == b'*' || c == b'#') {
+        return false;
+    }
+    let line = [b'd', b't', b'm', b'f', b' ', c, b'\n'];
+    request(&line)
+}
+
+/// The top in-call volume step, matching init's `VOL_MAX`.
+pub const VOL_MAX: i32 = 7;
+
+/// Where a call is. `None` (no state file) means no call has ever run from this
+/// boot; the file stays behind after a call, so the UI reads an ended one from
+/// its timestamp rather than deleting it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Phase {
+    Dialing,
+    Ringing,
+    Incoming,
+    Active,
+    Ended,
+    Missed,
+}
+
+#[derive(Clone, Copy)]
+pub struct CallState {
+    pub phase: Option<Phase>,
+    /// Monotonic seconds: when this phase began, so the UI's timer and the
+    /// child's do not both have to count.
+    pub since: i64,
+    pub mute: bool,
+    pub speaker: bool,
+    pub volume: i32,
+    pub number: [u8; 24],
+    pub nlen: usize,
+}
+
+pub const NONE: CallState = CallState {
+    phase: None,
+    since: 0,
+    mute: false,
+    speaker: false,
+    volume: VOL_MAX,
+    number: [0; 24],
+    nlen: 0,
+};
+
+/// init's call state, `<phase> <since> <mute> <speaker> <volume> <number>`.
+/// A plain file read: safe on the paint path.
+pub fn call_state() -> CallState {
+    let mut st = NONE;
+    let mut b = [0u8; 96];
+    let n = crate::read_file(CALL_STATE, &mut b);
+    if n == 0 {
+        return st;
+    }
+    let mut f: [&[u8]; 6] = [&[]; 6];
+    let mut nf = 0usize;
+    let mut s = 0usize;
+    for i in 0..=n {
+        if i == n || b[i] == b' ' || b[i] == b'\n' {
+            if i > s && nf < f.len() {
+                f[nf] = &b[s..i];
+                nf += 1;
+            }
+            s = i + 1;
+        }
+    }
+    if nf < 6 {
+        return st;
+    }
+    st.phase = match f[0] {
+        b"dialing" => Some(Phase::Dialing),
+        b"ringing" => Some(Phase::Ringing),
+        b"incoming" => Some(Phase::Incoming),
+        b"active" => Some(Phase::Active),
+        b"ended" => Some(Phase::Ended),
+        b"missed" => Some(Phase::Missed),
+        _ => None,
+    };
+    st.since = num(f[1]);
+    st.mute = f[2] == b"1";
+    st.speaker = f[3] == b"1";
+    st.volume = num(f[4]) as i32;
+    if f[5] != b"-" && f[5].len() <= st.number.len() {
+        st.number[..f[5].len()].copy_from_slice(f[5]);
+        st.nlen = f[5].len();
+    }
+    st
+}
+
+fn num(s: &[u8]) -> i64 {
+    let mut v = 0i64;
+    for &c in s {
+        if !c.is_ascii_digit() {
+            break;
+        }
+        v = v.saturating_mul(10).saturating_add((c - b'0') as i64);
+    }
+    v
 }
 
 /// Is rild running and holding the AT channel? Read from init's marker, which

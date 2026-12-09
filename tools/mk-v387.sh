@@ -1,0 +1,544 @@
+#!/usr/bin/env bash
+# v387: the battery-efficiency pass, from the audit in build/power-audit.md.
+#
+# Two agents worked this in parallel on disjoint files, plus the orb-stutter bug
+# report. Everything below is a userspace change only -- kernel and DTB are
+# byte-identical to v386.
+#
+# THE BUG REPORT: "the display screen with the moving orbs is lagging upon boot
+# until you make a menu change".
+#
+# Not one bug but two, and neither was a missing warm-up cache:
+#
+#   1. The three-second fast window was being spent before the first frame. It was
+#      anchored to process start, and /vortex is forked at the very end of bring-up
+#      to compete with the eight-exec audio teardown, so the first frame a person
+#      saw was already the throttled one. A key press re-anchored it, which is
+#      exactly the reported "fixes itself when you change a menu setting".
+#   2. The throttled path never reached the 10 fps it claimed. POWER.md measures
+#      the animated backdrop at 56.6 % of a core at 33 fps, i.e. ~18.9 ms of work
+#      per frame, and the loop added a fixed 100 ms sleep on top and then gated the
+#      paint on a 100 ms bucket. Periods of 100 ms and ~119 ms differ by a few
+#      percent, so jitter pushed two passes into one bucket, that pass dropped its
+#      paint and the gap became two periods. The real rate was ~8 fps and uneven,
+#      which is what "lagging" is. The fast path hid the same defect because its
+#      sleep (30 ms) was shorter than its bucket (33 ms), so it never skipped.
+#
+# Fixed by anchoring the fast window to the first painted frame (and restarting it
+# after a stall), sleeping until the next frame boundary instead of for a fixed
+# interval, and not gating paints while animating. The 30 -> 10 fps throttle --
+# which is the measured battery win -- is untouched and now actually achieved.
+#
+# ===========================================================================
+# DISP-01, the largest remaining standby drain in the audit.
+#
+# The v384-v386 display power pair was wired only inside a hardware nap. So the
+# DSI went on scanning 307 KB at ~60 Hz behind a dark LED whenever the AP was
+# awake: on a charger, during a call, before the first nap, and always on a build
+# with `idle auto` unarmed -- which is the default. The UI now issues POWEROFF on
+# the backlight-0 edge and POWERON before the backlight write on the way back (the
+# order matters: primary_display_resume() re-makes the panel, so a level written
+# first is lost). Both ioctls are idempotent, so this composes with PID 1's nap
+# path without either side knowing what the other did.
+#
+# ===========================================================================
+# PID 1: one write per line, and the boot-only diagnostics stop repeating.
+#
+# `emit()` wrote every fragment to two sinks and mirrored it to /dev/kmsg, so a
+# status line made of ~25 number fragments cost 60-80 write(2) plus a printk
+# record per fragment. Lines are now assembled in a 1024-byte static buffer and
+# written once per sink. `logd_emit` did 5-7 writes per vendor log line and an
+# 11-probe substring scan; it now does one write from a 2 KB stack buffer and a
+# first-byte dispatch. `status_emit` re-walked /sys/class/block, /sys/class/mmc_host
+# and /dev/block with getdents64 every 10 s to print whether storage came up, which
+# cannot change after boot; the walk is cached and only a failure is re-probed.
+#
+# Voltage and current now sample at 60 s instead of 10 s (three PMIC ADC channels,
+# the most expensive reads in the pass); capacity and status stay at 10 s. The
+# duplicate `battery/temp` read in the thermal guard is gone -- it is passed in.
+#
+# ===========================================================================
+# Unbounded tmpfs logs, which were a leak as much as a drain.
+#
+# /tmp/logd.log was opened O_APPEND once and never capped. rild's signal-strength
+# lines alone are ~17 MB/day of RAM that cannot be reclaimed. All three logs are
+# now capped by one helper (logd 2 MB, boot log 2 MB, keeper 256 KB) which
+# truncates and writes a marker. logd.log is only truncated when no call is live
+# and nothing is ringing, because call detection reads that file and a truncation
+# mid-call could drop an incoming-call record. Every offset reader resets when the
+# file is shorter than its offset; the UI's read_log already re-opens and seeks
+# from SEEK_END, so it was safe without a change.
+#
+# ===========================================================================
+# The codec is no longer left powered after a chime or a call.
+#
+# `audio_idle` ran exactly once at boot. A flap or call whose teardown was missed
+# left an amplifier switch on for the rest of the uptime. It is now re-asserted
+# every 60 s when no call is live and nothing is ringing, in a forked child so the
+# eight mixer controls with their 3 s ceilings cannot stall PID 1.
+#
+# ===========================================================================
+# Also in this build
+#
+# RUST-01: the hand-written memcpy/memset/bcmp were byte-at-a-time and they are the
+# crate-wide symbols, so every slice copy in the UI process paid for it. They now
+# have an aligned word body (destination-aligned head, read_unaligned body, byte
+# tail). Verified in the disassembly that LLVM did not turn the body back into a
+# self-call to memcpy, which would be infinite recursion at boot.
+#
+# WAKE-06: a live call used to refresh last_key_ms on every pass, which pinned the
+# UI at 25 Hz and a full repaint for the whole call. Calls no longer count as user
+# activity; the call screen gets a 250 ms poll and a 1 Hz frame tick so its MM:SS
+# still advances.
+#
+# WAKE-02/05: the dark idle poll is 5 s instead of 1 s (input and hinge are event
+# fds, so nothing needed the 1 Hz wake), and the chime/ringer state is refreshed on
+# the key event that can change it instead of by 7,200 opens an hour.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Boot: the orbs run smoothly from the first frame, with no key needed.
+#   2. After ~3 s untouched they settle to a calmer rate. That is deliberate; the
+#      motion speed is preserved by stepping three times per painted frame.
+#   3. Screen off, then a key: the display comes back, backlight lit, no black
+#      screen. This is the POWERON-before-backlight ordering.
+#   4. `log` on the console: still readable, and no `--- truncated ---` at boot.
+#   5. `idle 20`, then `power`: ok= must still climb, as in v386.
+#   6. Close and open the lid: chime still plays, no crackle, no double sound.
+#   7. A call still rings, answers and hangs up (AUDIO-03 must not cut its audio).
+#
+# ===========================================================================
+# v386: arm the wake alarm after the display is down, and time the power-down.
+#
+# THE MEASUREMENT that sent this build out. On v385, with the display pair wired
+# into the nap, `idle 20` produced:
+#
+#     suspend: ok=0 fail=1 early=0 naps=0 last=alarmtimer
+#
+# The phone survived and the display came back, so the freeze is fixed, but it
+# never actually slept. `last_failed_dev` names the device whose suspend failed,
+# and the reason is in kernel/time/alarmtimer.c:
+#
+#     if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
+#             __pm_wakeup_event(ws, 2 * MSEC_PER_SEC);
+#             return -EBUSY;
+#     }
+#
+# The alarmtimer device aborts the suspend when the soonest alarm is under two
+# seconds away -- and it is reached late in device suspend. v385 armed the RTC
+# alarm *before* starting that sequence, so by the time the alarmtimer device was
+# reached, most of the twenty seconds were already gone and the remaining two
+# tripped the abort. Nothing was wrong with the display, the wake sources or the
+# RTC; the countdown was simply started too early.
+#
+# The fix is ordering: power the display down first, arm the alarm from a clock
+# read *after* that, then write "freeze". The nap length now measures the part
+# that is actually spent asleep instead of including the setup.
+#
+# This build also times the display power-down and prints a line when it costs
+# more than half a second. That one number matters: an 18 s stall before every
+# nap would be 6 % of a five-minute cycle spent awake at over a hundred
+# milliamps, which is enough on its own to make "days off one charge" false even
+# though every counter says suspend is working. If the line never appears, the
+# setup is effectively free and the nap is the only cost.
+#
+# ---------------------------------------------------------------------------
+# v385: v384's display pair, plus the console bug that hid it.
+#
+# v384 went onto the handset and `dispoff` answered with nothing. The phone was
+# fine (`stat` and `power` both replied) but the two display commands were silent,
+# which initially looked like the ioctl wedging the console. It was not the
+# driver at all: the branch compared the command with `==`, and the line arrives
+# with its trailing CR still attached. `cmd_is` exists for exactly that reason --
+# it accepts ' ', '\t', '\n', '\r' or NUL as the word boundary -- and every other
+# command in the dispatcher uses it. The exact compare therefore never matched,
+# fell through to the unknown-command case, which prints nothing by design, and
+# the test result was indistinguishable from a hang.
+#
+# Fix: `cmd_is(cmd, b"dispoff")` / `cmd_is(cmd, b"dispon")`. Both are now also in
+# `help`, so the next person can see they exist instead of guessing.
+#
+# Nothing about the suspend path changed from v384 -- that part never ran, so it
+# is still untested on hardware. The v384 notes below are still the reason this
+# version exists.
+#
+# ---------------------------------------------------------------------------
+# v384: the display has to be told to sleep, and told to wake up.
+#
+# THE REPORT: "after sleep wake, its stuck and frozen on the display, wont do
+# anything so im rebooting". The same failure had already shown up once as a dead
+# console after `idle 60`, and it was written off as a USB problem at the time.
+# It is not USB. Both are one bug in this kernel's display resume.
+#
+# THE ROOT CAUSE, from the kernel source (video/mt6739/videox/mtkfb.c):
+#
+#     static int mtkfb_suspend(struct device *pdev, pm_message_t mesg)
+#     {
+#             ovl2mem_wait_done();          /* wait for a writeback */
+#             return 0;
+#     }
+#
+#     static int mtkfb_resume(struct device *pdev)
+#     {
+#             MTKFB_LOG("[FB Driver] mtkfb_resume()\n");
+#             return 0;                     /* and that is all */
+#     }
+#
+# So the system-PM resume for the display is a log line. The DSI link, the OVL
+# and the panel are never re-initialised -- the code that does that work lives in
+# primary_display_resume(), reached only from mtkfb_blank(FB_BLANK_UNBLANK) or
+# from the private MTKFB_POWERON ioctl. Nothing in this OS ever called either, so
+# every suspend left the display engine stalled on the buffer it was holding when
+# the SoC went down, and the glass kept that frame. That is "frozen".
+#
+# docs/POWER.md has said for weeks that writing 4 to /sys/class/graphics/fb0/blank
+# REBOOTS this kernel, which is why nothing here used the blank path. That
+# measurement is real but it is not the only door:
+#
+#     #define MTKFB_POWERON   MTK_IO(12)      ->  _IO('O', 12)  = 0x4F0C
+#     #define MTKFB_POWEROFF  MTK_IO(13)      ->  _IO('O', 13)  = 0x4F0D
+#
+# These are the pair Android's display HAL uses to blank and unblank the panel,
+# and they call primary_display_suspend()/resume() directly -- not through
+# fb_blank, and without mtkfb_early_suspend(). Both handlers are guarded
+# ("already sleep, skip" / "still in POWERON"), so neither is harmful twice.
+#
+# WHAT THIS BUILD DOES:
+#   1. `suspend_for()` powers the display down before writing "freeze" and back up
+#      after the resume, so a nap is a real display suspend rather than half of
+#      one. A failure logs one line naming which half failed.
+#   2. `dispoff` and `dispon` on the console test the same pair with NO suspend
+#      involved, so the ioctl can be proven safe while the phone is awake and the
+#      console is right there. Test this first: `dispoff` should blank the panel,
+#      `dispon` should bring the same frame back.
+#   3. The chime guard from v383 is included: one flap owns the PCM, and a repeat
+#      inside 400 ms is hinge chatter, not a hand. That is the double close, and
+#      two writers on one PCM is also the crackle.
+#
+# THE BATTERY CONSEQUENCE, which is not a side effect but the point: the largest
+# remaining standby drain in docs/POWER.md was the DSI scanning a 307 KB
+# framebuffer ~60 times a second with the glass dark, all night. A powered-down
+# panel stops it. The freeze fix and the last big saving are the same change.
+#
+# WHAT TO WATCH, IN THIS ORDER:
+#   1. `dispoff`            -> panel goes dark, phone stays alive
+#      `dispon`             -> the same frame comes back, no reboot
+#   2. `idle 20`            -> after ~20 s the display is BACK, not frozen; the
+#                              console answers, and suspend_stats/success is +1
+#   3. `idle auto`          -> "kept across reboots", then a real close/open cycle
+#   4. a nap that was cut short must still come back, display included
+#
+# IF `dispoff` REBOOTS THE PHONE, then fb_blank's failure lives in this path too.
+# Do not arm `idle auto` in that case; the display cannot be suspended on this
+# kernel without a kernel patch, and that is the next job -- not another layer of
+# userspace guesses.
+
+set -e
+
+REPO=/mnt/c/Users/edu09/Documents/VortexOS
+MK=/root/aosp11/system/tools/mkbootimg
+KERNEL=$REPO/build/kernel.v378.img
+DTB=$REPO/build/dtb.v221.img
+RD=$REPO/build/ramdisk-v3.cpio
+OUT=$REPO/build/boot_A.v387.img
+
+for f in "$KERNEL" "$DTB" "$RD"; do
+	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+k=$(md5sum "$KERNEL" | cut -d' ' -f1)
+echo "kernel: $k $(stat -c%s "$KERNEL") bytes"
+if [ "$k" != "f14e2c4b19382d5aab38e4e9e64477c2" ]; then
+	echo "UNEXPECTED kernel (want f14e2c4b...)" >&2
+	exit 1
+fi
+
+d=$(md5sum "$DTB" | cut -d' ' -f1)
+echo "dtb   : $d $(stat -c%s "$DTB") bytes"
+if ! grep -aq 'reserve-memory-ccci_md1' "$DTB"; then
+	echo "DTB has no ccci reserved-memory node -- the modem will not probe" >&2
+	exit 1
+fi
+if grep -aq 'LinearCharging' "$DTB"; then
+	echo "regression: DTB says LinearCharging again, charging would die" >&2
+	exit 1
+fi
+if ! grep -aq 'SwitchCharging' "$DTB"; then
+	echo "DTB lost its algorithm_name" >&2
+	exit 1
+fi
+
+FRESH=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-init
+FRESHFB=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-fb
+CHK=$(mktemp -d)
+( cd "$CHK" && cpio -idm --quiet < "$RD" ) || { echo "ramdisk will not extract" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/init" "$FRESH" || { echo "STALE RAMDISK: init differs" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/vortex" "$FRESHFB" || { echo "STALE RAMDISK: vortex differs" >&2; rm -rf "$CHK"; exit 1; }
+
+if [ ! -x "$CHK/vxsuper" ]; then
+	echo "RAMDISK MISSING /vxsuper: super will not map, /system and /vendor will be empty" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# Both binaries are pinned. /vortex carries v387's UI work (display power on the
+# backlight edge, the orb frame pacing, word-width memcpy) on top of v384's resume
+# fix and v383's flap guard; /init carries the logging and sampling work.
+WANT_FB=7aee4a94eedeb1c56a993f35c6c8bdc3
+got=$(md5sum "$CHK/vortex" | cut -d' ' -f1)
+echo "display: /vortex $got"
+if [ "$got" != "$WANT_FB" ]; then
+	echo "DISPLAY CHANGED: /vortex is $got, want $WANT_FB" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+WANT_VXPLAY=f2c76d5a4196fa59ceb74924c437adbf
+got=$(md5sum "$CHK/chime/vxplay" | cut -d' ' -f1)
+echo "chime player: /chime/vxplay $got"
+if [ "$got" != "$WANT_VXPLAY" ]; then
+	echo "PLAYER CHANGED: /chime/vxplay is $got, want $WANT_VXPLAY" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v387: the display pair must actually be in the shipped init -------------
+#
+# These strings are the only proof from here that the suspend path calls the
+# display ioctls at all. Without them an image still suspends exactly the way
+# v381 did, and the phone freezes again -- which is the bug this version exists
+# to fix, so it must not be possible to ship a build that lacks them.
+for lit in \
+	"display did not power down for the nap" \
+	"display POWERON failed after the nap" \
+	"display off (MTKFB_POWEROFF accepted)" \
+	"display on (MTKFB_POWERON accepted)"
+do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v387's display pair is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The two ioctl numbers are `_IO('O', 12)` and `_IO('O', 13)`, which the compiler
+# folds into immediate stores, so they cannot be grepped. The messages above are
+# what prove the code path; the numbers are checked at the source level instead.
+if ! grep -q 'MTKFB_POWERON: usize = 0x4F0C' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost MTKFB_POWERON = 0x4F0C" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'MTKFB_POWEROFF: usize = 0x4F0D' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost MTKFB_POWEROFF = 0x4F0D" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v387: the nap must arm its alarm AFTER the display is down --------------
+#
+# The v385 failure was an ordering bug that no counter could distinguish from a
+# wakeup-source problem: the alarm was armed before device suspend started, so
+# the alarmtimer device saw under two seconds left and returned -EBUSY. These two
+# checks are the only evidence in a built image that the reordering is present.
+if ! grep -aq -- "display power-down took " "$FRESH"; then
+	echo "the init in the ramdisk cannot report a slow display power-down -- v387's timing is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Compare line numbers rather than trusting a reader: the alarm write must come
+# after the display power-down in the source, or the -EBUSY abort comes back.
+disp_ln=$(grep -n 'let disp = display_power(false)' "$REPO/os/src/init.rs" | head -1 | cut -d: -f1)
+arm_ln=$(grep -n 'let wake_at = now + secs' "$REPO/os/src/init.rs" | head -1 | cut -d: -f1)
+if [ -z "$disp_ln" ] || [ -z "$arm_ln" ]; then
+	echo "cannot locate the nap ordering in init.rs (disp=$disp_ln arm=$arm_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if [ "$arm_ln" -lt "$disp_ln" ]; then
+	echo "REGRESSION: the wake alarm is armed before the display is powered down (arm line $arm_ln < disp line $disp_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v385: both commands must actually dispatch ------------------------------
+#
+# v384 shipped these strings and they never printed, because the dispatch used
+# `==` against a line that still carried its CR. The unmistakable proof that the
+# fix is in this init is the help line, which only lists them if they exist:
+# if the branch or the help entry regresses, this fails at packaging time rather
+# than as another silent console test on the handset.
+if ! grep -aq -- "dispoff, dispon" "$FRESH"; then
+	echo "the init in the ramdisk does not list dispoff/dispon in help -- v387's dispatch fix is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The bug was an exact compare; make sure the fixed form is what the source says.
+if ! grep -q 'cmd_is(cmd, b"dispoff") || cmd_is(cmd, b"dispon")' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost the cmd_is() dispatch for dispoff/dispon" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if grep -q 'cmd == b"dispoff"' "$REPO/os/src/init.rs"; then
+	echo "REGRESSION: dispoff is compared with == again, so the trailing CR will not match" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v387: the efficiency pass must actually be in the image ------------------
+#
+# Each assertion names a change from the audit. A packaging script that only
+# checked kernel hashes would happily ship a ramdisk built before the agents ran,
+# which is the mistake this whole file exists to catch.
+#
+# The UI now powers the panel down itself. `panel_reassert` is the state variable
+# that makes it re-assert after a gap; its presence in the source is the only
+# cheap proof that the DISP-01 block survived.
+if ! grep -q 'panel_powered_down' "$REPO/os/src/main.rs"; then
+	echo "main.rs has lost panel_powered_down -- DISP-01 is not in this build" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'MTKFB_POWEROFF' "$REPO/os/src/main.rs"; then
+	echo "main.rs has lost MTKFB_POWEROFF -- the UI cannot put the panel down" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# POWERON must come before the backlight write in the lit branch, or the first lit
+# frame lands on hardware that is about to be re-initialised.
+pon_ln=$(grep -n 'MTKFB_POWERON, 0) == 0' "$REPO/os/src/main.rs" | head -1 | cut -d: -f1)
+# The *write*, not the boot-time read of the same node at the top of main().
+bl_ln=$(grep -n 'write_int(b"/sys/class/leds/lcd-backlight/brightness' "$REPO/os/src/main.rs" | head -1 | cut -d: -f1)
+if [ -z "$pon_ln" ] || [ -z "$bl_ln" ]; then
+	echo "cannot locate the POWERON/backlight ordering in main.rs ($pon_ln/$bl_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if [ "$pon_ln" -gt "$bl_ln" ]; then
+	echo "REGRESSION: the backlight is written before POWERON, so the first frame is lost" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# The log cap: the marker literal only exists if cap_log() is compiled in.
+if ! grep -aq -- "--- truncated ---" "$FRESH"; then
+	echo "the init in the ramdisk cannot truncate a log -- MEM-01's cap is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The line buffer: the boot log line is now assembled and written once. There is
+# no literal to grep, so check the source for the buffer and its flush.
+if ! grep -q 'static mut LINE: \[u8; 1024\]' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost the one-write line buffer -- the syscall cut is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The audio re-assert: a 60 s deadline that did not exist before v387.
+if ! grep -q 'next_audio_idle' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost next_audio_idle -- the codec is left powered" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The frame pacing: the fast window is anchored to a painted frame, not process
+# start, and the loop sleeps to a boundary. Both names are new in v387.
+for sym in 'anim_from_ms' 'IDLE_STALL_MS' 'last_paint_ms'; do
+	if ! grep -q "$sym" "$REPO/os/src/main.rs"; then
+		echo "main.rs has lost $sym -- the orb frame pacing fix is missing" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+# --- carried-forward pins ---------------------------------------------------
+
+for lit in "idle auto armed" "lid wake: yes" "lid wake: NO" "suspend refused"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- standby is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for lit in "kept across reboots" "no writable nvdata" "/mnt/vendor/nvdata/vortex/idle-auto"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- the nvdata marker is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if grep -aq -- "no /data to keep it in" "$FRESH"; then
+	echo "REGRESSION: the init still claims /data can hold the marker" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+if ! grep -aq -- "speech-param" "$FRESH" && ! grep -aq -- "loudspeaker" "$FRESH"; then
+	echo "the init in the ramdisk has no parameter-unit path" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+for lit in "INCOMING CALL" "MISSED CALL" "END CALL" "/chime/ring.wav" "/tmp/call-state"; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk has no '$lit'" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for lit in "SETTINGS" "BRIGHTNESS" "RINGTONE" "/chime/ringtones" "/data/local/tmp/vx-ringtone"; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk has no '$lit'" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for tone in continental bell marimba granvals beep; do
+	if ! grep -aq "chime/ringtones/$tone.wav" "$RD"; then
+		echo "the ramdisk has no $tone.wav" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for tone in flip_open:8e93cde96751ffc3005205c43ec2ac6c flip_close:aa641974d1841310a475fcb05e9a36e6; do
+	f=${tone%%:*}
+	want=${tone##*:}
+	got=$(md5sum "$CHK/chime/$f.wav" 2>/dev/null | cut -d' ' -f1)
+	if [ "$got" != "$want" ]; then
+		echo "the ramdisk carries the wrong $f.wav ($got)" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+rm -rf "$CHK"
+echo "ramdisk: carries the current init ($(stat -c%s "$FRESH") bytes)"
+
+python3 "$MK/mkbootimg.py" \
+	--kernel "$KERNEL" \
+	--ramdisk "$RD" \
+	--dtb "$DTB" \
+	--header_version 2 \
+	--os_version 11.0.0 --os_patch_level 2022-12 \
+	--cmdline "bootopt=64S3,32S1,32S1 buildvariant=userdebug" \
+	--base 0x40000000 \
+	--kernel_offset 0x00008000 \
+	--ramdisk_offset 0x05000000 \
+	--tags_offset 0x04000000 \
+	--dtb_offset 0x04000000 \
+	--pagesize 2048 \
+	--output "$OUT"
+
+echo "== $OUT"
+python3 - "$OUT" <<'PY'
+import sys
+p = sys.argv[1]
+d = open(p, 'rb').read()
+want = 25165824
+if len(d) < want:
+    d += b'\0' * (want - len(d))
+    open(p, 'wb').write(d)
+    print("padded to", len(d), "bytes")
+PY
+md5sum "$OUT"
+stat -c%s "$OUT"

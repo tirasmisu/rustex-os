@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the full OS ramdisk: PID 1, the UI, the two chime WAVs, and vxplay.
+# Build the full OS ramdisk: PID 1, the UI, the chime WAVs (including the
+# synthesised ringtone), and vxplay.
 #
 # Previously this archive was assembled by hand, which is how a stale one got
 # flashed at one point. Every input is named here and every input is checked, so
@@ -18,6 +19,8 @@ OUT=${OUT:-build/ramdisk-v3.cpio}
 for f in "$INIT" "$UI" "$PLAYER" "$SUPER"; do
 	[ -f "$f" ] || { echo "missing $f -- run tools/build-os.sh" >&2; exit 1; }
 done
+
+python3 tools/make-ringtones.py || exit 1
 
 python3 tools/mk-init-ramdisk.py \
 	--init "$INIT" \

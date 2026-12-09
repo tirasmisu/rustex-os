@@ -74,6 +74,16 @@ tools/_*
 # Windows reserves CON/PRN/AUX/NUL as device names, so git cannot index a file
 # called con.txt at all. This one is a scratch console capture.
 logs/con.txt
+# Same trap, same file: tools/con.ps1 is a scratch console helper and git fails
+# with "No such file or directory" trying to index it. Kept here so `git add -A`
+# does not abort on it and leave the rest of the tree unstaged.
+tools/con.ps1
+
+# Raw stock captures: 14 MB of logcat from the v370 call-audio work. The findings
+# are written up in tools/mk-v370.sh; the capture itself is reproducible from the
+# phone and too large to version.
+logs/stock-call-logcat.txt
+logs/stock-call-cap2/
 
 # A kernel image at the repo root is a build artifact, not source: the canonical
 # one lives in build/kernel.v196.img and is hash-pinned by tools/mk-v*.sh.

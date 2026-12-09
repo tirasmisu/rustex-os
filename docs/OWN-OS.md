@@ -247,6 +247,7 @@ What the shell does with it:
 | Shut | backlight 0, no frames drawn | status for 8 s, then display off |
 | Shut, key pressed | stays off | status for another 8 s |
 | Opened | backlight restored, repainted | off |
+| Opened while suspended | the SoC resumes first, then the row above | off |
 
 The red key still exits while shut - it is the only way out, since the main
 screen is dark.
@@ -256,6 +257,70 @@ being measured, so both could be corrected with `rmmod`/`insmod` instead of a
 flash cycle. Both are settled, so `tools/install-lid.sh` installs it into the
 kernel tree as `obj-y` alongside `vortex_sub_lcm.c` and the boot image carries
 both.
+
+### The hinge is a wake source (v378)
+
+The node has no `interrupts` property in the device tree, which is why the driver
+started out as a plain sysfs value and why a suspended phone could not be woken by
+opening it. The interrupt does not have to come from the device tree, though: the
+EINT number belongs to the *pin*, not the node. `pinctrl-mtk-mt6739.h` declares
+`MTK_EINT_FUNCTION(0, 5)` for GPIO5, so gpio5 is EINT 5 in pin mode 0, and the
+PARIS pinctrl driver (with `CONFIG_EINT_MTK=y`) maps it through its `to_irq`
+callback. No DT change was needed.
+
+`soc/drivers/misc/vortex_lid.c` therefore resolves the pin controller's gpiochip
+and calls `gpio_to_irq()`. Two details matter:
+
+- The gpiochip is matched by `of_node` against `mediatek,mt6739-pinctrl`, not by
+  label. The driver turns the pin number into a global GPIO via `chip->base`, so
+  a base from a different pin controller (a PMIC's) would produce a real but
+  unrelated IRQ — and the driver would then request it *and* arm wake for it.
+  The touch panel and keypad are on this same EINT block.
+- `enable_irq_wake()` always succeeds on this EINT driver (it just sets a mask
+  bit), so the driver tracks it and publishes `/sys/devices/platform/hall/wake`.
+  `power` and `idle auto` both quote that, which is what keeps "the lid wakes it"
+  from being an assumption.
+
+The driver also registers an input device named `HALL` with the two codes stock
+used — 56 (`KEY_LEFTALT`) shut, 100 (`KEY_RIGHTALT`) open — so the UI's existing
+alt-key handler does the work and the sysfs `lid` value becomes the fallback.
+
+### Why one close used to sound like two (v391)
+
+The pad does not land on its first threshold crossing. One close can report
+`shut -> open -> shut` with the middle excursion lasting a few hundred
+milliseconds, and a driver that reports every crossing hands userspace three
+events for one gesture.
+
+Two attempts tried to solve this with a time window in the UI, and both failed
+for the same reason: a window wide enough to swallow the bounce also swallowed a
+genuine quick open, and one narrow enough for the quick open let the bounce
+through. The handset measured it - three deliberate flips produced edges 5.5 s,
+2.2 s and 2.7 s apart, so the guard never even fired.
+
+The rule that works is a **direction, not a duration**:
+
+- a close sounds at once - the lid really was shut at that instant;
+- a close that follows a close *with no open sounded in between* is the pad
+  returning to where it already was, and is swallowed;
+- an open waits 600 ms, because an open contradicted by a close inside that
+  window never happened.
+
+The screen never waits; it still follows the raw pad, because a flip phone whose
+display paused for a debounce would feel broken.
+
+The driver deliberately still reports every crossing, so the raw record is
+available when the next handset disagrees:
+
+```
+echo > /sys/devices/platform/hall/trace
+cat  /sys/devices/platform/hall/trace     # "<ms> <level> <kind>"
+```
+
+`kind` 1 is the EINT firing, 2 is a report to the input layer. One `1` per
+gesture is a clean pad; three close together are the crossing back and forth,
+and the ms column is how long each excursion lasted - which is the number to set
+`FLAP_OPEN_MS` from, instead of guessing it from a comment.
 
 ### Turning the lid off for real
 

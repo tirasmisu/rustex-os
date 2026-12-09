@@ -49,6 +49,25 @@ pub fn ui_now_ms() -> i64 {
 
 // ----------------------------------------------------------------------
 // --------------------------------------------------------------- drawing
+/// Horizontal offset applied to every drawing primitive, in pixels.
+///
+/// This is how a page is slid without ever compositing a whole second frame.
+/// The background is fixed -- the discs are the same cached layer and the clock
+/// is drawn where it always is -- and only the layer that should move is drawn
+/// with a non-zero offset, clipped by the primitives' own bounds checks.
+///
+/// The alternative, sliding a snapshot of the previous frame over the new one,
+/// moves the backdrop too, which is why the first attempt at this looked like
+/// the orbs themselves were sliding. Shifting what is drawn, instead of what was
+/// already drawn, keeps the background still by construction.
+static mut XOFF: i32 = 0;
+
+/// Set the drawing offset used while a page is sliding. 0 restores normal
+/// drawing and must be restored before anything else is drawn.
+pub fn set_xoff(v: i32) {
+    unsafe { XOFF = v };
+}
+
 pub struct Screen {
     pub fb: *mut u8,
     pub stride: usize,
@@ -69,10 +88,27 @@ impl Screen {
     }
 
     pub fn rect(&self, x: usize, y: usize, w: usize, h: usize, color: u32) {
+        // The draw offset is applied here rather than at the call sites, so
+        // every primitive (text, glass, rows) slides with one switch and none of
+        // them has to know a slide is happening. The clamp is the clip: a pane
+        // half off the edge simply loses the part that is outside.
+        let off = unsafe { XOFF };
+        let mut x0 = x as i32 + off;
+        let mut x1 = x0 + w as i32;
+        if x0 < 0 {
+            x0 = 0;
+        }
+        if x1 > self.w as i32 {
+            x1 = self.w as i32;
+        }
+        if x1 <= x0 {
+            return;
+        }
+        let (x0, x1) = (x0 as usize, x1 as usize);
         unsafe {
             for yy in y..(y + h).min(self.h) {
                 let row = self.fb.add(yy * self.stride) as *mut u32;
-                for xx in x..(x + w).min(self.w) {
+                for xx in x0..x1 {
                     *row.add(xx) = color;
                 }
             }
@@ -167,7 +203,7 @@ impl Screen {
         if self.w == 0 || self.h == 0 {
             return 0;
         }
-        let x = x.clamp(0, self.w as i32 - 1) as usize;
+        let x = (x + unsafe { XOFF }).clamp(0, self.w as i32 - 1) as usize;
         let y = y.clamp(0, self.h as i32 - 1) as usize;
         unsafe {
             let row = self.fb.add(y * self.stride) as *const u32;
@@ -176,9 +212,11 @@ impl Screen {
     }
 
     pub fn put_px(&self, x: usize, y: usize, color: u32) {
-        if x >= self.w || y >= self.h {
+        let px = x as i32 + unsafe { XOFF };
+        if px < 0 || px >= self.w as i32 || y >= self.h {
             return;
         }
+        let x = px as usize;
         unsafe {
             let row = self.fb.add(y * self.stride) as *mut u32;
             *row.add(x) = color;
@@ -186,9 +224,11 @@ impl Screen {
     }
 
     pub fn blend(&self, x: usize, y: usize, color: u32, a: i32) {
-        if x >= self.w || y >= self.h || a <= 0 {
+        let px = x as i32 + unsafe { XOFF };
+        if px < 0 || px >= self.w as i32 || y >= self.h || a <= 0 {
             return;
         }
+        let x = px as usize;
         unsafe {
             let row = self.fb.add(y * self.stride) as *mut u32;
             let dst = *row.add(x);
@@ -202,7 +242,10 @@ impl Screen {
         if self.w == 0 || self.h == 0 {
             return 0;
         }
-        let x = x.clamp(0, self.w as i32 - 1) as usize;
+        // The backdrop itself never slides, but a pane drawn with an offset must
+        // sample the backdrop where it is being drawn, not where the panel was
+        // before the slide, or the glass would refract the wrong part of it.
+        let x = (x + unsafe { XOFF }).clamp(0, self.w as i32 - 1) as usize;
         let y = y.clamp(0, self.h as i32 - 1) as usize;
         unsafe {
             let p = core::ptr::addr_of!(UNDER) as *const u32;
@@ -1302,8 +1345,28 @@ pub fn blob_physics(w: i32, h: i32) {
     let area = unsafe { LAST_AREA };
     const FREQ_X: [i32; BLOB_N] = [3, 5, 4, 6, 3, 5, 4];
     const FREQ_Y: [i32; BLOB_N] = [4, 3, 5, 4, 6, 4, 3];
-    const SLIP_Q4: i32 = 106 << 4;
+
+    // How far each physics step moves the orbit, as a fraction of the original.
+    //
+    // Speed and smoothness are two different things and were being served by one
+    // number. "Smooth" is how many distinct positions a second the eye is given,
+    // which is the step rate (30/s, set in main.rs). "Too fast" is how far the
+    // disc travels in a second, which is step rate x step size. v387 raised the
+    // first to its intended value for the first time and so, unavoidably, also
+    // raised the second by the same factor.
+    //
+    // Scaling the phase here instead fixes the speed on its own: the step rate
+    // stays at 30/s, so the motion keeps the resolution it was praised for, while
+    // two thirds of the original travel per step makes the discs drift at the pace
+    // they had before v387 -- which is the pace that was fine.
+    //
+    // Integer division on the phase costs a rounding unit now and then, against a
+    // 256-unit period in sin_q, so the orbit stays periodic and even.
+    const ORBIT_NUM: i64 = 2;
+    const ORBIT_DEN: i64 = 3;
+
     const CORE_Q4: i32 = 86 << 4;
+    const SLIP_Q4: i32 = 106 << 4;
 
     for i in 0..n {
         if b[i].rx < 112 {
@@ -1312,8 +1375,13 @@ pub fn blob_physics(w: i32, h: i32) {
         let err = TARGET_AREA[i] - area[i];
         let delta = (err >> 1) - (b[i].squeeze >> 7);
         b[i].squeeze = (b[i].squeeze + delta).clamp(-(28 << 8), 44 << 8);
-        let px = ((t * FREQ_X[i]) >> 3) + (i as i32) * 37;
-        let py = ((t * FREQ_Y[i]) >> 3) + (i as i32) * 73 + 64;
+        // Orbit phase. The i64 multiply keeps the scaled product from wrapping
+        // earlier than the original did; the result is a wrapped phase either way,
+        // and sin_q takes it modulo 256.
+        let px = ((t as i64 * FREQ_X[i] as i64 * ORBIT_NUM / ORBIT_DEN) >> 3) as i32
+            + (i as i32) * 37;
+        let py = ((t as i64 * FREQ_Y[i] as i64 * ORBIT_NUM / ORBIT_DEN) >> 3) as i32
+            + (i as i32) * 73 + 64;
         let target_x = (w / 2 + ((94 * sin_q(px)) >> 8)).clamp(16, w - 16) * 256;
         let target_y = (h / 2 + ((132 * sin_q(py)) >> 8)).clamp(18, h - 18) * 256;
         b[i].vx += (target_x - b[i].x) >> 10;
@@ -1953,18 +2021,44 @@ pub fn date_buf(st: &Status, dbuf: &mut [u8]) -> usize {
     d
 }
 
-pub const MENU: [&[u8]; 4] = [b"CALL", b"SYSTEM", b"DISPLAY", b"LOG"];
+/// The menu page. The clock page carries no list at all: the two pages are the
+/// clock-and-orbs view and this one, which is what "move everything over to a
+/// side page to the right" asked for.
+///
+/// SETTINGS holds the configuration screens now -- SYSTEM, DISPLAY and LOG live
+/// *inside* it -- so the menu is two apps and one door, not five peers. It is
+/// drawn apart from the apps for that reason; see `draw_menu`.
+pub const MENU: [&[u8]; 3] = [
+    b"CALL",
+    b"TEXT",
+    b"SETTINGS",
+];
 
-pub fn draw_home(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
-    draw_status_bar(sc, st, skin);
+/// Index of SETTINGS in `MENU`, the row drawn apart from the others.
+pub const MENU_SETTINGS: usize = 2;
+
+/// Rows a list page can show at once on the 320 px panel.
+pub const LIST_VIEW: usize = 4;
+
+/// The clock page: time, date, and the backdrop. Nothing else.
+///
+/// This is a *pane*, not a screen: it draws no status bar. On HOME the bar is
+/// part of the fixed background, drawn once, and the clock and the menu are two
+/// panes that travel side by side underneath it. Drawing the bar here would put
+/// it on the clock pane, and the time in the corner would slide with the digits.
+pub fn draw_clock(sc: &Screen, st: &Status, skin: Skin) {
     let mut tbuf = [0u8; 24];
     let mut dbuf = [0u8; 24];
     let tn = clock_buf(st, &mut tbuf);
     let dn = date_buf(st, &mut dbuf);
-    let (clock_y, clock_s, date_y, row_y, row_h, row_step, hint) = match skin {
-        Skin::Og => (48, 6, 100, 136, 36, 46, OG_DIM),
-        Skin::Liquid => (46, 4, 94, 124, 46, 54, DIM),
-        Skin::Razr => (46, 3, 86, 122, 42, 50, RAZR_DIM),
+    // Vertically centred between the status bar and the page dots. With the
+    // menu moved to its own page this is the clock and the orbs and nothing
+    // else, so the clock owns the middle of the screen instead of sitting above
+    // a list.
+    let (clock_y, clock_s, date_y, hint) = match skin {
+        Skin::Og => (92, 6, 150, OG_DIM),
+        Skin::Liquid => (96, 4, 148, DIM),
+        Skin::Razr => (96, 3, 146, RAZR_DIM),
     };
     let clock_c = match skin {
         Skin::Og => OG_FG,
@@ -1973,23 +2067,306 @@ pub fn draw_home(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
     };
     say_c(sc, skin, clock_y, &tbuf[..tn], clock_s, clock_c);
     say_c(sc, skin, date_y, &dbuf[..dn], 2, hint);
-
-    let mut y = row_y;
-    for (i, item) in MENU.iter().enumerate() {
-        let lit = i == sel;
-        row_panel(sc, skin, 14, y, sc.w - 28, row_h, lit);
-        let scale = if skin == Skin::Og { 3 } else { 2 };
-        let th = if skin == Skin::Og { 21 } else { 20 };
-        say(sc, skin, 32, y + row_h.saturating_sub(th) / 2, item, scale, ink(skin, lit));
-        y += row_step;
-    }
     if skin != Skin::Razr {
-        say_c(sc, skin, 300, b"1 2 3 OPEN   OK SELECT", 1, hint);
+        say_c(sc, skin, 300, b"<> MENU", 1, hint);
     }
 }
 
-pub fn draw_system(sc: &Screen, st: &Status, note: &[u8], skin: Skin, row: usize, look_i: usize) {
+/// The scroll thumb for a list longer than its window. Drawn only when there is
+/// something to scroll to: on a list that fits it would suggest rows that do
+/// not exist.
+fn scroll_track(
+    sc: &Screen,
+    skin: Skin,
+    first: usize,
+    total: usize,
+    view: usize,
+    y0: usize,
+    rh: usize,
+    step: usize,
+) {
+    if total <= view {
+        return;
+    }
+    let tx = sc.w - 7;
+    let th = (view - 1) * step + rh;
+    let track = match skin {
+        Skin::Razr => 0x00102030,
+        Skin::Og => OG_DIM,
+        Skin::Liquid => 0x00303C48,
+    };
+    sc.round_rect(tx, y0, 3, th, 1, track);
+    let thumb_h = (th * view / total).max(12);
+    let span = th - thumb_h;
+    let off = span * first / (total - view).max(1);
+    let thumb = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Razr => RAZR_TEXT,
+        Skin::Liquid => 0x00F4FBFF,
+    };
+    sc.round_rect(tx, y0 + off, 3, thumb_h, 1, thumb);
+}
+
+/// Draw one list row's label in the style every page here uses.
+fn list_row(sc: &Screen, skin: Skin, y: usize, rh: usize, label: &[u8], lit: bool) {
+    row_panel(sc, skin, 10, y, sc.w - 20, rh, lit);
+    let th = if skin == Skin::Og { 21 } else { 20 };
+    say(sc, skin, 26, y + rh.saturating_sub(th) / 2, label, 2, ink(skin, lit));
+}
+
+/// The menu page: what the left/right page arrows lead to from the clock.
+/// The menu layer.
+///
+/// This draws no status bar: on HOME the clock layer underneath has already
+/// drawn it, and the bar is part of the fixed background rather than part of the
+/// page that slides. Drawing it here as well would put a second bar on the
+/// moving layer, and the two would shear past each other for the whole
+/// transition -- which is the "time slides away" defect in bar form.
+pub fn draw_menu(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
+    let title = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Liquid => FG,
+        Skin::Razr => RAZR_TEXT,
+    };
+    let _ = st;
+    say_c(sc, skin, 44, b"MENU", 3, title);
+
+    let y0 = 78usize;
+    let rh = 40usize;
+    let step = 46usize;
+
+    // The apps, in order.
+    for i in 0..MENU_SETTINGS {
+        list_row(sc, skin, y0 + i * step, rh, MENU[i], i == sel);
+    }
+
+    // SETTINGS sits apart. The gap is a full row plus a breath -- two rows of
+    // empty space would read as a missing entry, and a divider alone would put
+    // it back in the same list. A hairline rule at the top of the gap names the
+    // separation without competing with the row itself.
+    let sep_y = y0 + MENU_SETTINGS * step + 14;
+    let rule = match skin {
+        Skin::Og => 0x00304858,
+        Skin::Razr => 0x00406080,
+        Skin::Liquid => 0x00304C64,
+    };
+    sc.rect(28, sep_y, sc.w - 56, 1, rule);
+    let set_y = sep_y + 20;
+    list_row(sc, skin, set_y, rh, MENU[MENU_SETTINGS], sel == MENU_SETTINGS);
+
+    if skin != Skin::Razr {
+        let hint = match skin {
+            Skin::Og => OG_DIM,
+            _ => DIM,
+        };
+        say_c(sc, skin, 300, b"<> CLOCK   OK OPEN", 1, hint);
+    }
+}
+
+/// What a SETTINGS row does when it is stepped or opened.
+///
+/// The page draws whatever is in `SETTINGS` below and the keys act on the index
+/// into that same table, so the drawn list and the rows the keys change cannot
+/// drift apart -- which is exactly the defect v374 shipped (the page was drawn
+/// with the app list's index while the keys moved a different row). Adding a
+/// setting is now one entry here, one arm in the value builder, and one arm in
+/// the key handler.
+#[derive(Clone, Copy)]
+pub enum SettingKind {
+    /// Left/right changes it; OK commits rather than jumping.
+    Slider,
+    /// Left/right steps it; OK steps it too.
+    Cycle,
+    /// OK runs it; left/right does nothing.
+    Action,
+}
+
+pub struct SettingDef {
+    pub label: &'static [u8],
+    pub kind: SettingKind,
+}
+
+pub const SETTINGS: [SettingDef; 9] = [
+    SettingDef { label: b"BRIGHTNESS", kind: SettingKind::Slider },
+    SettingDef { label: b"RINGER", kind: SettingKind::Cycle },
+    SettingDef { label: b"RINGTONE", kind: SettingKind::Cycle },
+    SettingDef { label: b"FLIP SOUND", kind: SettingKind::Cycle },
+    SettingDef { label: b"SKIN", kind: SettingKind::Cycle },
+    SettingDef { label: b"COLOR", kind: SettingKind::Cycle },
+    // The screens that used to be menu peers. They are configuration, not
+    // apps, so they live here; the menu keeps only what you use.
+    SettingDef { label: b"SYSTEM", kind: SettingKind::Action },
+    SettingDef { label: b"DISPLAY", kind: SettingKind::Action },
+    SettingDef { label: b"LOG", kind: SettingKind::Action },
+];
+
+/// First row that opens a screen rather than changing a value.
+pub const SET_FIRST_LINK: usize = 6;
+
+pub const SET_N: usize = SETTINGS.len();
+pub const SET_VIEW: usize = LIST_VIEW;
+
+/// How many pages the home screen has. Page 0 is the clock and the apps, page 1
+/// is this list.
+pub const HOME_PAGES: usize = 2;
+
+pub fn draw_settings(
+    sc: &Screen,
+    st: &Status,
+    bright: i64,
+    sound: bool,
+    skin: Skin,
+    look_i: usize,
+    sel: usize,
+) {
     draw_status_bar(sc, st, skin);
+    let title = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Liquid => FG,
+        Skin::Razr => RAZR_TEXT,
+    };
+    say_c(sc, skin, 44, b"SETTINGS", 3, title);
+
+    // The values, each in its own buffer: they outlive the row table below.
+    let mut vbuf = [[0u8; 20]; SET_N];
+    let mut vlen = [0usize; SET_N];
+
+    vlen[0] = fmt_u64(bright.max(0) as u64, &mut vbuf[0]);
+
+    let r = crate::ringer::name(st.ringer);
+    vlen[1] = copy(r, &mut vbuf[1]);
+
+    let tone = crate::chime::ring_name(crate::chime::ring_selected());
+    let n_tone = crate::chime::ring_count();
+    let mut k = copy(tone, &mut vbuf[2]);
+    if n_tone > 1 {
+        // "MARIMBA 3/6". The count is the point: a picker that shows only a name
+        // reads as "there are no options", which is how the shipped set was
+        // reported.
+        k += copy(b" ", &mut vbuf[2][k..]);
+        k += fmt_u64(crate::chime::ring_selected() as u64 + 1, &mut vbuf[2][k..]);
+        k += copy(b"/", &mut vbuf[2][k..]);
+        k += fmt_u64(n_tone as u64, &mut vbuf[2][k..]);
+    }
+    vlen[2] = k;
+
+    vlen[3] = copy(if sound { b"ON" } else { b"OFF" }, &mut vbuf[3]);
+
+    vlen[4] = copy(SKIN_NAME[skin_index(skin)], &mut vbuf[4]);
+
+    vlen[5] = copy(LOOKS[look_i % LOOKS.len()].name, &mut vbuf[5]);
+
+    let y0 = 78usize;
+    let rh = 40usize;
+    let step = 46usize;
+
+    // Keep the lit row on screen by sliding the list rather than by moving a
+    // cursor down past the edge: the lit row is the thing the keys act on, so it
+    // must never be the one that is off screen.
+    let first = if sel < SET_VIEW { 0 } else { sel + 1 - SET_VIEW };
+
+    for j in 0..SET_VIEW {
+        let i = first + j;
+        if i >= SET_N {
+            break;
+        }
+        let y = y0 + j * step;
+        let lit = i == sel;
+        row_panel(sc, skin, 10, y, sc.w - 20, rh, lit);
+        say(sc, skin, 22, y + 4, SETTINGS[i].label, 2, ink(skin, lit));
+        if i >= SET_FIRST_LINK {
+            // A screen to open, not a value to step: a chevron says "this
+            // leaves" where a right-hand value would suggest left/right adjusts
+            // it here.
+            say(sc, skin, sc.w - 30, y + 10, b">", 3, ink(skin, lit));
+        } else {
+            let v = &vbuf[i][..vlen[i]];
+            let vw = v.len() * 6;
+            let vx = (sc.w - 22).saturating_sub(vw);
+            say(sc, skin, vx, y + 24, v, 1, body(skin));
+        }
+    }
+
+    // A rule above the first link row, so the settings you change and the
+    // screens you can open do not read as one list of eight. Drawn only when
+    // that row is actually on screen; otherwise the separator would sit next to
+    // something it does not separate.
+    if first <= SET_FIRST_LINK && SET_FIRST_LINK < first + SET_VIEW {
+        let j = SET_FIRST_LINK - first;
+        let ry = y0 + j * step - 9;
+        let rule = match skin {
+            Skin::Og => 0x00304858,
+            Skin::Razr => 0x00406080,
+            Skin::Liquid => 0x00304C64,
+        };
+        sc.rect(24, ry, sc.w - 48, 1, rule);
+    }
+
+    scroll_track(sc, skin, first, SET_N, SET_VIEW, y0, rh, step);
+
+    if skin != Skin::Razr {
+        let hint = match skin {
+            Skin::Og => OG_DIM,
+            _ => DIM,
+        };
+        say_c(sc, skin, 300, b"<> ADJUST   OK ACT   UP MENU", 1, hint);
+    }
+}
+
+/// TEXT.
+///
+/// A placeholder with a reason. The mailbox is the modem's, PID 1 drives it, and
+/// nothing writes it to a file this process can read -- so there is no list to
+/// show yet. The screen says so plainly instead of showing an empty list that
+/// could be mistaken for "no messages".
+pub fn draw_text(sc: &Screen, st: &Status, skin: Skin) {
+    draw_status_bar(sc, st, skin);
+    let title = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Liquid => FG,
+        Skin::Razr => RAZR_TEXT,
+    };
+    let dim = match skin {
+        Skin::Og => OG_DIM,
+        Skin::Razr => RAZR_DIM,
+        Skin::Liquid => DIM,
+    };
+    say_c(sc, skin, 44, b"TEXT", 3, title);
+    say_c(sc, skin, 120, b"NO MAILBOX YET", 2, dim);
+    say_c(sc, skin, 156, b"SMS IS REACHED FROM THE", 1, dim);
+    say_c(sc, skin, 172, b"CONSOLE (sms NUMBER TEXT)", 1, dim);
+    if skin != Skin::Razr {
+        say_c(sc, skin, 300, b"OK BACK", 1, dim);
+    }
+}
+
+/// The page dots. Drawn under every home page so the two are obviously two of
+/// something, not two different screens.
+pub fn draw_pages(sc: &Screen, skin: Skin, page: usize, n: usize) {
+    if n < 2 {
+        return;
+    }
+    // y = 280 clears the last settings row (ends at 258) and, on RAZR, the key
+    // bar that starts at 292.
+    let y = 280usize;
+    let w = n * 14 - 6;
+    let mut x = (sc.w - w) / 2;
+    let on = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Razr => RAZR_TEXT,
+        Skin::Liquid => 0x00F4FBFF,
+    };
+    let off = match skin {
+        Skin::Razr => 0x00406080,
+        _ => 0x00405060,
+    };
+    for i in 0..n {
+        sc.round_rect(x, y, 8, 8, 4, if i == page { on } else { off });
+        x += 14;
+    }
+}
+
+pub fn draw_system(sc: &Screen, st: &Status, note: &[u8], skin: Skin, row: usize, look_i: usize) {    draw_status_bar(sc, st, skin);
     let title = match skin {
         Skin::Og => OG_ACCENT,
         Skin::Liquid => FG,
@@ -2228,6 +2605,14 @@ pub fn draw_app(
     st: &Status,
     screen: ScreenId,
     sel: usize,
+    hpage: usize,
+    // Which SETTINGS row is lit. This is NOT `sel`: the two pages own separate
+    // selections (the app list and the settings list have different lengths),
+    // and drawing the settings page with the app index is what pinned its
+    // highlight to one row while the keys moved a different `set_row` -- the
+    // page then looked unresponsive to up/down and acted on a row it was not
+    // showing.
+    set_row: usize,
     bright: i64,
     number: &[u8],
     note: &[u8],
@@ -2238,23 +2623,187 @@ pub fn draw_app(
     disp_row: usize,
     text: &[u8],
     log_scroll: usize,
+    call: &crate::modem::CallState,
+    call_sel: usize,
+    // Where the two HOME panes are drawn, in pixels, relative to their resting
+    // place. The clock and the menu are a screen apart and cross together, so
+    // exactly one of these is 0 at rest: clock 0 / menu +w on the clock page, and
+    // clock -w / menu 0 on the menu page.
+    clock_off: i32,
+    menu_off: i32,
 ) {
     match skin {
         Skin::Og => sc.clear(OG_BG),
         Skin::Liquid => sc.paint_backdrop(),
         Skin::Razr => paint_razr(sc),
     }
-    match screen {
-        ScreenId::Home => draw_home(sc, st, sel, skin),
-        ScreenId::System => draw_system(sc, st, note, skin, sys_row, look_i),
-        ScreenId::Display => draw_display(sc, st, bright, skin, sound, disp_row),
-        ScreenId::Phone => draw_phone(sc, st, number, note, skin),
-        ScreenId::Log => draw_log(sc, skin, text, log_scroll),
+    // A call owns the screen: it is the one thing on this phone that must not be
+    // reachable only by backing out of a menu first.
+    if call.phase.is_some() {
+        draw_call(sc, st, call, call_sel, skin);
+    } else {
+        match screen {
+            ScreenId::Home => {
+                // A horizontal pager with a fixed backdrop. The discs are
+                // painted once above and never move; the status bar is drawn
+                // here, once, also fixed. What travels is the two panes: the
+                // clock and the menu are side by side, a screen apart, and they
+                // cross together -- the clock leaving to the left exactly as the
+                // menu arrives from the right.
+                //
+                // That is the difference between a pager and a stack. Sliding
+                // only the menu over a stationary clock made the menu look
+                // pasted on top, because nothing on the screen acknowledged the
+                // clock had moved to another page. Giving the clock an equal and
+                // opposite offset makes the two read as one surface that is
+                // wider than the glass.
+                //
+                // A pane that is completely off screen is not drawn: at rest one
+                // of them always is, and glass is the most expensive thing on
+                // this screen.
+                draw_status_bar(sc, st, skin);
+                let wpx = sc.w as i32;
+                if clock_off > -wpx {
+                    set_xoff(clock_off);
+                    draw_clock(sc, st, skin);
+                }
+                if menu_off < wpx {
+                    set_xoff(menu_off);
+                    draw_menu(sc, st, sel, skin);
+                }
+                set_xoff(0);
+                draw_pages(sc, skin, hpage, HOME_PAGES);
+            }
+            // SETTINGS is its own screen now, not a second home page: the menu
+            // opens it and BACK returns to the menu.
+            ScreenId::Settings => draw_settings(sc, st, bright, sound, skin, look_i, set_row),
+            ScreenId::System => draw_system(sc, st, note, skin, sys_row, look_i),
+            ScreenId::Display => draw_display(sc, st, bright, skin, sound, disp_row),
+            ScreenId::Phone => draw_phone(sc, st, number, note, skin),
+            ScreenId::Log => draw_log(sc, skin, text, log_scroll),
+            ScreenId::Text => draw_text(sc, st, skin),
+        }
     }
     if skin == Skin::Razr {
         razr_keys(sc);
     }
 }
+
+/// Group a phone number the way a dialer does: "+1 904 907 6345" for a US
+/// number with a country code, "904 907 6345" without, and verbatim for
+/// anything that is not one of those shapes.
+pub fn fmt_number(num: &[u8], out: &mut [u8; 20]) -> usize {
+    let (body, cc) = if num.len() == 11 && num[0] == b'1' {
+        (&num[1..], true)
+    } else if num.len() == 10 && num.iter().all(|c| c.is_ascii_digit()) {
+        (num, false)
+    } else {
+        let n = num.len().min(out.len());
+        out[..n].copy_from_slice(&num[..n]);
+        return n;
+    };
+    if !body.iter().all(|c| c.is_ascii_digit()) {
+        let n = num.len().min(out.len());
+        out[..n].copy_from_slice(&num[..n]);
+        return n;
+    }
+    let mut k = 0usize;
+    if cc {
+        out[k] = b'+';
+        out[k + 1] = b'1';
+        out[k + 2] = b' ';
+        k += 3;
+    }
+    for (i, &c) in body.iter().enumerate() {
+        if i == 3 || i == 6 {
+            out[k] = b' ';
+            k += 1;
+        }
+        out[k] = c;
+        k += 1;
+    }
+    k
+}
+
+/// The in-call screen: who, how long, and the three things worth a key.
+///
+/// Incoming gets ANSWER/DECLINE; everything else gets MUTE/SPEAKER/END so the
+/// same digits and OK key reach them as reach any other row.
+pub fn draw_call(sc: &Screen, st: &Status, c: &crate::modem::CallState, sel: usize,
+                 skin: Skin) {
+    use crate::modem::Phase;
+    draw_status_bar(sc, st, skin);
+    let phase = c.phase.unwrap_or(Phase::Active);
+    let (word, wc): (&[u8], u32) = match phase {
+        Phase::Incoming => (b"INCOMING CALL", GOOD),
+        Phase::Dialing => (b"CALLING", ink(skin, true)),
+        Phase::Ringing => (b"RINGING", ink(skin, true)),
+        Phase::Active => (b"IN CALL", GOOD),
+        Phase::Ended => (b"CALL ENDED", ink(skin, false)),
+        Phase::Missed => (b"MISSED CALL", BAD),
+    };
+    say_c(sc, skin, 44, word, 2, wc);
+
+    if skin == Skin::Liquid {
+        sc.glass(16, 84, sc.w - 32, 62, 20, true);
+    } else if skin == Skin::Razr {
+        gel(sc, 16, 84, sc.w - 32, 62);
+    } else {
+        sc.rect(12, 96, sc.w - 24, 1, OG_DIM);
+    }
+
+    let mut nb = [0u8; 20];
+    if c.nlen > 0 {
+        let n = fmt_number(&c.number[..c.nlen], &mut nb);
+        // A grouped number is wider than its digits; drop a scale rather than
+        // let the panel clip the last two digits off.
+        let scale = if font::text_width(&nb[..n], 2) > sc.w - 24 { 1 } else { 2 };
+        say_c(sc, skin, 104, &nb[..n], scale, body(skin));
+    } else {
+        say_c(sc, skin, 104, b"UNKNOWN", 2, ink(skin, false));
+    }
+
+    // Timer, or what is happening instead of one.
+    let mut tb = [0u8; 16];
+    match phase {
+        Phase::Active => {
+            let secs = (crate::monotonic() - c.since).max(0);            let m = (secs / 60) as u64;
+            let s = (secs % 60) as u64;
+            let mut n = fmt_u64(m, &mut tb);
+            tb[n] = b':';
+            n += 1;
+            n += fmt_pad2(s, &mut tb[n..]);
+            say_c(sc, skin, 152, &tb[..n], 3, body(skin));
+        }
+        Phase::Incoming => say_c(sc, skin, 152, b"ANSWER OR DECLINE", 1, ink(skin, false)),
+        Phase::Dialing => say_c(sc, skin, 152, b"WAITING FOR THE NETWORK", 1, ink(skin, false)),
+        Phase::Ringing => say_c(sc, skin, 152, b"THEY ARE BEING CALLED", 1, ink(skin, false)),
+        _ => {}
+    }
+
+    let incoming = phase == Phase::Incoming;
+    let rows: [(&[u8], u32); 3] = if incoming {
+        [(b"ANSWER", GOOD), (b"DECLINE", BAD), (b"", 0)]
+    } else {
+        let mute: (&[u8], u32) = if c.mute { (b"MUTE ON", WARN) } else { (b"MUTE", body(skin)) };
+        let spk: (&[u8], u32) = if c.speaker { (b"SPEAKER ON", GOOD) } else { (b"SPEAKER", body(skin)) };
+        [mute, spk, (b"END CALL", BAD)]
+    };
+    let count = if incoming { 2 } else { 3 };
+    for (i, (label, color)) in rows.iter().enumerate().take(count) {
+        let y = 178 + i * 36;
+        row_panel(sc, skin, 24, y, sc.w - 48, 32, i == sel.min(count - 1));
+        say_c(sc, skin, y + 10, label, 2, *color);
+    }
+
+    // Volume, as a bar: the only feedback the volume keys give while on a call.
+    let v = c.volume.clamp(0, crate::modem::VOL_MAX);
+    let bw = (sc.w - 96) as i64;
+    say(sc, skin, 22, 289, b"VOL", 1, ink(skin, false));
+    sc.rect(48, 292, bw as usize, 6, INK);
+    sc.rect(48, 292, (bw * v as i64 / crate::modem::VOL_MAX as i64).max(2) as usize, 6, ink(skin, true));
+}
+
 
 /// The init log, on the phone.
 ///
@@ -2362,10 +2911,17 @@ pub fn draw_log(sc: &Screen, skin: Skin, text: &[u8], scroll: usize) {
 #[derive(Clone, Copy, PartialEq)]
 pub enum ScreenId {
     Home,
+    Settings,
     System,
     Display,
     Phone,
     Log,
+    /// TEXT. A stub: the mailbox lives in the modem and PID 1 owns it (see
+    /// `sms list` on the console), so there is nothing for this screen to read
+    /// yet. It is here because the menu needs the entry, and because an
+    /// obviously-empty screen is a better placeholder than a dead row that does
+    /// nothing when pressed.
+    Text,
 }
 
 pub fn copy(src: &[u8], dst: &mut [u8]) -> usize {

@@ -646,3 +646,854 @@ The real power levers on this phone, in measured order:
 
 `mtkfusionrild=down` in the same sample is the bearer keeper holding the AT
 channel, which is expected and is why rild is deferred (see `STATUS.md` 3.3).
+
+## v377: the phone died overnight, and the numbers said why
+
+Reported as: dead by morning, no charger, with the pack at 2 946 mAh. The first
+instinct is "the UI is spinning again". It is not: the UI idles at 0.4 % of a
+core, and 0.4 % of a core does not empty a pack in a night. **CPU is not the
+only way this phone spends power, and this section is about the other way.**
+
+Two things were confirmed by reading the code rather than guessing, and both are
+wakeups rather than cycles: work that is cheap per event and happens thousands of
+times while nobody is holding the phone.
+
+### 1. The bearer keeper talked to the modem every 15 s, forever
+
+`pdn_keeper` is a repair loop: it checks PS attach, the default PDN and the IMS
+cid, and rebuilds what is broken. When nothing is broken, every exchange in a
+round answers "leave it alone". It ran **240 full AT rounds an hour**, all night,
+and each round wakes the baseband and the AP to serve it. That is the drain
+shape that empties a pack while `/proc/stat` says the CPU is asleep.
+
+It is also not a service. Nothing on this phone needs a bearer repaired within
+15 s while it is in a pocket. The UI now publishes `/tmp/vx-awake` while the main
+panel is lit, and the keeper reads it:
+
+```rust
+let awake = exists(AWAKE_FILE) || call_running();
+sleep_ms(if awake { 15_000 } else { 60_000 });
+```
+
+Four times less baseband traffic overnight, and a bearer that is genuinely down
+is repaired at most a minute later than it used to be. The marker is written on
+the lit/dark transition only, so publishing it costs two file operations per
+wake and sleep -- not one per pass.
+
+### 2. The loop woke five times a second to repaint nothing
+
+With the panel dark there is nothing to paint and nobody to paint it for, and the
+poll ceiling was still 200 ms. `poll()` blocks on the input nodes, so a key or a
+HALL edge wakes it immediately -- the ceiling only decides how often a *sysfs
+re-read* happens when nothing is happening. It is 1 s when the panel is dark and
+no call is up. Ten hours of nothing used to be 180 000 wakeups; now it is 36 000,
+and none of them are perceptible.
+
+### 3. The backdrop was still animating at full rate
+
+The v113 fix gated the Liquid backdrop on `!idle`; a later change removed that
+gate on purpose, because a *still* backdrop behind a lit backlight reads as a
+frozen phone. Both reports were right, and the argument was a false choice. It is
+now throttled instead of stopped: ~30 fps for three seconds after a key, then
+~10 fps, with the blob drift stepped three times per painted frame so it keeps
+its real speed. A full backdrop rebuild plus a 307 KB framebuffer write is the
+most expensive thing in that loop, and this makes it a third of the cost while
+the orbs keep moving.
+
+### What this build does *not* claim
+
+It does not claim to have fixed overnight drain. The largest lever is still
+**suspend**, and suspend still hangs this SoC, so it is still off. What this
+build does is remove the waste that a measurement would otherwise be attributed
+to, so the next number is about the radio.
+
+The measurement that decides the next step, and it is one command once the pack
+is charged:
+
+```
+power                     # battery mA, then cpu over 2 s
+cat /tmp/vx-awake         # present only while the main panel is lit
+```
+
+Off the charger, panel dark, untouched for ten minutes: if `current_now` settles
+at a handful of mA, the drain is fixed and the pack was simply run to zero by a
+night of normal standby. If it stays above ~20 mA, the remaining draw is the
+radio leaving DRX, and the only real answer is suspend -- which must be tested in
+a bounded window first:
+
+```
+idle 20                   # suspend for 20 s with an RTC alarm armed
+```
+
+`idle` arms the RTC *before* it suspends, which is what makes the test safe: even
+if nothing else wakes it, it wakes. If the phone comes back and prints the slept
+seconds, `lid_suspend` can be made automatic behind the "screen dark and no call"
+condition. If it does not come back, that is one power cycle and the answer is
+still "no", and the pack drain has to be chased in the radio instead.
+
+### The crackle, which was never the file
+
+Two builds fixed the chime's route and its level, and the crackle stayed, which
+says it was never the recording. It is the moment of playback. The chime starts
+on the same event that repaints the outer display, and that driver bit-bangs up
+to 32 KB over SPI with the CPU inside a delay loop. On one core that deschedules
+the player, and the PCM buffer was `4 x 1024` frames -- **85 ms** at 48 kHz. Be
+descheduled for longer than that and the DMA starves: audible as crackle on the
+attack, and nowhere else in the sound. It is now 8 periods (170 ms of slack), and
+the forked child waits 60 ms after building the route before it plays, because an
+amplifier switched on underneath a live waveform is a click of its own.
+
+Build: `build/boot_A.v377.img`, md5 `5a43df274e911230735addfe36c8987d`,
+25 165 824 bytes, `tools/check-bootimg.py` PASS.
+
+### The crackle was two players, not starvation (v383)
+
+That fix was right about the *mechanism* (a starving DMA is heard as crackle on
+the attack) but wrong about the *cause*, which is why the report came back as "it
+is still crackling" — with a detail that had not been mentioned before:
+
+> it makes a double close sound, and then it opens just fine, but it is still
+> crackling audio
+
+**The double is the diagnosis.** One physical close cannot produce two chimes by
+any route in userspace: both hinge paths (the `/dev/mem` pad poll and the `HALL`
+input node) act only on a real change of `shut`, the pad poll stands down entirely
+once a HALL event has been seen, and each transition plays exactly one sound. So
+two sounds means `shut` became true twice — which needs an OPEN in between that
+did not physically happen.
+
+That comes from the driver. `vortex_lid` is dual-edge with a 25 ms settle:
+
+```c
+msleep(25);
+level = lid_level(lid);
+if (level == lid->last_level)
+        return IRQ_HANDLED;
+```
+
+A magnet crossing a hall sensor does not produce one clean edge. If the pad
+oscillates `0 -> 1 -> 0` while the magnet settles, the driver faithfully reports
+shut, open, shut. Userspace must not drop those — dropped transitions are how
+"opened it and the display won't wake" comes back — so the coalescing has to
+happen where it is audible.
+
+**And that is also the crackle.** Two `vxplay` processes on one PCM is not a mix.
+The driver hands each period to the DMA in turn, so two writers interleave their
+periods; the result is heard as crackle, and only on a flap. Nothing prevented it:
+`flap()` forked a player and kept no pid, and its `reap()` only collects children
+that have already exited.
+
+So one guard fixes both reported symptoms, in `chime::flap`:
+
+1. The flap's pid is remembered and checked with `wait4(pid, WNOHANG)`, which also
+   reaps it — no zombie, and no wasted 120 ms grace period on the UI thread.
+2. A repeat within `FLAP_MIN_GAP_MS` (400 ms) is dropped: below the quickest
+   deliberate flip a hand can make, far above a settling magnet.
+3. A *real* second flap while the first is still sounding ends the old player with
+   SIGTERM, whose handler ramps the last period down, instead of letting two
+   players share the device.
+
+Deliberately **not** a dwell on the hinge *state*: if the rejected transition were
+the OPEN, the panel would stay dark and the phone would look dead. The audio is
+allowed to coalesce; the state is not.
+
+Build: `build/boot_A.v383.img`, md5 `a77e19979f2985f7d352e3c1948f33d0`,
+25 165 824 bytes.
+
+If a double is still audible, the next step is the driver: require the level to
+agree across two reads and refuse a reversal within ~150 ms of the last report, so
+the chatter never reaches userspace at all. That needs a kernel rebuild.
+
+## v377, part 2: the rest of the audit
+
+Asked "any other things causing battery drain", the honest answer is a list with
+a verdict on each, because several of these are *deliberately* left alone and
+saying so is more useful than a guess.
+
+### Ranked by what it costs
+
+1. **The display link stays powered all night.** This is the largest remaining
+   item, and it is not fixed.
+
+   Turning the backlight off does not power the panel down. Our backlight driver
+   shuts the LED string off for real (`mtkfb_set_backlight_gpio`, level 0 holds
+   the one-wire pin low for 3 ms), but the DSI link, the panel supply and the
+   display engine keep running: the OVL reads a 307 KB framebuffer and the DSI
+   scans it out at ~60 Hz forever, with the glass dark. Only `FB_BLANK_POWERDOWN`
+   reaches `primary_display_suspend`, and **writing 4 to
+   `/sys/class/graphics/fb0/blank` reboots this kernel** (measured 2026-11-18,
+   recorded in `tools/wall-charge-trend.sh`). That is why no code in this tree
+   writes it.
+
+   Worth knowing before anyone tries it: the kernel source settles what the
+   other levels do, and they are not the answer either --
+   `/root/vortexos/kernel/.../mt6739/videox/mtkfb.c`:
+
+   ```c
+   case FB_BLANK_UNBLANK:
+   case FB_BLANK_NORMAL:      /* so level 1 RESUMES the display */
+           primary_display_set_power_mode(FB_RESUME);
+   ...
+   case FB_BLANK_VSYNC_SUSPEND:
+   case FB_BLANK_HSYNC_SUSPEND:   /* 2 and 3 are no-ops */
+           break;
+   case FB_BLANK_POWERDOWN:
+           primary_display_set_power_mode(FB_SUSPEND);
+   ```
+
+   So it is 4 or nothing. A reboot is recoverable, so this is testable with the
+   user present -- but it is a kernel-driver problem, not a userspace one, and
+   it is not worth a bricked night to find out.
+
+2. **The baseband never sleeps.** The largest *measured* unknown, and the one a
+   night of standby would expose. The phone is registered on LTE and IMS, so DRX
+   paging happens whatever we do; what we control is how often the AP talks to
+   the modem and pulls it out of its own idle state. v377 cut the bearer keeper
+   from 15 s to 60 s while dark. Nothing else in userspace touches the radio at
+   night, so the next measurement is about the modem's own behaviour.
+
+3. **PID 1 wakes every 10 s, all night.** 8 640 wakeups, and each one used to run
+   the status line (a USB transfer), a bearer recheck (netlink dumps of the
+   address and route tables) and a modem reading (a fork plus a log tail) for
+   values that only exist on a screen nobody is looking at. All of that is now
+   gated on the panel being dark, *and* the tick itself goes to 60 s -- so the
+   night is 1 440 wakeups instead of 8 640, each doing one minute's worth of
+   work instead of ten seconds'.
+
+   The tick is safe to lengthen because a call does not arrive through it.
+   Reading the code settles that: `logd_emit` runs in the logd sink child, which
+   parses rild's `+EAIC` offer and calls `eaic_notify` → the request socket,
+   which is in PID 1's poll set. An incoming call therefore wakes the loop
+   immediately at any tick, and the tick only bounds housekeeping. (My first
+   draft of this section claimed the opposite -- that the tick *was* the ring
+   latency -- and that claim was wrong; it is worth knowing which way it was
+   wrong, because lengthening a tick that gated ring detection would have
+   silently dropped calls.)
+
+   Charging deliberately keeps the 10 s tick: the fast-charge re-assert and the
+   45 C back-off both live on that path, and a minute of delay on a thermal
+   clamp is worth more than the wakeups it saves.
+
+4. **The UI re-reads the pack every 15 s.** Four sysfs files, two of which are
+   PMIC ADC channels (voltage, temperature). It is now 60 s while nothing is
+   lit: the main panel dark and the outer display past its 10 s window. Nothing
+   reads those numbers when neither is showing.
+
+5. **Vendor logging writes to tmpfs continuously.** rild alone emits
+   `handleSignalStrength` every few seconds; the IMS daemons add their own. It
+   all lands in `/tmp/logd.log`, which is RAM, but the write, the wakeup and the
+   CPU to format it are real. It cannot be turned off without stopping the
+   daemons that also deliver calls, so it stays. What v377 does do is stop
+   *multiplying* it: the modem publisher no longer re-reads the log every 15 s
+   while dark.
+
+### The analog audio stage was powered up from boot, and nothing turned it off
+
+This is the one that no CPU measurement could ever have shown, and it is exactly
+the shape of drain being chased here.
+
+The codec's power-on defaults are not idle defaults. Measured on the handset
+(recorded in `chime.rs`): `Voice_Amp_Switch` comes up **On** -- the earpiece
+amplifier enabled with nothing to amplify -- along with the ADC switches and
+`AUD_CLK_BUF_Switch`. The only code that ever turned them off was `speech_down`,
+which runs when a **call ends**. So on a phone that had been flipped open and
+shut, played its chime and never taken a call, the entire analog stage sat
+powered for the whole uptime.
+
+`audio_idle()` is that teardown split out and called once at boot, after `/system`
+is mounted (it needs `tinymix`) and in a forked child, because eight controls with
+a 3 s ceiling each would otherwise be able to stall PID 1 for 24 s. The control
+names and their order are `speech_down`'s unchanged -- a sequence a real call
+already produces -- so it cannot leave the path in a state that has never been
+tested. `speech_on` re-asserts everything a call needs, and the chime route sets
+its own eight controls, so both still work from here.
+
+### Checked and dismissed, with the reason
+
+- **The USB gadget.** `ENABLE_GADGET` is on, which keeps the device controller
+  and PHY configured. With no cable VBUS is absent and the PHY idles; the serial
+  console is the only way into this phone, so it is not a candidate anyway.
+- **The vibrator.** Driven only by `ringer::buzz`, which is a bounded timed
+  activation. Nothing polls it.
+- **`/tmp` writes.** `logd.log`, the settings files and the fuel samples are all
+  RAM. There is no flash to wear and no I/O wait to pay.
+- **`save_epoch`.** Once a minute into `/data`, which is a tmpfs on this device
+  (see the v376 section), not a partition.
+- **The IMS daemons.** Measured at 0 % each (`power` on the handset, v285). Their
+  sockets block; they are not loops.
+- **`spin_watch`.** One `/proc` scan of five names a minute, and it exists to
+  catch a daemon that *would* pin a core all night. Removing it to save the scan
+  would be trading a known-small cost for an unbounded one.
+
+
+
+- **Suspend.** Still the biggest lever, still off, and the reason is measured,
+  not defensive: with the suspend HAL registered the AP enters suspend and the
+  MT6357 watchdog resets the board every ~50 s (v206). `idle 20` remains the
+  bounded way to test it.
+- **The `vx-init` wake lock**, held forever and re-asserted every pass. It is
+  what enforces "never suspend". If suspend is ever proven, deleting this line
+  is the switch.
+- **`slub_debug=OFZPU` in the bootargs.** Real, per-allocation, and it costs in
+  proportion to work done rather than as a constant draw. Removing it needs a
+  device-tree edit, which is what broke the panel twice.
+- **`maxcpus=8`.** This SoC has none of the spare cores it asks for; the
+  parameter is inert here.
+- **The gadget warden's 20 s check.** A wedged UDC looks exactly like a hung OS
+  and cannot be recovered over USB, so it stays fast even at night.
+
+### What to measure next
+
+Two numbers separate item 1 from item 2, and both come from the same console
+command, off the charger, panel dark, untouched:
+
+```
+power          # battery uV/uA, then cpu over 2 s
+at AT+CFUN=4   # radio off; needs the AT port free, i.e. rild not holding it
+power          # the same line, a minute later
+```
+
+The first `power` is the whole night's draw. If the second one drops the current
+by only a few mA, the radio was never the load and the DSI/panel is the item to
+chase -- which means fixing `primary_display_suspend` on this kernel, or writing
+the `fb0/blank` experiment with a known-good recovery in reach. If the second
+one collapses to single digits, the drain is the baseband, the display is
+second-order, and the next question is how long LTE stays out of DRX.
+
+Either way it is a measurement, not another guess, and it costs a minute.
+
+## The budget for "a couple of days"
+
+The pack reports `charge_full` 2946 mAh. Two days is therefore an average of
+
+```
+2946 mAh / 48 h = 61 mA
+```
+
+and three days is 41 mA. Everything else in this document is noise next to that
+number, because of where this phone's idle current actually comes from:
+
+| State | Draw | Two days? |
+|---|---|---|
+| Suspended (`idle auto`) | single-digit mA | yes, with ~90% of the pack left for use |
+| Awake, loop ticking, panel dark | the SoC + baseband + DSI scanout over 100 mA | no -- about 20 h |
+| Panel lit | that plus backlight | no |
+
+So the shapes of the two halves of the request are different, and only one of
+them is still open:
+
+- **Out of use** is a sleep problem, not a tuning problem. No amount of
+  lengthening timers gets an awake SoC under 61 mA; `idle auto` does, because a
+  suspended rail is a few mA. That is the mode this build adds.
+- **In use** is already as cheap as this hardware goes for the work being done:
+  a 2.4" 240x320 panel is a small backlight (tens of mA, not hundreds), the
+  backdrop is throttled to 10 fps after three seconds of no input, and idle
+  polls are a second apart. The remaining in-use lever is brightness, which is
+  the user's to set.
+
+The 240x320 geometry is what makes this comfortable rather than marginal: a
+bigger, denser panel would put the backlight and the DSI link in charge of the
+power budget, and "days" would stop being about sleeping at all.
+
+## What is left, and what is deliberately not changed
+
+Standby and in-use have different answers now, and it is worth writing down why
+some obvious-looking levers were left alone — "we thought about it" is more
+useful than a later re-litigation.
+
+### Done: the loop no longer wakes up to do nothing (v379)
+
+A pass that returned from a full five-minute nap still took the 10 s sleep at the
+bottom of PID 1's loop before deciding to suspend again. That is 10 s awake in
+every 310 s, and the awake rail is over a hundred milliamps against single-digit
+suspended:
+
+```
+0.033 x 120 mA + 0.967 x 8 mA  = 11.7 mA   (with the sleep)
+0.001 x 120 mA + 0.999 x 8 mA  =  8.1 mA   (without it)
+```
+
+so it was about a third of standby current for no benefit at all. The pass now
+returns straight to the next nap when the alarm is what ended the last one.
+
+The obstacle was that the housekeeping was gated on `iter % 6`, which only means
+"once a minute" while every pass takes that sleep — after a nap, six passes could
+run in a second and fire the charger re-assert and the spin check back to back.
+All of those gates are wall-clock deadlines now (`next_hk`, `next_log_line`,
+`next_gadget_reap`, `next_gadget_retry`, `next_gadget_retry_slow`), so the cadence
+no longer depends on how long a pass took. That also removes a real fragility: any
+future change to the sleep duration would silently have changed how often the
+charger is checked.
+
+### The mode has to survive a reboot, and /data cannot do it (v380 -> v382)
+
+`idle auto` armed a file in `/tmp`, so the one setting that reaches two days was
+gone on every restart. The obvious fix is to write it under `/data` — and that is
+what v380 did, and it was wrong, for a reason worth recording so nobody tries it
+again:
+
+```
+tmpfs /tmp tmpfs rw,size=969584k
+tmpfs /data tmpfs rw,size=969584k
+```
+
+`/data` is a **tmpfs**. It has been at every boot this OS has ever had. The real
+`userdata` partition (12 GB, `mmcblk0p45`) is `dm-default-key` encrypted and its
+key is wrapped through keymaster, which this OS does not implement, so init mounts
+a tmpfs over `/data` and deliberately never touches the encrypted volume. The
+consequence is broader than standby: **every** setting under `/data/local/tmp`
+(ringer, ringtone, skin, look), the console-wedge counter and now this marker were
+all being written to RAM.
+
+Measured on the handset: after a reboot, `/data` held a single entry, `local`.
+v380's `idle auto` therefore answered `this boot only (no /data to keep it in)`,
+which was true and useless.
+
+The marker now lives in `/mnt/vendor/nvdata/vortex/idle-auto`. That is a real
+ext4 partition, mounted rw by `mount_android`, and it is where MTK keeps modem
+NVRAM — a small file in its own subdirectory does not touch any NVRAM entry. It is
+the only writable persistent filesystem this OS mounts. `idle off` removes it, so
+the way out is still one command and it also holds across restarts; an off switch
+that a reboot undoes would be worse than no off switch at all.
+
+Two supporting facts, both measured:
+
+- **Suspend works, but only half of it.** `suspend_stats/success` went `0 -> 1` on
+  `idle 20` and the phone came back. That counter is the kernel's: it says the
+  core slept and woke. It says nothing about device state, and it turned out the
+  *display* did not come back at all -- v384 fixes that, see the section at the
+  end. The counter was treated as "suspend works" for a week; it only ever meant
+  "the SoC resumed".
+- **`mkdir` is single-level.** `mkdir("/data/vendor/vortex")` failed with ENOENT
+  because `/data/vendor` did not exist, which is why the first attempt at this
+  reported no persistent store. `mkdir_data_vendor()` creates both levels; it also
+  repairs rild's `/data/vendor/radio` and the wedge counter's directory, both of
+  which had been silently absent.
+
+### Not changed: a longer nap than 300 s
+
+It looks free — the RTC alarm is armed before every suspend, so nothing can
+outlive it — and it halves the wake count again. But the gain over v379 is ~0.05 %
+of standby, and the cost is real: `pdn_keeper` does not run while suspended, so a
+longer nap is a longer window in which a dropped PDN or IMS registration goes
+unnoticed. Minutes of exposure per day is not worth a rounding error.
+
+### Not changed: CPU frequency caps and core hotplug
+
+`schedutil` is the governor and it scales down on its own; the idle cores sit in
+WFI, which is nearly free. Capping `scaling_max_freq` would trade responsiveness
+for a gain that only shows up under sustained load, which is exactly when someone
+is using the phone and does not want it slow. Hotplug costs more in latency and
+risk than WFI costs in power.
+
+### Not changed: writeback and scheduler tunables
+
+`dirty_writeback_centisecs` is at its 5 s default. It only costs anything when
+there is dirty data to write, our own status files land on tmpfs, and stretching
+it risks losing real writes on a phone that can be powered off abruptly. Not a
+trade worth making for an unmeasurable gain.
+
+### Checked and genuinely absent
+
+These are the usual suspects on this SoC, and they are not present — worth
+knowing so nobody hunts them again:
+
+| Suspect | Status |
+|---|---|
+| Periodic timer tick | `CONFIG_NO_HZ_IDLE=y` — the tick stops when idle |
+| Thermal zone polling | no `thermal-zones` in the DT at all, so nothing polls |
+| Touch controller | this device has **no touchscreen**; the keypad is the only input |
+| Ambient-light sensor | a `CM36558` driver is built and `als_ps@0` exists, but the node says `mediatek,als_ps` while the driver matches `mediatek,alsps`, and it has no `reg` — it could never bind. Fixing it is pointless: stock Android on this handset logs `alsps_open: Couldn't open als_ps` and `DisplayPowerController: cannot find light sensor`. The sensor is not fitted, so backlight stays manual |
+| Sensor hub / accelerometer | no nodes beyond the dead `als_ps` stub, nothing opens them |
+| Persistent `/data` | **does not exist.** `/data` is a tmpfs; `userdata` is `dm-default-key` encrypted and cannot be mounted here. Persistence must use `/mnt/vendor/nvdata` |
+| Outer display scanout | `vortex_sub_lcm` comes up blanked and keeps its last frame |
+| Audio codec | amplifiers, ADCs and the clock buffer are switched off at boot |
+| Modem logging | `mdlog`/`mddiag` are console commands, not started by default |
+
+### The one number still worth measuring
+
+Vendor daemons (`rild`, `volte_md_status`, `volte_imcb`, `volte_stack`, `muxd`)
+are closed binaries on their own timers. `spin_watch` kills one only at 50 % of a
+core, so a daemon idling at 10 % forever is invisible to it — and 10 % of a core
+is a few milliamps, which matters in use. `power` already prints each daemon's CPU
+over a two-second window; that is the measurement, and it needs the phone.
+
+### Reaching the target, in order
+1. `power` on the console. The new `suspend:` line is the ground truth --
+   `ok=` is transitions the kernel completed, `fail=` names the device that
+   refused. `ok=0, fail=0` means suspend was never even attempted; `fail>0` with
+   a `last=` device names the driver to fix. This line exists so the next round
+   is not another guess.
+2. `idle 20`, then `power` again. Twenty seconds is a test, not a mode: the RTC
+   alarm is armed before the write, so the worst case is one reboot. Watch for
+   `suspend refused` (the kernel said no) versus silence and a fresh boot (the
+   resume did not survive).
+3. If it survives, `idle auto`. From then on the SoC naps in five-minute chunks
+   whenever the panel is dark, no call is up and the charger is off, and the
+   command keeps itself across reboots (v380) so this is not something to
+   remember after every restart. This is the only configuration that reaches two
+   days.
+4. Watch `suspend_stats/success_count` climb across a night, and the `power`
+   current line stay in single digits. If it does not, the `last=` device from
+   step 1 is the answer.
+
+The nap log line reports real elapsed time, so it is also the check on the nap
+itself: `slept 300s (nap 1)` is a clean five minutes, and `slept 1s` repeated
+means something wakes the SoC a second after it suspends. The usual suspects are
+a 1 Hz timer in the UI poll and the modem's DRX tick; the `success_count` in
+step 1 tells the two apart from "never suspended at all".
+
+`idle off` disarms all of it for the rest of the boot and removes the persisted
+marker (v380), which matters because a suspended phone cannot be flashed.
+
+One thing to verify at step 3, and the reason it is not the default: an
+incoming call has to wake the AP. On MTK that is the CCCI wakeup path, and if
+it is not registered the phone sleeps through the ring. Test it deliberately --
+arm `idle auto`, close the lid, call it -- before leaving it armed overnight.
+
+## What wakes the SoC, from the kernel source
+
+Standby is only as good as its wake sources, and these are the ones this build
+actually has. Everything below was read out of the tree, not assumed.
+
+| Wake source | Driver | Reaches userspace as |
+|---|---|---|
+| Modem CCIF + MD watchdog | `eccci/modem_sys1.c`: `irq_set_irq_wake(ap_ccif_irq_id, 1)`, and `__pm_wakeup_event(peer_wake_lock, 1 s)` on `AP_MD_PEER_WAKEUP` | rild's read returns, `+EAIC`/SMS data is in the buffer |
+| Hinge (hall) | `vortex_lid.c`: `request_threaded_irq()` on gpio5 / EINT 5 plus `enable_irq_wake()` | `/dev/input/eventN`, name `HALL`, keys 56 and 100 |
+| Keypad | `keyboard/mediatek/kpd.c`: `enable_irq_wake(kp_irqnr)` in `.suspend`, `__pm_wakeup_event(kpd_suspend_lock, 500)` per key | `/dev/input/event0` |
+| RTC alarm | the nap arming itself (`suspend_for`) | the loop resumes |
+| USB / charger | VBUS interrupt | `cable_present()` |
+
+### Calls: yes, they wake the phone
+
+The baseband is never powered down by AP suspend. `ccci_modem_suspend()` on
+mt6739 is a no-op that returns 0 (`mt6739/md_sys1_platform.c`), and `.resume`
+only restores the CLDMA registers -- so the modem keeps its network registration
+and its DRX cycle while the AP is asleep. A page that the network delivers to it
+is real work for the baseband, and when it has something for the AP it asserts
+CCIF, which is registered as a wakeup IRQ.
+
+The userspace chain after that wake is the ordinary one: rild reads the URC, the
+log sink turns `+EAIC` into `incoming <id> <seq> <number>` on the request socket,
+PID 1 forks the call child, the call child publishes `/tmp/call-state`, the UI
+sees it within its one-second poll, lights the panel and rings. Nothing in that
+chain needs the phone to have been awake beforehand.
+
+Two things were needed for this to be true, and both are in this build:
+
+- **The nap must not be re-entered with a call up.** `call_running()` reads
+  `CALL_PID`, and in PID 1 that is always -1: the fork happens in the console
+  child, which owns the request socket. A gate built on it would have hung up
+  mid-ring -- "no call", five-minute nap. The gate is `call_live()`, which reads
+  the shared `/tmp/call-state`.
+- **A nap cut short must be followed by a short one.** An early wake means the
+  modem asserted; the next nap is 20 s, not 300 s, until one runs to its alarm.
+  `/sys/power/suspend_stats/success` climbing while `early=` stays at zero is the
+  signature of clean, uninterrupted nights.
+
+The ring also survives the boot-time audio power-down: `ring_route(true)` turns
+`Speaker_Amp_Switch` and `Ext_Speaker_Amp_Switch` back on, and the call path
+turns `Voice_Amp_Switch` back on when it raises the audio. If the player cannot
+open the PCM at all, the UI falls back to `ringer::buzz()` -- a call always
+announces itself even when the sound path is broken.
+
+### SMS: the modem wakes, nothing reads it
+
+`+CMTI` is not parsed anywhere in this tree. That is the pre-existing state
+(`docs/MODEM.md`: "nothing parses or stores them"), and standby does not change
+it: a message that arrives while the phone is asleep wakes the AP through the
+same CCIF path as a call, the URC is logged unread, and the message stays in
+modem storage until `sms list` reads it with `AT+CMGL`. So a night's messages are
+not lost -- they are unannounced. Implementing it is a UI job: parse `+CMTI`,
+read the message by index, apply the same "dark panel means standby" rule the
+call path uses so a message does not keep the phone awake.
+
+One limit worth knowing: modem/SIM storage holds tens of messages, and nothing
+deletes them, so a phone that runs for days without `sms list` can eventually
+fill it.
+
+### The lid: a wake source now, and how it was made one
+
+This was the one real gap in `idle auto`, and it is fixed in the kernel rather
+than worked around in userspace.
+
+The board's device tree gives the `hall` node the `mediatek,mhall` compatible
+and nothing else — no `interrupts`, no EINT phandle. `vortex_lid` therefore began
+life as a polled sysfs value, which is enough to know whether the lid is shut but
+useless for waking a suspended SoC: the magnet could move all night and nothing
+would look at the pin. The vendor driver stock used cannot help either (it
+matches `"mediatek, hall-eint"` with a space and wants a `deb-gpios` property the
+node does not have), and `CONFIG_MTK_HALL` is off in this build.
+
+The pin does not need a DT interrupt, because the EINT number is a property of
+the pin table, not of the node. `pinctrl-mtk-mt6739.h` declares
+
+    MTK_PIN_LEGACY(5, "GPIO5", MTK_EINT_FUNCTION(0, 5), ...)
+
+so gpio5 is EINT 5, in pin mode 0. The pinctrl driver on this tree is PARIS
+(`CONFIG_PINCTRL_MTK_PARIS`), it builds the EINT block because `CONFIG_EINT_MTK`
+is on, and its `to_irq` maps a pin through `desc->eint.eint_n` — so
+`gpio_to_irq()` returns a real virq without a single line of device tree.
+
+What the driver does now, in `lid_irq_setup()`:
+
+1. Finds **the** gpiochip, by matching `chip->of_node` against the
+   `mediatek,mt6739-pinctrl` node. This has to be exact. The pin number is
+   arithmetic on `chip->base`, so a base taken from a PMIC pin controller lands
+   on a real but unrelated IRQ — and the driver would then request that line and
+   arm wake for it. The touch panel and keypad both live on this EINT block, so
+   that would be a stolen interrupt, not a failed one.
+2. `gpio_to_irq(base + 5)`, which goes through the pin table to EINT 5.
+3. `request_threaded_irq()` on both edges, `IRQF_ONESHOT`, with a thread that
+   sleeps 25 ms and re-reads the settled level — the switch chatters as the
+   magnet crosses, and which edge it is does not tell you the direction.
+4. `enable_irq_wake()`. `mtk_eint_irq_set_wake()` only sets a mask bit and always
+   succeeds, so success alone is not proof; the driver records it in
+   `wake_armed` and exposes `/sys/devices/platform/hall/wake`.
+
+It also registers an input device named `HALL` reporting the two codes stock
+used — 56 (`KEY_LEFTALT`) shut, 100 (`KEY_RIGHTALT`) open — which is exactly what
+`os/src/main.rs` already understood, so the userspace side needed no new logic.
+The UI opens event nodes 0..7 rather than 0..5 for this, because the hall device
+now takes a slot of its own and can land past event5.
+
+Two things this does *not* claim:
+
+- If `gpio_to_irq()` fails, or the IRQ request fails, the driver logs it, falls
+  back to the sysfs value, and `wake` reads 0. `power` prints that as
+  `lid wake: no` and `idle auto` refuses to promise otherwise. A phone in that
+  state still wakes on a key.
+- Whether the EINT survives suspend is a hardware question this code cannot
+  answer. `mtk_eint_do_suspend()` writes the wake mask, which is the mechanism
+  stock used for every EINT on this phone, so the expectation is yes; the check
+  is empirical, below.
+
+### Proving the hinge wakes it
+
+The test is short and needs no tools beyond the console:
+
+```
+idle auto                  # note the "lid wake:" line -- it must say yes
+power                      # record ok= and early=
+# close the lid, wait for it to go dark, then open it
+power                      # ok= must have climbed, early= with it
+```
+
+An `ok=` that climbed together with `early=` while the lid was opened is the
+whole mechanism working: the AP suspended, the magnet woke it, and the nap ended
+before its alarm. If `ok=` climbed but `early=` did not, the phone is waking only
+on the alarm and the EINT is not doing anything — `wake` reading 1 in that case
+means the EINT is armed but the pad is not firing, which points at the mux being
+restored under it (the `remux` attribute exists for exactly that).
+
+The confirmation that costs nothing: `cat /proc/interrupts | grep vortex_lid`
+should show a non-zero count that increments once per lid movement. Two counts
+per movement, not one, because both edges are wired.
+
+## v384: the display never resumed, and that was the freeze
+
+"This works" was written above after the counter moved. Then the phone froze.
+
+> after sleep wake, its stuck and frozen on the display, wont do anything so im
+> rebooting
+
+The screen kept the frame it had when the nap started and nothing it was told to
+do afterwards changed it. The same failure had already happened once and was
+misread: after `idle 60` the COM port stayed enumerated but the tty stopped
+answering, which looked like a USB gadget problem and was written up as one. It
+was the same wedge. The console was fine; the machine was stuck on the far side
+of a display resume that had not happened.
+
+### The source settles it
+
+`drivers/misc/mediatek/video/mt6739/videox/mtkfb.c` registers system-PM
+callbacks, so it looks for a moment as if the display is handled:
+
+```c
+static struct platform_driver mtkfb_driver = {
+	.driver = { .pm = &mtkfb_pm_ops, ... },
+};
+
+static const struct dev_pm_ops mtkfb_pm_ops = {
+	.suspend = mtkfb_pm_suspend,
+	.resume  = mtkfb_pm_resume,
+};
+```
+
+Both are thin wrappers, and both do nothing:
+
+```c
+static int mtkfb_suspend(struct device *pdev, pm_message_t mesg)
+{
+	ovl2mem_wait_done();          /* wait for a writeback */
+	return 0;
+}
+
+static int mtkfb_resume(struct device *pdev)
+{
+	MTKFB_LOG("[FB Driver] mtkfb_resume()\n");
+	return 0;                     /* and that is the whole resume */
+}
+```
+
+The DSI link, the OVL and the panel are never re-initialised. The code that
+actually tears the display down and builds it back up is
+`primary_display_suspend()` / `primary_display_resume()`, and the driver's own
+callers reach those from exactly two places:
+
+- `mtkfb_blank()` on `FB_BLANK_POWERDOWN` / `FB_BLANK_UNBLANK`, i.e.
+  `/sys/class/graphics/fb0/blank`. docs above record that writing 4 there
+  **reboots this kernel**, so nothing in this OS has ever written it.
+- the private ioctls `MTKFB_POWERON` / `MTKFB_POWEROFF`.
+
+Nothing in this OS called either one. So every suspend stopped the SoC with the
+display engine holding whatever it was scanning, and the resume restarted the
+SoC around a display engine that was never told the world had changed. Result:
+last frame on the glass, no repaint, no input reaction. Frozen.
+
+### The fix is the ioctl pair, not the blank node
+
+`mtkfb.h` defines them as `_IO('O', 12)` and `_IO('O', 13)`, which on arm32 is
+`0x4F0C` and `0x4F0D` — the constant-folded forms of `MTK_IO(n)`:
+
+```c
+#define MTK_IO(num)  _IO('O', num)
+#define MTKFB_POWERON   MTK_IO(12)
+#define MTKFB_POWEROFF  MTK_IO(13)
+```
+
+These are the pair Android's display HAL uses to blank and unblank the panel.
+They call the same functions the blank node does, but directly, without
+`mtkfb_early_suspend()`, and both handlers are guarded (`already sleep, skip` and
+`is still in MTKFB_POWERON`), so calling either twice is a no-op, not a hazard.
+That is why this is a userspace change and not a kernel rebuild:
+`display_power()` in `os/src/init.rs` opens `/dev/graphics/fb0` and issues one of
+them.
+
+`suspend_for()` now brackets the nap with the pair:
+
+```rust
+let disp = display_power(false);          // primary_display_suspend()
+let rc   = write_bytes(SUSPEND_STATE, b"freeze\n");
+let after = rtc_epoch();
+let back = display_power(true);           // primary_display_resume()
+```
+
+A failure in either half logs one line naming which one, so a future freeze is
+diagnosed from the console instead of from the glass.
+
+### Test it with the display only, before trusting a nap
+
+`dispoff` and `dispon` are console commands that issue the same two ioctls and do
+nothing else. That separates "is this ioctl safe on this kernel" from "does
+suspend resume its display", which are two different questions and only one of
+them costs a reboot to get wrong:
+
+```
+dispoff        # panel goes dark, phone stays alive, console keeps answering
+dispon         # the same frame comes back
+idle 20        # only now: nap, then the display must be alive, not frozen
+```
+
+If `dispoff` reboots the phone, the ioctl path shares fb_blank's failure and the
+display cannot be suspended without a kernel patch. In that case `idle auto` must
+stay off: a phone that freezes is worse than a phone that lasts 20 hours.
+
+### The same change is the largest remaining saving
+
+The display link was item 1 on the v377 drain list, and it was left alone
+precisely because there was no safe way to power it down:
+
+> the OVL reads a 307 KB framebuffer and the DSI scans it out at ~60 Hz forever,
+> with the glass dark
+
+`MTKFB_POWEROFF` is that way. So the freeze fix and the last big standby item are
+one change: a suspended phone now stops scanning a framebuffer nobody is looking
+at. If `dispoff` is clean, the v384 night is the first one measured with the
+display genuinely off rather than merely black.
+
+## v385: the console test that proved nothing, and why
+
+v384 went onto the handset, and `dispoff` answered with silence. `stat` and
+`power` both replied, the phone was clearly alive, so the first reading was that
+the display ioctl had wedged the console. It had not run at all:
+
+```rust
+} else if cmd == b"dispoff" || cmd == b"dispon" {      // never matched
+```
+
+The console line arrives with its trailing CR still attached. `cmd_is()` in this
+file exists for exactly that reason -- it accepts `' '`, `'\t'`, `'\n'`, `'\r'` or
+NUL as the word boundary -- and every other branch in the dispatcher uses it. An
+exact compare missed both spellings, fell through to the unknown-command case,
+and that case prints nothing by design. A silent non-match and a wedged console
+are indistinguishable from the outside, which is what made this cost a flash
+cycle.
+
+Both words are now dispatched with `cmd_is()` and both are listed in `help`, so
+the next test of them cannot be ambiguous. v385 is that fix.
+
+## v386: `last=alarmtimer` was an ordering bug, not a wakeup source
+
+With the commands dispatching, the first real nap on the handset gave:
+
+```
+suspend: ok=0 fail=1 early=0 naps=0 last=alarmtimer
+```
+
+The phone survived and the display came back, so the freeze was gone -- but it
+never slept. `last=` is `/sys/power/suspend_stats/last_failed_dev`, and the
+device that failed is `alarmtimer`. The reason is in `kernel/time/alarmtimer.c`:
+
+```c
+if (min == 0)
+	return 0;
+
+if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
+	__pm_wakeup_event(ws, 2 * MSEC_PER_SEC);
+	return -EBUSY;
+}
+```
+
+The alarmtimer device aborts the suspend when the soonest alarm is **under two
+seconds away**, and it is reached late in device suspend. v384/v385 armed the RTC
+wakealarm *before* that sequence started, so twenty seconds of budget were spent
+on device suspend and the ~2 s that remained tripped the abort. Nothing was wrong
+with the RTC, the wake sources or the display: the countdown was started too
+early, and the nap was being cancelled by its own alarm.
+
+The fix is ordering. Power the display down first, read the clock *after* that,
+arm the alarm, then write `freeze`:
+
+```rust
+let disp = display_power(false);
+let now = rtc_epoch();            // nothing sleeps during the setup
+let _ = write_num_file(RTC_ALARM, 0);
+write_num_file(RTC_ALARM, now + secs);
+let rc = write_bytes(SUSPEND_STATE, b"freeze\n");
+```
+
+Measured on the handset after that change: `suspend: ok=1 fail=0 early=0`. The
+display came back, `vortex` was still running, and the modem re-attached to
+310410 without help.
+
+Worth keeping in mind for the next version of this code: `fail=` with a populated
+`last=` names a device, and a device that fails with `-EBUSY` just before the nap
+should be read as "the alarm was too close", not as "something is holding a wakeup
+source". Both look identical in the counters.
+
+### The setup cost is measured, not assumed
+
+`display_power(false)` is cheap only if it is cheap every time, so `suspend_for`
+now times it and prints one line when it costs more than 500 ms:
+
+```
+vortex-init: display power-down took NNN ms before the nap
+```
+
+That number is the difference between a five-minute nap and a five-minute nap with
+a fifth of a minute of awake display work in front of it. On the first successful
+nap the line did not appear, so the setup is under half a second and the nap is
+the only cost.
+
+

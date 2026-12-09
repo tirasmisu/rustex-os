@@ -279,3 +279,56 @@ pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
         text_centered(110, b"VORTEX", 1, DIM);
     }
 }
+
+/// The lid while a call is up.
+///
+/// `phase` is coded by the caller: 0 incoming, 1 dialing, 2 ringing, 3 active,
+/// 4 ended, 5 missed. This panel is 128 px wide and glanceable, so the number is
+/// the last seven digits at scale 2 (a whole ten-digit number at scale 2 does
+/// not fit, and a clipped number is worse than a short one), with the full one
+/// never needed here: you already know who is calling or whom you dialled.
+pub fn render_call(phase: u8, number: &[u8], secs: i64, mute: bool, speaker: bool) {
+    fill(BG);
+    let (word, wc): (&[u8], u16) = match phase {
+        0 => (b"INCOMING", WARN),
+        1 => (b"CALLING", FG),
+        2 => (b"RINGING", FG),
+        3 => (b"IN CALL", GOOD),
+        5 => (b"MISSED", BAD),
+        _ => (b"ENDED", DIM),
+    };
+    text_centered(8, word, 1, wc);
+
+    // Last seven digits, scale 2.
+    let from = number.len().saturating_sub(7);
+    let mut nb = [0u8; 7];
+    let n = number.len() - from;
+    nb[..n].copy_from_slice(&number[from..]);
+    if n > 0 {
+        text_centered(40, &nb[..n], 2, FG);
+    } else {
+        text_centered(40, b"UNKNOWN", 2, DIM);
+    }
+
+    // The timer, which is the reason this screen exists at all: on a flip phone
+    // with the cover shut it is the only way to see that the call is still up.
+    if phase == 3 {
+        let s = secs.clamp(0, 5_999);
+        let t = [
+            b'0' + (s / 60 / 10 % 10) as u8,
+            b'0' + (s / 60 % 10) as u8,
+            b':',
+            b'0' + (s % 60 / 10) as u8,
+            b'0' + (s % 60 % 10) as u8,
+        ];
+        text_centered(72, &t, 3, FG);
+    }
+
+    if mute {
+        text_centered(110, b"MUTED", 1, WARN);
+    } else if speaker {
+        text_centered(110, b"SPEAKER", 1, GOOD);
+    } else if phase == 0 {
+        text_centered(110, b"GREEN ANSWER", 1, DIM);
+    }
+}

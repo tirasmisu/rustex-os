@@ -331,9 +331,22 @@ static void sub_pattern(struct vortex_sub *s)
 	}
 }
 
-static void sub_panel_on(struct vortex_sub *s)
+/* Paint the frame buffer black and send all of it.
+ *
+ * Used once, at boot, after the bring-up pattern: the panel's RAM keeps that
+ * pattern forever otherwise (nothing powers it down between blank and unblank,
+ * only DISPOFF), and DISPON makes it visible again. A lid that lights up grey
+ * for the length of the first full frame, every time it wakes, is exactly what
+ * that looks like.
+ */
+static void sub_clear(struct vortex_sub *s)
 {
-	int i;
+	memset(s->frame, 0, SUB_FRAME);
+	sub_flush(s);
+}
+
+static void sub_panel_on(struct vortex_sub *s)
+{	int i;
 
 	pin_set(s, P_RST, 0);
 	msleep(20);
@@ -377,6 +390,11 @@ static void sub_init_work(struct work_struct *w)
 
 	dev_info(s->dev, "first frame\n");
 	sub_panel_on(s);
+
+	/* Leave black in the glass, not the test pattern. The pattern exists to
+	 * prove the panel answers; it must never be the first thing a wake shows.
+	 */
+	sub_clear(s);
 
 	/* Come up dark.
 	 *
@@ -438,9 +456,14 @@ static DEVICE_ATTR_RW(dc_mode);
  * backlight off first would flash a white screen for the length of the command,
  * so the order is reversed on the way out.
  *
- * The shadow copy is invalidated on the way back on: it describes pixels that
- * were never displayed, and diffing against stale content would leave most of
- * the screen unpainted.
+ * The shadow copy is deliberately NOT invalidated on the way back on. Writes are
+ * refused while blanked, so the shadow and the panel's RAM are still in step
+ * when the display comes back: the next frame's diff is small, correct, and
+ * fast, and the clock that was on the glass is already there the instant the
+ * backlight comes up. Filling the shadow with 0xff instead (the old behaviour)
+ * made every wake a full 32 KB repaint -- and because the diff skipped exactly
+ * the pixels that differed from white, the lid flashed the boot pattern and
+ * then drew its white text in grey.
  */
 static void sub_blank(struct vortex_sub *s, bool display_on)
 {
@@ -449,7 +472,6 @@ static void sub_blank(struct vortex_sub *s, bool display_on)
 	if (display_on) {
 		mutex_lock(&s->lock);
 		burst(s, &cmd, 1, 0);
-		memset(s->shadow, 0xff, SUB_FRAME);
 		mutex_unlock(&s->lock);
 		pin_set(s, P_BL, 1);
 		s->blanked = false;

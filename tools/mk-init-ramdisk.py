@@ -121,7 +121,7 @@ def main():
         out += entry("vortex", 0o100755, data=ui, ino=8)
     if args.chime:
         out += entry("chime", 0o040755, ino=9, nlink=2)
-        for i, name in enumerate(("flip_open.wav", "flip_close.wav")):
+        for i, name in enumerate(("flip_open.wav", "flip_close.wav", "ring.wav")):
             path = os.path.join(args.chime, name)
             if not os.path.isfile(path):
                 sys.exit(f"missing chime asset: {path}")
@@ -130,11 +130,23 @@ def main():
         if args.player:
             player = open(args.player, "rb").read()
             check_static_elf(args.player, player)
-            out += entry("chime/vxplay", 0o100755, data=player, ino=12)
+            out += entry("chime/vxplay", 0o100755, data=player, ino=13)
+        # The ringtone set. The UI lists this directory, so a tone missing from
+        # the archive is a tone missing from the menu rather than a broken image
+        # -- but it still has to ship, or the picker has exactly one entry.
+        rdir = os.path.join(args.chime, "ringtones")
+        if os.path.isdir(rdir):
+            out += entry("chime/ringtones", 0o040755, ino=40, nlink=2)
+            for i, name in enumerate(sorted(os.listdir(rdir))):
+                path = os.path.join(rdir, name)
+                if not name.endswith(".wav") or not os.path.isfile(path):
+                    continue
+                out += entry("chime/ringtones/" + name, 0o100644,
+                             data=open(path, "rb").read(), ino=41 + i)
     if args.vxsuper:
         blob = open(args.vxsuper, "rb").read()
         check_static_elf(args.vxsuper, blob)
-        out += entry("vxsuper", 0o100755, data=blob, ino=13)
+        out += entry("vxsuper", 0o100755, data=blob, ino=14)
     out += trailer()
 
     # Uncompressed by default, and that is not a style choice. This device's

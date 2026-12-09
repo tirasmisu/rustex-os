@@ -1,0 +1,81 @@
+﻿
+  vortex-init: mux channels are up, running the modem stage\r
+> vortex-init: IMS daemons started before rild\r
+  vortex-init: volte_md_status running\r
+> vortex-init: volte_imsm_93 running\r
+> vortex-init: IMS daemons: volte_md_status=up volte_imcb=up volte_stack=up volte_ua=up volte_imsm_93=up\r
+> vortex-init: holding /dev/radio/pttyims open\r
+  vortex-init: radio sequence owns the modem; rild deferred to its handover\r
+  vortex-init: handing the AT channel to rild\r
+> vortex-init: IMS daemons started before rild\r
+> vortex-init: IMS daemons: volte_md_status=up volte_imcb=up volte_stack=up volte_ua=up volte_imsm_93=up\r
+> vortex-init: holding /dev/radio/pttyims open\r
+  vortex-init: rild radio: cycled by rild, cfun=1 cgatt=1, provisioning now\r
+> vortex-init: modem APN/IMS bring-up, transcript /tmp/modem-at.log\r
+  modem-at: AT+PSBEARER=1 -> OK\r
+  modem-at: AT+ECFGSET="disable_sms","0" -> ERROR\r
+> modem-at: AT+ECFGSET="report_eimsreginfo_urc","1" -> OK\r
+  modem-at: AT+ECFGSET="mtk_ct_volte_support","1" -> OK\r
+  modem-at: AT+ECFGSET="disable_cs_ss","0" -> ERROR\r
+> modem-at: AT+EIMSPDN="onoff",1 -> OK\r
+> modem-at: AT+EIMSESS=1 -> OK\r
+  modem-at: AT+EAPNLOCK=1 -> OK\r
+    full attribute string accepted for ereseller\r
+> modem-at: AT+EPDNCFG="eims_mtu",0 -> OK\r
+> modem-at: AT+EAPNSET="ims",1,"","" -> OK\r
+> modem-at: AT+EAPNSET="ims",2,"type=ims;protocol=IPV4V6;roaming_protocol=IPV4V6;authtype=0;carrier_enabled=1;max_conns
+=0;max_conns_time=0;wait_time=0;bearer_bitmask=2147483647;inactive_timer=0" -> OK\r
+>   full attribute string accepted for ims\r
+>   ims: profile written as the vendor literal (IPV4V6)\r
+  modem-at: AT+EAPNSET="ereseller",101,"","" -> OK\r
+> modem-at: AT+EAPNSET="ims",101,"","" -> OK\r
+  modem-at: AT+EAPNSET="",1,"","" -> OK\r
+> modem-at: AT+EIMSGEO=0,1,0.0,0.0,0.000 -> OK\r
+> modem-at: AT+EPDNCFG="eims_mtu",0 -> OK\r
+  modem-at: AT+EAPNSET="sos",1,"","" -> OK\r
+  modem-at: AT+CGPADDR=1 -> OK\r
+> modem-at: AT+EPDN=0,"addr" -> ERROR\r
+> modem-at: AT+EPDN=0,"ifst",20 -> ERROR\r
+> modem-at: AT+EPDN=1,"addr" -> ERROR\r
+> modem-at: AT+EPDN=1,"ifst",20 -> ERROR\r
+> modem-at: AT+EPDN=2,"addr" -> ERROR\r
+> modem-at: AT+EPDN=2,"ifst",20 -> ERROR\r
+> modem-at: AT+EPDN=3,"addr" -> ERROR\r
+> modem-at: AT+EPDN=3,"ifst",20 -> ERROR\r
+> modem-at: AT+EAPNACT=2,"ereseller","default",0 -> ERROR\r
+  VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1\r
+  [vx-init] cap=95 V=4403 I=-56 cc=-29460 t=283 \r
+> modem-at: AT+EAPNACT=0,"ereseller","default",0 -> ERROR\r
+> modem-at: AT+EAPNACT=1,"ereseller","default",0 -> OK\r
+    default PDN activated with first arg=1\r
+> modem-at: AT+EPDN=0,"addr" -> OK\r
+    staged IPv4 ccmni0 addr=10.108.153.18 up=1 addr_w=0 default_rt=0\r
+    default PDN cid=0 iface=ccmni0 staged=1\r
+> modem-at: AT+EIMSRCS=0,0 -> OK\r
+> modem-at: AT+EIMSCFG=1,0,0,0,1,1 -> OK\r
+  VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1\r
+  modem-at: AT+CGDCONT? -> OK\r
+>   ims: context defined at cid 2 (v356 baseline)\r
+> modem-at: AT+EAPNACT=1,"ims","ims",0 -> OK\r
+>   ims EAPNACT: OK\r
+>   ims: modem made no PDN proposal -- not confirming anything\r
+>   IMS bearer cid=2 iface=ccmni1 (ordinal guess; the modem has not named one yet)\r
+  modem-at: AT+CIMI -> OK\r
+>   IMSI saved for REGISTER\r
+> modem-at: AT+EPDN=2,"addr" -> OK\r
+    lo up=1 pre-poll: idx=3 up=1 up_now=1 mtu=1\r
+> modem-at: AT+EPDN=2,"addr" -> OK\r
+  modem-at: AT+CGCONTRDP=2 -> OK\r
+  VX 164s cap=95 V=4406 I=154 cc=-29460 t=280 Charging\r
+> modem-at: AT+CGACT? -> OK\r
+  modem-at: AT+CGCONTRDP -> OK\r
+  vortex-init: keeping the data bearer on /dev/radio/pttynwcmd\r
+> ims keep: cid 2 down, re-activating after the handover\r
+> ims keep: EAPNACT refused, tried CGACT=1,1\r
+  VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1\r
+  VX 285s cap=95 V=4404 I=122 cc=-29460 t=278 Charging\r
+> ims keep: cid 2 down, re-activating after the handover\r
+> ims keep: EAPNACT refused, tried CGACT=1,1\r
+  VX blk=85 host=2 blkdir=51 gde=1 mmc0=yes blk0=yes msdc=bound pwrap=bound defer=0 data=yes sys=yes ven=yes ttyGS0=1\r
+
+
