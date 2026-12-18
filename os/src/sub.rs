@@ -245,10 +245,16 @@ pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
     let pw = font::text_width(&pct, 1);
     text(W - pw - 2, 23, &pct, 1, if batt <= 15 { BAD } else { DIM });
 
-    // The clock, as large as the panel allows.
-    let hm = [b'0' + (hour / 10 % 10) as u8, b'0' + (hour % 10) as u8, b':',
+    // The clock, as large as the panel allows, on a twelve-hour dial.
+    let h12 = crate::ui::hour12(hour);
+    let hm = [b'0' + (h12 / 10 % 10) as u8, b'0' + (h12 % 10) as u8, b':',
               b'0' + (min / 10 % 10) as u8, b'0' + (min % 10) as u8];
     text_centered(46, &hm, 4, FG);
+
+    // AM or PM under the time, because at this size the digits fill the panel
+    // and there is no room beside them. A twelve-hour dial without it is
+    // ambiguous twice a day.
+    text_centered(76, crate::ui::half_of_day(hour), 1, DIM);
 
     // Date under it: "NOV 17 TUE".
     let dn = digits2(day.clamp(0, 99) as u64);
@@ -331,4 +337,33 @@ pub fn render_call(phase: u8, number: &[u8], secs: i64, mute: bool, speaker: boo
     } else if phase == 0 {
         text_centered(110, b"GREEN ANSWER", 1, DIM);
     }
+}
+
+/// The lid when a text arrives with the cover shut.
+///
+/// The panel is 128 px, so the sender is the last seven digits and the body is
+/// the first line that fits. Opening the phone shows the whole message.
+pub fn render_sms(peer: &[u8], text: &[u8]) {
+    fill(BG);
+    text_centered(8, b"MESSAGE", 1, WARN);
+    let from = peer.len().saturating_sub(7);
+    let shown = &peer[from..];
+    if shown.is_empty() {
+        text_centered(32, b"UNKNOWN", 2, DIM);
+    } else {
+        text_centered(32, shown, 2, FG);
+    }
+    // Two short lines of body. Scale 1 fits about 20 characters.
+    let mut line = [0u8; 20];
+    let n1 = text.len().min(20);
+    line[..n1].copy_from_slice(&text[..n1]);
+    if n1 > 0 {
+        text_centered(64, &line[..n1], 1, FG);
+    }
+    if text.len() > 20 {
+        let n2 = (text.len() - 20).min(20);
+        line[..n2].copy_from_slice(&text[20..20 + n2]);
+        text_centered(80, &line[..n2], 1, FG);
+    }
+    text_centered(110, b"OPEN TO READ", 1, DIM);
 }

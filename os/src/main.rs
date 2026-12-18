@@ -18,6 +18,8 @@ mod modem;
 mod ringer;
 mod sub;
 mod ui;
+mod contacts;
+mod messaging;
 
 use ui::*;
 
@@ -112,6 +114,32 @@ const MTKFB_META_RESTORE_SCREEN: usize = 0x4004_4F65;
 // with PID 1's nap instead of fighting it.
 const MTKFB_POWERON: usize = 0x4F0C;
 const MTKFB_POWEROFF: usize = 0x4F0D;
+
+/// Power the display engine. Both ioctls are idempotent in the driver, so a
+/// repeat is a no-op rather than a second resume.
+unsafe fn panel_engine(fb_fd: isize, on: bool) -> bool {
+    let cmd = if on { MTKFB_POWERON } else { MTKFB_POWEROFF };
+    sys3(SYS_IOCTL, fb_fd as usize, cmd, 0) >= 0
+}
+
+/// Point the panel at `page` and clear it.
+///
+/// `MTKFB_POWERON` runs `primary_display_resume()`, which tears the panel down
+/// and builds it back up. After that the scanout address is whatever the driver
+/// was left holding, and on this kernel the flip ioctl does not re-aim it. The
+/// boot path already knows the cure: `META_RESTORE_SCREEN` with `activate = 0`.
+/// It has to run after every POWERON, flip ioctl or not, or the panel comes
+/// back lit, grey, and frozen.
+unsafe fn aim_scanout(fb_fd: isize, var: &mut FbVarScreenInfo, page: u32, h: usize) {
+    var.activate = 0;
+    var.yoffset = page * h as u32;
+    let _ = sys3(
+        SYS_IOCTL,
+        fb_fd as usize,
+        MTKFB_META_RESTORE_SCREEN,
+        var as *mut FbVarScreenInfo as usize,
+    );
+}
 
 fn cstr(s: &[u8]) -> *const u8 {
     s.as_ptr()
@@ -361,9 +389,29 @@ pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
     dst
 }
 
+/// `memmove`, because the message ring shifts whole records down by one when it
+/// is full and the compiler turns that assignment into a memmove call. Overlap is
+/// the normal case there (source and destination are neighbouring entries), so
+/// this cannot just be `memcpy`.
 #[no_mangle]
-pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+pub extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+    let d = dst as usize;
+    let s = src as usize;
+    if d <= s || d >= s + n {
+        return memcpy(dst, src, n);
+    }
     unsafe {
+        let mut i = n;
+        while i > 0 {
+            i -= 1;
+            *dst.add(i) = *src.add(i);
+        }
+    }
+    dst
+}
+
+#[no_mangle]
+pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {    unsafe {
         let mut d = dst;
         let mut left = n;
         let byte = c as u8;
@@ -520,6 +568,9 @@ pub fn fmt_i32(v: i32, buf: &mut [u8]) -> usize {
 /// Marker the UI keeps while the main panel is lit, for PID 1's bearer keeper.
 /// Presence, not contents: absent means "nobody is looking".
 const AWAKE: &[u8] = b"/tmp/vx-awake\0";
+/// Set by init after a text has been stored. The UI lights the screen and
+/// removes the marker.
+const SMS_NEW: &[u8] = b"/tmp/vx-sms-new\0";
 
 const LID_LIT_SECS: i64 = 10;
 
@@ -593,7 +644,7 @@ const IDLE_STALL_MS: i64 = 250;
 /// Nothing has been touched for this long: drop the panel to DIM_LEVEL. The
 /// backlight is the largest power consumer we control, so dimming it after a
 /// short idle is worth far more battery than any amount of CPU tuning.
-const IDLE_DIM_MS: i64 = 15_000;
+const IDLE_DIM_MS: i64 = 20_000;
 
 /// Nothing has been touched for this long: turn the display off.
 ///
@@ -601,9 +652,11 @@ const IDLE_DIM_MS: i64 = 15_000;
 /// seconds. That "freeze" was a deliberate power decision and it looked wrong:
 /// a still backdrop with a lit backlight reads as a dead phone, and it saved
 /// almost nothing because the backlight stayed on and the screen kept scanning.
-/// Turning the panel off for real after a minute is both honest and far cheaper:
-/// the backlight is the biggest thing on this device that we control.
-const SCREEN_OFF_MS: i64 = 60_000;
+/// Turning the panel off for real after half a minute is both honest and far
+/// cheaper: the backlight is the biggest thing on this device that we control.
+/// Dim comes first at `IDLE_DIM_MS`, so the last ten seconds are a warning
+/// rather than a sudden black screen.
+const SCREEN_OFF_MS: i64 = 30_000;
 
 /// What to leak the backlight down to when idling. Not 0: the screen is still
 /// readable and the phone does not look dead, but it is several times cheaper.
@@ -997,6 +1050,17 @@ fn now_ms() -> i64 {
     t.sec as i64 * 1000 + t.nsec as i64 / 1_000_000
 }
 
+/// Arm the amplifier teardown after a flap sounded.
+///
+/// The delay is `/data/local/tmp/vx-settle` (chime.rs explains why it is a file):
+/// how long the loudspeaker route stays up after the chime. **0 means never tear
+/// it down** -- a deliberate test mode, because the second sound has always moved
+/// when this number moved and there is no other candidate left to measure.
+fn arm_chime_settle(at: &mut i64) {
+    let ms = chime::settle_ms();
+    *at = if ms > 0 { now_ms() + ms } else { 0 };
+}
+
 /// Whether the running kernel can take a panel-backlight write at all.
 ///
 /// Kernel #11 predates `mtkfb_set_backlight_gpio()`. Its LED driver's GPIO case
@@ -1029,6 +1093,11 @@ const BRIGHT_MAX: i64 = 255;
 /// reads as "the brightness keys do nothing". 25 is large enough to land on a
 /// different step every press.
 const BRIGHT_STEP: i64 = 25;
+
+/// How long the volume bar stays on the glass after a key. Long enough to read
+/// while a key is held and stepped (each press extends it), short enough that it
+/// is gone before anyone wonders why it is there.
+const VOL_OSD_MS: i64 = 1400;
 
 /// The panel backlight node. Writes to it are also gated in `write_int`.
 const BACKLIGHT_LCD: &[u8] = b"/sys/class/leds/lcd-backlight/";
@@ -1222,6 +1291,67 @@ fn key_name(code: u16) -> &'static str {
         139 => "MENU",
         _ => "?",
     }
+}
+
+// ---------------------------------------------------------------- text entry
+
+/// Multi-tap. The same key pressed inside the cycle window replaces the last
+/// character with the next one on that key instead of appending; a different key,
+/// or a pause, starts a new character.
+fn tap_apply(
+    buf: &mut ui::TextBuf,
+    code: u16,
+    upper: bool,
+    last: &mut u16,
+    idx: &mut usize,
+    last_ms: &mut i64,
+    now: i64,
+) {
+    let chars = match ui::tap_chars(code) {
+        Some(c) => c,
+        None => return,
+    };
+    let n = chars.len();
+    let c = if *last == code && now - *last_ms < 900 && *idx > 0 {
+        buf.back();
+        let i = (*idx) % n;
+        *idx = i + 1;
+        chars[i]
+    } else {
+        *idx = 1;
+        chars[0]
+    };
+    *last = code;
+    *last_ms = now;
+    let c = if upper && c.is_ascii_alphabetic() {
+        c.to_ascii_uppercase()
+    } else {
+        c
+    };
+    buf.push(c);
+}
+
+/// The digit a keypad key stands for, in dialer order (KEY_1 is code 2).
+fn key_digit(code: u16) -> Option<u8> {
+    match code {
+        2..=10 => Some(b'1' + (code - 2) as u8),
+        11 => Some(b'0'),
+        _ => None,
+    }
+}
+
+/// How many messages are in the open conversation, so UP cannot scroll past the
+/// oldest one into an empty screen.
+fn thread_len(peer: &[u8]) -> usize {
+    let mut n = 0usize;
+    for i in 0..messaging::count() {
+        if let Some(m) = messaging::get(i) {
+            if contacts::digits_eq(m.peer(), peer) {
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 // ---------------------------------------------------------------- status
@@ -1488,6 +1618,9 @@ pub unsafe extern "C" fn _start() -> ! {
     let mut front: u32 = 0;
     let mut aimed = false;
     let mut shown_sec: i64 = -1;
+    // Last time the mailbox file was re-read, in the same seconds clock as
+    // `now` in the loop. Zero means "immediately".
+    let mut last_msg_reload: i64 = 0;
     let mut lid_key = NO_LID_KEY;
     let mut last_meta: i64 = -1;
     let mut last_saved: i64 = -1;
@@ -1509,6 +1642,17 @@ pub unsafe extern "C" fn _start() -> ! {
         }
     };
     let mut panel_on = true;
+    // The speaker level the volume keys step: 0..VOLUME_MAX, mirrored to
+    // `/data/local/tmp/vx-volume` so the player sees it. Read once at startup so
+    // a reboot keeps the level instead of jumping back to full.
+    let mut vol = chime::volume();
+    // When the volume OSD stops being drawn. 0 means "not showing", which is the
+    // state the phone spends all its time in.
+    let mut vol_until: i64 = 0;
+    // Whether the OSD was on the glass in the last painted frame. The gap
+    // between this and "should it be showing" is when a repaint is owed: one to
+    // put it up, one to take it down.
+    let mut vol_drawn = false;
     // The idle timer's latch, separate from the power key's `panel_on` and from
     // the hinge. See the backlight block below for why all three are distinct.
     let mut screen_off = false;
@@ -1555,9 +1699,43 @@ pub unsafe extern "C" fn _start() -> ! {
     if skin == Skin::Liquid {
         step_blobs(w as i32, h as i32);
     }
-    let mut number = [0u8; 16];
+    // 20, not 16: a contact's number can be 20 characters (`+` plus 19 digits),
+    // and the dialer must be able to dial one from the address book without
+    // quietly losing the last four digits.
+    let mut number = [0u8; 20];
     let mut nlen: usize = 0;
     let mut note: &[u8] = b"";
+
+    // ---- contacts and messages ------------------------------------------
+    // The address book is loaded once at startup. Every screen reads the same
+    // array, so a save is visible to caller ID on the next repaint without a
+    // reload (and without two copies that can disagree).
+    contacts::load();
+    messaging::load();
+    let mut c_sel: usize = 0;
+    let mut c_top: usize = 0;
+    let mut c_idx: usize = 0;
+    let mut c_row: usize = 0;
+    // Editing: a slot index, or `usize::MAX` for a new entry.
+    let mut e_slot: usize = usize::MAX;
+    let mut e_field: usize = 0;
+    let mut e_title: &[u8] = b"NEW CONTACT";
+    let mut e_name = ui::TextBuf::new();
+    let mut e_number = ui::TextBuf::new();
+    let mut t_sel: usize = 0;
+    let mut t_top: usize = 0;
+    let mut peer = [0u8; 20];
+    let mut plen: usize = 0;
+    let mut t_scroll: usize = 0;
+    let mut compose = ui::TextBuf::new();
+    let mut upper = false;
+    // Multi-tap: which key, how far into its cycle, and when it was last pressed.
+    let mut tap_code: u16 = 0;
+    let mut tap_idx: usize = 0;
+    let mut tap_ms: i64 = 0;
+    // Set when the address book was opened from "+ NEW MESSAGE" rather than the
+    // menu, so picking a contact starts a conversation instead of showing it.
+    let mut pick_text = false;
 
     // Which way the hinge switch has the phone, and until when the lid stays
     // lit. `shut` starts false so the first real reading is a transition.
@@ -1661,6 +1839,15 @@ pub unsafe extern "C" fn _start() -> ! {
     let mut ring_pid: isize = 0;
     let mut ring_next: i64 = 0;
     let mut ring_silenced = false;
+    // One text alert, separate from the call ring so the two cannot stop each other.
+    let mut sms_ring_pid: isize = 0;
+    let mut sms_ring_until: i64 = 0;
+    let mut sms_lid_until: i64 = 0;
+    let mut sms_lid_shown = false;
+    let mut sms_peer = [0u8; 20];
+    let mut sms_peer_n = 0usize;
+    let mut sms_text = [0u8; 40];
+    let mut sms_text_n = 0usize;
     let mut was_ringing = false;
     let mut was_in_call = false;
     // When to put the audio path back after a flap sound, in ms. 0 = no flap
@@ -1712,23 +1899,16 @@ pub unsafe extern "C" fn _start() -> ! {
                 // showing the frame from before the sleep.
                 lid_key = NO_LID_KEY;
                 lid_call_key = -1;
-                // PID 1 powered the main display down before the suspend and
-                // back up after it (MTKFB_POWEROFF/POWERON). POWERON runs
-                // primary_display_resume(), which re-initialises the panel, so
-                // neither the backlight level nor the scanout page is what we
-                // left them as. panel_applied and front are this process's
-                // beliefs, not the hardware's: clear them, or the backlight
-                // block below skips its write because "nothing changed" and the
-                // phone resumes with a correct frame behind a dark panel.
+                // PID 1 powered the main display down before the suspend. A
+                // dark nap leaves it down; a lit panel, or a boot with no UI,
+                // gets POWERON from PID 1. Either way this process's beliefs
+                // about the backlight and the scanout page are stale, and
+                // POWERON re-initialises the panel, so clear them. The block
+                // below powers the engine on and re-aims it when the screen
+                // should be lit, and leaves it down when the glass is dark.
                 panel_applied = -1;
                 front = 0;
                 aimed = false;
-                // PID 1's resume leaves the engine *up*, even when the panel
-                // was dark before the nap -- so from here our POWEROFF cannot be
-                // assumed to still hold. Without this, a phone that naps with
-                // the glass dark comes back scanning 307 KB at 60 Hz behind an
-                // unlit LED until the next nap, which is the drain DISP-01
-                // exists to stop.
                 panel_reassert = true;
             }
         }
@@ -1741,7 +1921,7 @@ pub unsafe extern "C" fn _start() -> ! {
         // panel off: a real HALL event. A pad value read out of /dev/mem does not
         // count -- that read is what re-blanked the panel 200 ms after the hinge
         // said OPEN. If the pad is all this kernel has, the main panel is never
-        // covered, and the sixty-second timer is what saves the battery.
+        // covered, and the thirty-second timer is what saves the battery.
         let covered = shut && lid_trusted;
         let lit = !covered && panel_on && !screen_off;
 
@@ -1806,6 +1986,55 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }
 
+        // A stored text wakes the phone the same way a call does. The marker is
+        // removed here so standby can resume once the screen times out again.
+        let mut sms_mark = [0u8; 4];
+        if read_file(SMS_NEW, &mut sms_mark) > 0 {
+            unlink_file(SMS_NEW);
+            messaging::load();
+            note = b"NEW MESSAGE";
+            shown_sec = -1;
+            panel_dirty = true;
+            sms_peer_n = 0;
+            sms_text_n = 0;
+            if messaging::count() > 0 {
+                if let Some(m) = messaging::get(messaging::count() - 1) {
+                    sms_peer_n = m.peer().len().min(sms_peer.len());
+                    sms_peer[..sms_peer_n].copy_from_slice(&m.peer()[..sms_peer_n]);
+                    sms_text_n = m.text().len().min(sms_text.len());
+                    sms_text[..sms_text_n].copy_from_slice(&m.text()[..sms_text_n]);
+                }
+            }
+            if covered {
+                lit_until = now + LID_LIT_SECS;
+                sms_lid_until = now + LID_LIT_SECS;
+                sms_lid_shown = false;
+            } else {
+                panel_on = true;
+                screen_off = false;
+                dimmed = false;
+                last_key_ms = now_ms();
+            }
+            // One alert, not the repeating call ring. A live call keeps the
+            // loudspeaker; the text still lights the screen.
+            if !call_live && sms_ring_pid <= 0 {
+                if ringer::mode() == ringer::SOUND && !chime::muted() {
+                    sms_ring_pid = chime::ring_start();
+                    sms_ring_until = now_ms() + 3_000;
+                    if sms_ring_pid <= 0 {
+                        ringer::buzz(400);
+                    }
+                } else if ringer::mode() != ringer::SILENT {
+                    ringer::buzz(400);
+                }
+            }
+            ui_log(b"sms: new message\n");
+        }
+        if sms_ring_pid > 0 && now_ms() >= sms_ring_until {
+            chime::ring_finish(sms_ring_pid);
+            sms_ring_pid = 0;
+        }
+
         // --------------------------------------------------------- the ringtone
         let ringing = call.phase == Some(modem::Phase::Incoming);
         if ringing != was_ringing {
@@ -1866,7 +2095,7 @@ pub unsafe extern "C" fn _start() -> ! {
             // tinymix execs) and the recording, then switch the amplifier off
             // again. Too short a window cuts the tail off, and the amplifier's
             // own switch-off is audible as a click.
-            chime_settle_at = now_ms() + 3_500;
+            arm_chime_settle(&mut chime_settle_at);
         }
 
         // The flap sound ends, and the loudspeaker it played through is switched
@@ -1999,7 +2228,7 @@ pub unsafe extern "C" fn _start() -> ! {
                         // switch the amplifier off again. Too short a window
                         // cuts the tail off, and the amplifier's own switch-off
                         // is audible as a click.
-                        chime_settle_at = now_ms() + 3_500;
+                        arm_chime_settle(&mut chime_settle_at);
                     }
                     // Closing the display ends a call that is under way (see
                     // end_call_on_close for what is and is not included). After
@@ -2033,10 +2262,9 @@ pub unsafe extern "C" fn _start() -> ! {
         // backlight is the biggest thing we can turn down, so this is the
         // cheapest battery there is.
         //
-        // Dimming still skips HOME: that screen is animated on purpose while it
-        // is lit, and a dim animated backdrop looked broken. Turning the panel
-        // *off* is different and applies everywhere -- that is the state a phone
-        // in a pocket should be in, and it is what the user asked for.
+        // Dim at 20 s and off at 30 s, on every screen including Home. The dim
+        // is the warning; the panel going dark ten seconds later is the state a
+        // phone in a pocket should be in.
         //
         // `screen_off` is the timer's own latch, kept separate from `panel_on`
         // (the power key's latch) and from `shut` (the hinge). v202 collapsed
@@ -2046,7 +2274,7 @@ pub unsafe extern "C" fn _start() -> ! {
         {
             let idle = now_ms() - last_key_ms;
             // A call is deliberately not counted as input (WAKE-06), so without
-            // this the sixty-second timer would blank the panel mid-sentence:
+            // this the thirty-second timer would blank the panel mid-sentence:
             // `idle` keeps growing for the whole call now. The call block above
             // clears the latch on the way in; this stops the timer re-arming it.
             if !covered && !call_live {
@@ -2061,7 +2289,7 @@ pub unsafe extern "C" fn _start() -> ! {
                     panel_dirty = true;
                 }
                 if !screen_off {
-                    let want_dim = screen != ScreenId::Home && idle >= IDLE_DIM_MS;
+                    let want_dim = idle >= IDLE_DIM_MS;
                     if want_dim != dimmed {
                         dimmed = want_dim;
                         panel_dirty = true;
@@ -2091,46 +2319,25 @@ pub unsafe extern "C" fn _start() -> ! {
                 bright
             };
 
-            // DISP-01, DISABLED. Do not re-enable without a hardware test of the
-            // lid cycle.
-            //
-            // The idea is sound: a backlight of 0 is not a dark display, because
-            // this driver only turns the LED string off while the DBI engine keeps
-            // clocking 307 KB at ~60 Hz. Wiring the power pair in here would stop
-            // that whenever the glass is dark but the SoC is awake -- on a
-            // charger, during a call, before the first nap.
-            //
-            // It does not work, and the failure is the worst kind: on the lid
-            // cycle the panel comes back LIT AND GREY AND FROZEN. `MTKFB_POWERON`
-            // runs primary_display_resume(), which tears the panel down and
-            // rebuilds it; the display then needs to be re-aimed the way boot aims
-            // it, and that re-aim lives in the `!flip_ok` branch below, so on this
-            // handset (where the flip ioctl exists) it never runs. A resumed panel
-            // that is never re-aimed scans whatever it was left pointed at, and
-            // `aimed = false` does nothing to help because nothing reads it.
-            //
-            // The nap path in PID 1 does not have this problem: display_power()
-            // brackets the whole device suspend and the UI rebuilds its state from
-            // the >1500 ms gap afterwards. So the large standby win is still
-            // banked, and what is given up here is only the awake-with-glass-dark
-            // case. That is the right trade while the alternative is a phone that
-            // cannot be woken by opening it.
-            //
-            // To bring it back: after POWERON, re-run the META_RESTORE_SCREEN aim
-            // exactly as the boot sequence does (var.activate = 0, yoffset =
-            // back * h) regardless of flip_ok, then draw and commit, and test that
-            // one lid cycle end to end before trusting it.
-            if false && want != 0 && (panel_powered_down || panel_reassert) {
-                if sys3(SYS_IOCTL, fb_fd as usize, MTKFB_POWERON, 0) == 0 {
+            // DISP-01. A backlight of 0 is not a dark display: the LED goes off
+            // and the engine keeps scanning 307 KB at ~60 Hz. POWERON runs
+            // primary_display_resume(), which rebuilds the panel, so the scanout
+            // page has to be re-aimed here -- the `!flip_ok` boot path is not
+            // reached on this handset, and leaving `aimed = false` did nothing
+            // because nothing read it. Aim, then let this pass draw and commit.
+            // POWERON stays ahead of the backlight write: resume re-makes the
+            // panel, and a level written first is lost.
+            if want != 0 && (panel_powered_down || panel_reassert) {
+                if panel_engine(fb_fd, true) {
                     panel_powered_down = false;
-                    // Same reset as the nap resume above, for the same reason:
-                    // the panel was torn down and rebuilt, so the scanout page
-                    // and the cached frame are beliefs about hardware that no
-                    // longer holds them.
                     front = 0;
-                    aimed = false;
+                    let back = if pages > 1 { 1 } else { 0 };
+                    aim_scanout(fb_fd, &mut var, back, h);
+                    aimed = true;
                     shown_sec = -1;
                     ui::invalidate_backdrop();
+                    // Resume does not keep the LED level. Force the write below.
+                    panel_applied = -1;
                 }
             }
 
@@ -2166,18 +2373,14 @@ pub unsafe extern "C" fn _start() -> ! {
                 shown_sec = -1;
             }
 
-            // The other edge, also disabled with the block above: once the LED is
-            // down, stop the engine too. After the backlight, never before, or the
-            // panel loses its frame while still lit and the dark-to-black
-            // transition flashes.
-            //
-            // Left wired but unreachable, so re-enabling DISP-01 is a one-line
-            // change rather than a rewrite. `panel_powered_down` therefore stays
-            // false, which is what it must be if the engine was never stopped --
-            // claiming otherwise would make the POWERON above the thing that gets
-            // skipped, and a skipped POWERON is a dark panel.
-            if false && want == 0 && (!panel_powered_down || panel_reassert) {
-                if sys3(SYS_IOCTL, fb_fd as usize, MTKFB_POWEROFF, 0) == 0 {
+            // Once the LED is down, stop the engine too. After the backlight,
+            // never before, or the panel loses its frame while still lit.
+            // `panel_reassert` covers the nap resume. PID 1 leaves a dark
+            // engine down, and a lit resume may have powered it back on.
+            // Re-issuing the ioctl that matches `want` makes the hardware
+            // match this process again.
+            if want == 0 && (!panel_powered_down || panel_reassert) {
+                if panel_engine(fb_fd, false) {
                     panel_powered_down = true;
                 }
             }
@@ -2216,6 +2419,38 @@ pub unsafe extern "C" fn _start() -> ! {
             cached.sec = (sod % 60) as u64;
             cached.bright =
                 read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
+        }
+
+        // The mailbox is written by init, not by this process: a send is
+        // recorded only after the modem returns +CMGS, and an incoming text is
+        // appended whenever it arrives. So a thread that is open has to re-read
+        // the file, or it shows a conversation frozen at the moment it opened.
+        // 1.2 s while a message screen is visible, nothing when it is not.
+        if screen == ScreenId::Threads
+            || screen == ScreenId::Thread
+            || screen == ScreenId::Compose
+            || screen == ScreenId::Text
+        {
+            if now - last_msg_reload >= 1 {
+                messaging::load();
+                last_msg_reload = now;
+                // init's verdict on the last send/check. Shown once, then the
+                // marker is removed so it cannot outlive the action it describes.
+                let mut sb = [0u8; 24];
+                let sn = modem::sms_last(&mut sb);
+                if sn > 0 {
+                    let s = &sb[..sn];
+                    note = if s == b"ok\n" {
+                        b"SENT"
+                    } else if s.starts_with(b"ok ") {
+                        b"CHECKED"
+                    } else {
+                        b"FAILED"
+                    };
+                    modem::clear_sms_last();
+                }
+                shown_sec = -1;
+            }
         }
 
         // Nothing on the main panel is visible while the phone is shut, so do
@@ -2322,15 +2557,24 @@ pub unsafe extern "C" fn _start() -> ! {
         // put two passes in one gate bucket, that pass dropped its paint, and
         // the frame was replaced twice as late. Rate is enforced by the sleep
         // deadline, not by comparing two clocks that drift against each other.
-        let frame = if animating || slide_active {
+        // The volume OSD is transient, so it needs its own edge: while it is up
+        // the screen must repaint even though nothing else changed, and when it
+        // expires one more paint must happen to take it away. `vol_active !=
+        // vol_drawn` covers both, and costs nothing in the steady state (both
+        // false, so the gate is unchanged) -- a time comparison here would make
+        // the phone repaint once per displayed second forever.
+        let vol_active = vol_until != 0 && now_ms() < vol_until;
+        let vol_edge = vol_active != vol_drawn;
+        let frame = if animating || slide_active || vol_edge {
             now_ms() / anim_period
         } else if screen == ScreenId::Log || call_live || idle_for < IDLE_FAST_MS {
             now
         } else {
             now / 60
         };
-        if lit && (animating || slide_active || frame != shown_sec) {
+        if lit && (animating || slide_active || vol_edge || frame != shown_sec) {
             shown_sec = frame;
+            vol_drawn = vol_active;
             last_paint_ms = pt;
             if animating {
                 unsafe { WAVE = (now_ms() / 22 % 256) as i32; }
@@ -2407,6 +2651,8 @@ pub unsafe extern "C" fn _start() -> ! {
                 hpage,
                 set_row,
                 bright,
+                vol,
+                vol_active,
                 &number[..nlen],
                 shown_note,
                 skin,
@@ -2422,12 +2668,40 @@ pub unsafe extern "C" fn _start() -> ! {
                 },
                 sound_on,
                 disp_row,
-                read_log(&mut LOG_BUF),
+                // The init log is only drawn on the Log screen. Reading the last
+                // 4 KB of /tmp/vortex-init.log on every painted frame -- including
+                // the 30/10 fps orb animation -- is an open, a seek, a 4 KB read
+                // and a close for a buffer nobody looks at. Entering Log still
+                // forces a paint (`shown_sec = -1`), so the first Log frame reads
+                // a fresh tail.
+                if screen == ScreenId::Log {
+                    read_log(&mut LOG_BUF)
+                } else {
+                    b""
+                },
                 log_scroll,
                 &call,
                 call_sel,
                 clock_off,
                 menu_off,
+                &ui::AppView {
+                    c_sel,
+                    c_top,
+                    c_idx,
+                    c_row,
+                    e_field,
+                    e_name: e_name.as_slice(),
+                    e_number: e_number.as_slice(),
+                    e_title,
+                    t_sel,
+                    t_top,
+                    t_peer: &peer[..plen],
+                    t_scroll,
+                    c_text: compose.as_slice(),
+                    upper,
+                    e_note: note,
+                    c_note: note,
+                },
             );
             let back = if flip_ok {
                 (front + 1) % pages
@@ -2437,14 +2711,7 @@ pub unsafe extern "C" fn _start() -> ! {
                 0
             };
             if !flip_ok && !aimed {
-                var.activate = 0;
-                var.yoffset = back * h as u32;
-                let _ = sys3(
-                    SYS_IOCTL,
-                    fb_fd as usize,
-                    MTKFB_META_RESTORE_SCREEN,
-                    &mut var as *mut _ as usize,
-                );
+                aim_scanout(fb_fd, &mut var, back, h);
                 aimed = true;
             }
             if flip_ok {
@@ -2511,7 +2778,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                      call.mute, call.speaker);
                     lid.present();
                 }
+            } else if now < sms_lid_until {
+                if !sms_lid_shown {
+                    sms_lid_shown = true;
+                    sub::render_sms(&sms_peer[..sms_peer_n], &sms_text[..sms_text_n]);
+                    lid.present();
+                }
             } else {
+                if sms_lid_shown {
+                    sms_lid_shown = false;
+                    lid_key = NO_LID_KEY;
+                }
                 let epoch = now + tz_offset_minutes() * 60;
                 let days = if epoch >= 0 {
                     epoch / 86400
@@ -2583,11 +2860,17 @@ pub unsafe extern "C" fn _start() -> ! {
         // to sit here bought nothing and cost 18,000 wake-ups an hour -- the
         // one part of "battery in use" that was pure waste. Input still lands
         // at once, because the poll set holds the input and hinge descriptors.
+        //
+        // One second is the ceiling while the processor is awake. A call and a
+        // text are files, not input events, so a five-second sleep is how long
+        // the phone could sit dark after the modem had already woken it.
+        // Suspend is what saves the night; this wait only runs while the AP is
+        // already up.
         let wait = if animating || slide_active {
             let due = (pt / anim_period + 1) * anim_period;
             (due - now_ms()).clamp(1, anim_period)
         } else {
-            5_000
+            1_000
         };
         let wait: usize = (wait as i64)
             .min(lid_ms)
@@ -2665,7 +2948,7 @@ pub unsafe extern "C" fn _start() -> ! {
                             // The sound starts on this edge; the driver has
                             // already settled the pad. See the sysfs path above.
                             if !call_live && chime::flap_edge(shut) {
-                                chime_settle_at = now_ms() + 3_500;
+                                arm_chime_settle(&mut chime_settle_at);
                             }
                             // Same rule as the sysfs path: a close ends a call
                             // that is under way. This is the path that actually
@@ -2837,15 +3120,31 @@ pub unsafe extern "C" fn _start() -> ! {
                     } else if ev.value == 1 {
                         match ev.code {
                             // Volume is global: it works on every screen.
+                            //
+                            // These used to move the backlight, which was only
+                            // ever a placeholder: the keys are the volume keys,
+                            // and dimming the glass when the ringer is shouting
+                            // is the wrong thing for them to do. The level now
+                            // goes to the phone's own volume file, which the
+                            // player reads (chime.rs and vxplay.c), so it moves
+                            // the chime, the ring and the ringtone in one write.
+                            //
+                            // The panel still gets a repaint: a key press with
+                            // no visible feedback reads as "the button is
+                            // broken", and the OSD is the feedback.
                             115 => {
                                 panel_on = true;
-                                bright = (bright + 25).min(BRIGHT_MAX);
+                                vol = (vol + 1).min(chime::VOLUME_MAX);
+                                let _ = chime::set_volume(vol);
+                                vol_until = now_ms() + VOL_OSD_MS;
                                 panel_dirty = true;
                                 shown_sec = -1;
                             }
-                            114 => {
+                            114 | 256 => {
                                 panel_on = true;
-                                bright = (bright - 25).max(BRIGHT_MIN);
+                                vol = (vol - 1).max(0);
+                                let _ = chime::set_volume(vol);
+                                vol_until = now_ms() + VOL_OSD_MS;
                                 panel_dirty = true;
                                 shown_sec = -1;
                             }
@@ -2892,6 +3191,29 @@ pub unsafe extern "C" fn _start() -> ! {
                                 } else if screen == ScreenId::Display && disp_row > 0 {
                                     disp_row -= 1;
                                     shown_sec = -1;
+                                } else if screen == ScreenId::Contacts && c_sel > 0 {
+                                    c_sel -= 1;
+                                    if c_sel < c_top {
+                                        c_top = c_sel;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Contact && c_row > 0 {
+                                    c_row -= 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::ContactEdit && e_field > 0 {
+                                    e_field -= 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Threads && t_sel > 0 {
+                                    t_sel -= 1;
+                                    if t_sel < t_top {
+                                        t_top = t_sel;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Thread
+                                    && t_scroll + 1 < thread_len(&peer[..plen])
+                                {
+                                    t_scroll += 1;
+                                    shown_sec = -1;
                                 }
                             }
                             108 => {
@@ -2915,6 +3237,34 @@ pub unsafe extern "C" fn _start() -> ! {
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Display && disp_row < 2 {
                                     disp_row += 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Contacts
+                                    && c_sel + 1 <= contacts::count()
+                                {
+                                    c_sel += 1;
+                                    if c_sel >= c_top + ui::LIST_VIEW {
+                                        c_top = c_sel + 1 - ui::LIST_VIEW;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Contact && c_row < 3 {
+                                    c_row += 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::ContactEdit && e_field < 2 {
+                                    e_field += 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Threads {
+                                    let mut idxs = [0usize; messaging::MAX];
+                                    let b = messaging::threads(&mut idxs);
+                                    // + two service rows: NEW MESSAGE and CHECK.
+                                    if t_sel + 1 <= b + 1 {
+                                        t_sel += 1;
+                                        if t_sel >= t_top + ui::LIST_VIEW {
+                                            t_top = t_sel + 1 - ui::LIST_VIEW;
+                                        }
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Thread && t_scroll > 0 {
+                                    t_scroll -= 1;
                                     shown_sec = -1;
                                 }
                             }
@@ -3016,6 +3366,18 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                         shown_sec = -1;
                                     }
+                                } else if screen == ScreenId::ContactEdit {
+                                    if e_field == 0 {
+                                        e_name.back();
+                                    } else if e_field == 1 {
+                                        e_number.back();
+                                    }
+                                    tap_code = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Compose {
+                                    compose.back();
+                                    tap_code = 0;
+                                    shown_sec = -1;
                                 } else if screen == ScreenId::Home {
                                     // Paging with left/right, which is what the
                                     // page dots invite. Two pages, so either
@@ -3105,7 +3467,23 @@ pub unsafe extern "C" fn _start() -> ! {
                                                     note = b"";
                                                 }
                                                 1 => {
-                                                    screen = ScreenId::Text;
+                                                    // The address book. It is
+                                                    // also where caller ID comes
+                                                    // from, so it is a first-class
+                                                    // app now.
+                                                    pick_text = false;
+                                                    back_screen = ScreenId::Home;
+                                                    c_sel = 0;
+                                                    c_top = 0;
+                                                    screen = ScreenId::Contacts;
+                                                    note = b"";
+                                                }
+                                                2 => {
+                                                    t_sel = 0;
+                                                    t_top = 0;
+                                                    back_screen = ScreenId::Home;
+                                                    messaging::load();
+                                                    screen = ScreenId::Threads;
                                                     note = b"";
                                                 }
                                                 _ => {
@@ -3237,6 +3615,164 @@ pub unsafe extern "C" fn _start() -> ! {
                                         screen = ScreenId::Home;
                                         shown_sec = -1;
                                     }
+                                    ScreenId::Contacts => {
+                                        let n = contacts::count();
+                                        if c_sel < n {
+                                            if pick_text {
+                                                // Opened from "+ NEW MESSAGE":
+                                                // start the conversation.
+                                                if let Some(ct) = contacts::get(c_sel) {
+                                                    let k =
+                                                        ct.number().len().min(peer.len());
+                                                    peer[..k].copy_from_slice(&ct.number()[..k]);
+                                                    plen = k;
+                                                }
+                                                t_scroll = 0;
+                                                compose.clear();
+                                                pick_text = false;
+                                                screen = ScreenId::Thread;
+                                            } else {
+                                                c_idx = c_sel;
+                                                c_row = 0;
+                                                screen = ScreenId::Contact;
+                                            }
+                                        } else {
+                                            // "+ NEW CONTACT"
+                                            e_slot = usize::MAX;
+                                            e_field = 0;
+                                            e_title = b"NEW CONTACT";
+                                            e_name.clear();
+                                            e_number.clear();
+                                            tap_code = 0;
+                                            upper = false;
+                                            screen = ScreenId::ContactEdit;
+                                        }
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Contact => {
+                                        if let Some(ct) = contacts::get(c_idx) {
+                                            match c_row {
+                                                0 => {
+                                                    let mut nb = [0u8; 20];
+                                                    let k = ct.number().len().min(nb.len());
+                                                    nb[..k].copy_from_slice(&ct.number()[..k]);
+                                                    number = [0u8; 20];
+                                                    let kk = k.min(number.len());
+                                                    number[..kk].copy_from_slice(&nb[..kk]);
+                                                    nlen = kk;
+                                                    back_screen = ScreenId::Home;
+                                                    screen = ScreenId::Phone;
+                                                    note = b"";
+                                                }
+                                                1 => {
+                                                    let k = ct.number().len().min(peer.len());
+                                                    peer[..k].copy_from_slice(&ct.number()[..k]);
+                                                    plen = k;
+                                                    t_scroll = 0;
+                                                    compose.clear();
+                                                    screen = ScreenId::Thread;
+                                                }
+                                                2 => {
+                                                    contacts::toggle_fav(c_idx);
+                                                    contacts::save();
+                                                }
+                                                _ => {
+                                                    contacts::remove(c_idx);
+                                                    contacts::save();
+                                                    if c_sel >= contacts::count() {
+                                                        c_sel = contacts::count();
+                                                    }
+                                                    screen = ScreenId::Contacts;
+                                                }
+                                            }
+                                        }
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::ContactEdit => {
+                                        if e_field < 2 {
+                                            e_field += 1;
+                                        } else {
+                                            let ok = if e_slot == usize::MAX {
+                                                contacts::add(
+                                                    e_name.as_slice(),
+                                                    e_number.as_slice(),
+                                                )
+                                                .is_some()
+                                            } else {
+                                                contacts::update(
+                                                    e_slot,
+                                                    e_name.as_slice(),
+                                                    e_number.as_slice(),
+                                                )
+                                            };
+                                            if ok {
+                                                contacts::save();
+                                                note = b"SAVED";
+                                                screen = ScreenId::Contacts;
+                                            } else {
+                                                note = b"NEED NAME AND NUMBER";
+                                            }
+                                        }
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Threads => {
+                                        let mut idxs = [0usize; messaging::MAX];
+                                        let n = messaging::threads(&mut idxs);
+                                        if t_sel < n {
+                                            if let Some(m) = messaging::get(idxs[t_sel]) {
+                                                let k = m.peer().len().min(peer.len());
+                                                peer[..k].copy_from_slice(&m.peer()[..k]);
+                                                plen = k;
+                                            }
+                                            t_scroll = 0;
+                                            compose.clear();
+                                            screen = ScreenId::Thread;
+                                        } else if t_sel == n {
+                                            // "+ NEW MESSAGE": pick a contact.
+                                            pick_text = true;
+                                            c_sel = 0;
+                                            c_top = 0;
+                                            screen = ScreenId::Contacts;
+                                        } else {
+                                            // "CHECK FOR MESSAGES": init reads
+                                            // the unread store and appends what
+                                            // it finds. The list reloads itself
+                                            // when the file changes.
+                                            note = if modem::fetch_sms() {
+                                                b"CHECKING..."
+                                            } else {
+                                                b"NO MODEM"
+                                            };
+                                            last_msg_reload = 0;
+                                        }
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Thread => {
+                                        compose.clear();
+                                        tap_code = 0;
+                                        screen = ScreenId::Compose;
+                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Compose => {
+                                        if compose.is_empty() {
+                                            note = b"TYPE SOMETHING";
+                                        } else if modem::send_sms(
+                                            &peer[..plen],
+                                            compose.as_slice(),
+                                        ) {
+                                            // The message appears in the thread
+                                            // when init records the network's
+                                            // accepted send, not now: a bubble
+                                            // that says SENT before the modem
+                                            // agreed is a lie.
+                                            compose.clear();
+                                            screen = ScreenId::Thread;
+                                            t_scroll = 0;
+                                        } else {
+                                            note = b"NO MODEM";
+                                        }
+                                        shown_sec = -1;
+                                    }
                                 }
                                 shown_sec = -1;
                             }
@@ -3281,6 +3817,58 @@ pub unsafe extern "C" fn _start() -> ! {
                                     shown_sec = -1;
                                 }
                             }
+                            // Multi-tap into whichever field the editor has lit.
+                            // The number field takes plain digits: a phone number
+                            // is not a word, and cycling through letters to reach
+                            // a digit would be worse than useless.
+                            2..=11 if screen == ScreenId::ContactEdit => {
+                                if e_field == 0 {
+                                    if e_name.len < contacts::NAME_MAX {
+                                        tap_apply(
+                                            &mut e_name, ev.code, upper, &mut tap_code,
+                                            &mut tap_idx, &mut tap_ms, now_ms(),
+                                        );
+                                    }
+                                } else if e_field == 1 {
+                                    if let Some(d) = key_digit(ev.code) {
+                                        if e_number.len < contacts::NUM_MAX {
+                                            e_number.push(d);
+                                        }
+                                    }
+                                }
+                                shown_sec = -1;
+                            }
+                            2..=11 if screen == ScreenId::Compose => {
+                                tap_apply(
+                                    &mut compose, ev.code, upper, &mut tap_code,
+                                    &mut tap_idx, &mut tap_ms, now_ms(),
+                                );
+                                shown_sec = -1;
+                            }
+                            // Star shifts case in a text field, and is a backspace
+                            // nowhere else: on the dialer it is the `*` digit.
+                            14 if screen == ScreenId::ContactEdit => {
+                                if e_field == 1 {
+                                    // The number field has no letters to shift, so
+                                    // the same key types the `+` a country code
+                                    // needs -- otherwise no international number
+                                    // could be saved at all.
+                                    if e_number.len < contacts::NUM_MAX {
+                                        e_number.push(b'+');
+                                    }
+                                } else {
+                                    upper = !upper;
+                                }
+                                tap_code = 0;
+                                shown_sec = -1;
+                            }
+                            14 if screen == ScreenId::Compose => {
+                                upper = !upper;
+                                tap_code = 0;
+                                shown_sec = -1;
+                            }
+                            // Left is backspace in a text field, like every other
+                            // screen where left removes the last thing typed.
                             // Star, and Backspace on a PC keyboard, delete the last digit.
                             // On an empty number, Backspace leaves the screen.
                             14 | 227 | 228 if screen == ScreenId::Phone => {
@@ -3304,6 +3892,64 @@ pub unsafe extern "C" fn _start() -> ! {
                                         note = b"CALLING";
                                     } else {
                                         note = b"NO MODEM";
+                                    }
+                                } else if screen == ScreenId::Contacts
+                                    || screen == ScreenId::Contact
+                                {
+                                    // The green key is "call whoever is lit".
+                                    let idx = if screen == ScreenId::Contacts {
+                                        if c_sel < contacts::count() {
+                                            Some(c_sel)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        Some(c_idx)
+                                    };
+                                    if let Some(i) = idx {
+                                        if let Some(ct) = contacts::get(i) {
+                                            let mut nb = [0u8; 20];
+                                            let k = ct.number().len().min(nb.len());
+                                            nb[..k].copy_from_slice(&ct.number()[..k]);
+                                            number = [0u8; 20];
+                                            number[..k].copy_from_slice(&nb[..k]);
+                                            nlen = k;
+                                            note = b"DIALING";
+                                            shown_sec = -1;
+                                            if modem::dial(&number[..nlen]) {
+                                                note = b"CALLING";
+                                            } else {
+                                                note = b"NO MODEM";
+                                            }
+                                        }
+                                    }
+                                } else if screen == ScreenId::Thread
+                                    || screen == ScreenId::Threads
+                                {
+                                    // Call the open conversation's peer.
+                                    let mut target = [0u8; 20];
+                                    let mut tn = plen;
+                                    if screen == ScreenId::Threads {
+                                        let mut idxs = [0usize; messaging::MAX];
+                                        let n = messaging::threads(&mut idxs);
+                                        tn = 0;
+                                        if t_sel < n {
+                                            if let Some(m) = messaging::get(idxs[t_sel]) {
+                                                tn = m.peer().len().min(target.len());
+                                                target[..tn].copy_from_slice(&m.peer()[..tn]);
+                                            }
+                                        }
+                                    } else {
+                                        target[..tn].copy_from_slice(&peer[..tn]);
+                                    }
+                                    if tn > 0 {
+                                        note = b"DIALING";
+                                        shown_sec = -1;
+                                        if modem::dial(&target[..tn]) {
+                                            note = b"CALLING";
+                                        } else {
+                                            note = b"NO MODEM";
+                                        }
                                     }
                                 }
                             }
@@ -3346,14 +3992,27 @@ pub unsafe extern "C" fn _start() -> ! {
                                         look_preview = look;
                                         apply_look(look);
                                     }
-                                    // Back to wherever this was opened from:
-                                    // SETTINGS if it was a settings row, the
-                                    // menu otherwise. TEXT always belongs to
-                                    // the menu.
-                                    screen = if screen == ScreenId::Text {
-                                        ScreenId::Home
-                                    } else {
-                                        back_screen
+                                    // The new apps have explicit parents: a
+                                    // conversation goes back to the mailbox, a
+                                    // contact back to the book, the editor back
+                                    // to wherever it was opened from.
+                                    screen = match screen {
+                                        ScreenId::Thread => ScreenId::Threads,
+                                        ScreenId::Compose => ScreenId::Thread,
+                                        ScreenId::Contact => ScreenId::Contacts,
+                                        ScreenId::ContactEdit => ScreenId::Contacts,
+                                        ScreenId::Threads => ScreenId::Home,
+                                        ScreenId::Contacts => {
+                                            if pick_text {
+                                                pick_text = false;
+                                                ScreenId::Threads
+                                            } else {
+                                                ScreenId::Home
+                                            }
+                                        }
+                                        // TEXT always belongs to the menu.
+                                        ScreenId::Text => ScreenId::Home,
+                                        _ => back_screen,
                                     };
                                     back_screen = ScreenId::Home;
                                     shown_sec = -1;

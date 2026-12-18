@@ -26,12 +26,68 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <time.h>
 #include <poll.h>
 #include <unistd.h>
 
 #include <sound/asound.h>
 
 #define MAX_SECS 2
+
+/* Run log, kept for the one question that keeps coming back: a flap that is
+ * heard twice.
+ *
+ * One line per process, appended to /tmp/vxplay.log -- the pid that played, the
+ * file, how many frames it meant to write, how many bytes actually reached the
+ * PCM, and the exit code. Two lines with different pids for one gesture is two
+ * players sharing the device; one line whose `wrote` is about twice its `frames`
+ * is the same buffer written twice. Those have completely different fixes, and
+ * telling them apart has cost three wrong builds already -- so it is measured
+ * from now on rather than reasoned about.
+ *
+ * Cheap enough to leave in: one 256-byte append per sound, and a sound is a
+ * hinge flip or one ring pass. */
+static unsigned long run_written;
+/* Bytes of silence the pad actually got into the ring. The wrap point depends on
+ * it, so it is measured rather than assumed. */
+static unsigned long pad_written;
+/* Monotonic time of the first byte that reached the PCM: the instant the memif
+ * started consuming. `stop_dma` measures the sound from here. */
+static long long run_t0;
+/* What the driver reported at the end, and whether the explicit stop was taken.
+ * `hw=` is the proof for the wrap-around above: it is the frames the DMA
+ * consumed, and a healthy single play ends it on `frames`. */
+static long long run_hw = -1;
+static int run_drop_rc;
+
+static void run_log(const char *path, size_t frames, int rc)
+{
+	char b[256];
+	int fd, n;
+	struct timespec ts;
+	long ms = 0;
+
+	/* Monotonic milliseconds: two lines for one gesture that share a stamp are
+	 * two players running at once; two stamps a sound apart are a second play.
+	 * That is the difference between a trigger duplicated and a buffer
+	 * replayed, and it is not visible from a count alone. */
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+		ms = (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
+
+	fd = open("/tmp/vxplay.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+	if (fd < 0)
+		return;
+	n = snprintf(b, sizeof b,
+		     "vxplay pid=%ld t=%ld file=%s frames=%lu wrote=%lu rc=%d hw=%lld drop=%d\n",
+		     (long)getpid(), ms, path, (unsigned long)frames, run_written, rc,
+		     run_hw, run_drop_rc);
+	if (n > 0) {
+		ssize_t w = write(fd, b, (size_t)n);
+
+		(void)w;	/* a lost diagnostic line must not fail a sound */
+	}
+	close(fd);
+}
 
 /* The kernel's own accessors index `intervals` by the parameter *offset*, not by
  * the absolute SNDRV_PCM_HW_PARAM_* enum value:
@@ -140,6 +196,10 @@ static void on_alarm(int sig) {
 	_exit(0);
 }
 
+/* Monotonic microseconds. Declared here because the write loop stamps the start
+ * of the sound, and `stop_dma` measures the whole pass from that stamp. */
+static long long now_us(void);
+
 /* MTK's AFE copy callback is fed period-sized chunks: writing one large blob
  * makes the core split it anyway, and this driver answers EPERM for the split
  * requests. Write one period (1024 frames, S16 mono/stereo handled by frame
@@ -179,6 +239,9 @@ static int try_write(int fd, const unsigned char *p, size_t n, unsigned frame,
 						continue;
 					return -1;
 				}
+				if (!run_t0)
+					run_t0 = now_us();
+				run_written += (size_t)w;
 				p += w;
 				n -= (size_t)w;
 			}
@@ -186,7 +249,15 @@ static int try_write(int fd, const unsigned char *p, size_t n, unsigned frame,
 		}
 		w = write(fd, p, want);
 
-		if (w < 0) {
+		if (w > 0) {
+			/* Counted here, not by the caller: a short write or a retry
+			 * must show up in the log as more bytes than the sound has. */
+			if (!run_t0)
+				run_t0 = now_us();
+			run_written += (size_t)w;
+			p += w;
+			n -= (size_t)w;
+		} else if (w < 0) {
 			if (errno == EINTR)
 				continue;
 			/*
@@ -219,32 +290,147 @@ static int try_write(int fd, const unsigned char *p, size_t n, unsigned frame,
 				return -1;
 			}
 			return -1;
+		} else {
+			/* w == 0: no progress. Waiting again would spin. */
+			return -1;
 		}
-		p += w;
-		n -= (size_t)w;
 	}
 	return 0;
 }
 
 /*
- * DRAIN, bounded.
- *
- * The descriptor is O_NONBLOCK, so DRAIN answers EAGAIN until the buffer has
- * actually left. Leaving one unretried DRAIN in place would cut every sound off
- * at the last period -- a click on the tail, which is the very artefact the
- * blocking version was there to avoid. Retry it, but only for as long as the
- * sound itself could plausibly take, so a stalled path cannot hold the device.
+ * DRAIN was tried here, bounded, and it is gone on purpose: it never completes
+ * on this PCM (measured -- the player outlives the audio by its whole budget and
+ * the buffer is never reported empty). `stop_dma` below replaces it and is what
+ * actually ends a sound. Kept as a note so the next reader does not re-add a
+ * drain that silently does nothing.
  */
-static void bounded_drain(int fd, unsigned ms) {
-	int tries = (int)(ms / 10) + 20;
 
-	while (tries-- > 0) {
-		if (ioctl(fd, SNDRV_PCM_IOCTL_DRAIN) == 0)
-			return;
-		if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-			return;
-		usleep(10 * 1000);
+/* Monotonic microseconds. */
+static long long now_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
+
+/* Frames the DMA has consumed since PREPARE, absolute and monotonic.
+ * -1 when the driver will not report a status. MEASURED: this PCM answers
+ * ENOTTY to SNDRV_PCM_IOCTL_STATUS, so it is always -1 here and nothing may
+ * depend on it. */
+static long long hw_played(int fd)
+{
+	struct snd_pcm_status st;
+
+	memset(&st, 0, sizeof(st));
+	if (ioctl(fd, SNDRV_PCM_IOCTL_STATUS, &st) < 0)
+		return -1;
+	return (long long)st.hw_ptr;
+}
+
+/* Append `frames` frames of silence. Best effort: the sound itself is already
+ * written, and a path with no room is not worth failing over the pad.
+ *
+ * Two buffers' worth, not one. When the driver runs past the last frame the app
+ * wrote it keeps reading the ring, and whatever the ring still holds there is
+ * the *start of the sound* -- the ring wrapped while it was being written. Real
+ * silence written over it is what makes that region inaudible, so the amount has
+ * to cover the ring completely even on the 4-period fallback. */
+static void pad_silence(int fd, unsigned frame, unsigned frames)
+{
+	static const unsigned char zero[8192];
+	size_t need = (size_t)frame * frames;
+	int waits = 3;
+
+	while (need) {
+		size_t chunk = need < sizeof(zero) ? need : sizeof(zero);
+		ssize_t w = write(fd, zero, chunk);
+
+		if (w > 0) {
+			/* Where the wrap actually is depends on this, see stop_dma:
+			 * a pad that could not be written moves it earlier. */
+			pad_written += (unsigned long)w;
+			need -= (size_t)w;
+			continue;
+		}
+		if (w < 0 && errno == EINTR)
+			continue;
+		if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) &&
+		    waits-- > 0) {
+			struct pollfd pfd;
+
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			pfd.revents = 0;
+			if (poll(&pfd, 1, POLL_MS) > 0)
+				continue;
+		}
+		return;
 	}
+}
+
+/*
+ * Stop the stream, here, instead of waiting for a drain that never comes.
+ *
+ * MEASURED on the handset, and it is the defect this whole file exists for:
+ *
+ *     run /chime/vxplay /chime/flip_close.wav      780 ms of audio
+ *     -> the child lives 1727 ms
+ *     -> DRAIN never returns success; it burns its entire budget
+ *     -> hw_ptr keeps advancing at 48 kHz the whole time
+ *
+ * The memif does not stop when the data the app wrote runs out. It keeps reading
+ * the ring, wraps to the start, and plays the whole sound again -- so one flip is
+ * heard as two, back to back, with no relation to the amplifier, the assets, the
+ * route or the trigger. Every earlier build was looking in those places.
+ *
+ * The buffer is the whole file: 37425 frames of a 37425-frame sound sit in the
+ * ring at once, so the wrap replays all of it, which is why the two chimes the
+ * user hears are ~0.8 s apart -- the exact length of the file -- and not a flam.
+ *
+ * hw_ptr cannot help: this PCM answers ENOTTY to SNDRV_PCM_IOCTL_STATUS, so
+ * polling it only burns the whole timeout and drops *after* the second pass has
+ * started. That was the bug in the first version of this function.
+ *
+ * So the stop is clocked off the first byte written: one pass of `total` frames
+ * at `rate` is the whole sound, and `pad` frames of silence are appended so the
+ * wrap cannot cut the tail. Dropping half way into that pad lands after the last
+ * real sample and before the ring reaches its start again, which is the only
+ * window that exists.
+ */
+static void stop_dma(int fd, unsigned long total, unsigned frame, unsigned ms,
+		     unsigned rate)
+{
+	long long want_us;
+	long long el;
+
+	if (ms && total)
+		want_us = (long long)ms * 1000;
+	else if (rate)
+		want_us = (long long)total * 1000000LL / (long long)rate;
+	else
+		want_us = 0;
+
+	/* Half the pad: far enough past the last sample not to clip it, far
+	 * enough before the wrap not to let the second pass start. The pad is
+	 * measured, not assumed -- a full ring writes less than was asked for,
+	 * and the wrap moves with it. No pad at all means the ring is still
+	 * holding the sound itself, so the only stop that is not too late is a
+	 * little before the last frame. */
+	pad_silence(fd, frame, 8192);
+	if (pad_written)
+		want_us += (long long)(pad_written / frame) * 500000LL /
+			   (long long)(rate ? rate : 48000);
+	else
+		want_us -= 15000;
+
+	el = run_t0 ? now_us() - run_t0 : want_us;
+	if (want_us > el)
+		usleep((useconds_t)(want_us - el));
+
+	run_hw = hw_played(fd);
+	run_drop_rc = ioctl(fd, SNDRV_PCM_IOCTL_DROP);
 }
 
 /* Ramp `n` bytes of S16 samples down to silence, in place. */
@@ -291,6 +477,56 @@ static void apply_fade(unsigned char *p, size_t frames, unsigned ch,
 
 			*s = (int16_t)((double)*s * g);
 		}
+	}
+}
+
+/* The volume the keys set, as a multiplier.
+ *
+ * `/data/local/tmp/vx-volume` is a decimal 0..15 written by the UI (chime.rs has
+ * the long note). Scaling here, in the player, is what makes the volume keys
+ * affect the flip chime AND the ring: both are this program and this PCM path,
+ * so there is one gain stage instead of a mixer control per stream.
+ *
+ * Squared, not linear: see the note in chime.rs. A missing or malformed file
+ * means full scale, which is the level the chime had before the keys did
+ * anything, so an old boot without the file is not suddenly quiet.
+ */
+static double volume_gain(void) {
+	char b[16];
+	int fd, v;
+	ssize_t n;
+
+	fd = open("/data/local/tmp/vx-volume", O_RDONLY);
+	if (fd < 0)
+		return 1.0;
+	n = read(fd, b, sizeof b - 1);
+	close(fd);
+	if (n <= 0)
+		return 1.0;
+	b[n] = 0;
+	v = atoi(b);
+	if (v < 0)
+		v = 0;
+	if (v > 15)
+		v = 15;
+	{
+		double g = (double)v / 15.0;
+
+		return g * g;
+	}
+}
+
+/* Scale the whole buffer by `g`. Saturation is impossible: g <= 1 and the
+ * samples are already int16, so the product can only shrink. */
+static void apply_gain(unsigned char *p, size_t n, double g) {
+	size_t i;
+
+	if (g >= 0.999)
+		return;
+	for (i = 0; i + 1 < n; i += 2) {
+		int16_t *s = (int16_t *)(p + i);
+
+		*s = (int16_t)((double)*s * g);
 	}
 }
 
@@ -801,12 +1037,14 @@ int main(int argc, char **argv) {
 	data = wav_data(buf, (size_t)n, &data_len, &rate, &channels, &bits);
 	if (!data) {
 		fprintf(stderr, "vxplay: not a PCM WAV\n");
+		run_log(argv[1], 0, 1);
 		return 1;
 	}
 	if (bits == 16) {
 		s16le = 1;
 	} else {
 		fprintf(stderr, "vxplay: only 16-bit PCM supported (%u)\n", bits);
+		run_log(argv[1], 0, 1);
 		return 1;
 	}
 
@@ -856,6 +1094,7 @@ int main(int argc, char **argv) {
 	if (fd < 0) {
 		fprintf(stderr, "vxplay: no usable PCM device (%s)\n",
 			strerror(errno));
+		run_log(argv[1], 0, 1);
 		return 1;
 	}
 
@@ -895,6 +1134,9 @@ int main(int argc, char **argv) {
 	}
 
 	apply_fade(data, data_len / (2 * out_ch), out_ch, out_rate, 12);
+	/* After the fade and before the PCM: the fade shapes the attack, the gain
+	 * sets how loud that attack is. */
+	apply_gain(data, data_len, volume_gain());
 
 	/* Arm the deadline before touching the PCM, not after: PREPARE, the first
 	 * write and DRAIN can each be the syscall that never returns (see
@@ -909,37 +1151,56 @@ int main(int argc, char **argv) {
 			(data_len / (2 * (out_ch ? out_ch : 1))) : 0;
 		ms = out_rate ? frames * 1000UL / out_rate : 2000UL;
 
+		/* The budget has to cover what happens AFTER the sound: the silence pad,
+		 * the wait for the last frame to leave the buffer, and the explicit stop.
+		 * At the old ms+2s it expired in the middle of that -- which cut the
+		 * player off before it could write the run line, so the one measurement
+		 * that says whether the DMA was stopped went missing entirely. */
 		signal(SIGALRM, on_alarm);
-		alarm((unsigned)(ms / 1000UL + 2UL));
+		alarm((unsigned)((ms + 1500UL) / 1000UL + 1UL));
 	}
 
 	if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) {
 		fprintf(stderr, "vxplay: prepare: %s\n", strerror(errno));
 		close(fd);
+		run_log(argv[1], 0, 1);
 		return 1;
 	}
 
 	if (try_write(fd, data, data_len, out_ch * 2, 1) < 0) {
 		/* EPERM here means the driver refused because the memif was not
-		 * running; an explicit START before the retry is what unblocks it. */
+		 * running; an explicit START before the retry is what unblocks it.
+		 *
+		 * The retry starts again from the first byte, so anything the failed
+		 * attempt already pushed to the device is played a second time --
+		 * `wrote` in the run log is what makes that visible. */
 		int e = errno;
 
-		if (e == EPERM && ioctl(fd, SNDRV_PCM_IOCTL_START) == 0 &&
+		if (e == EPERM && ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) == 0 &&
+		    ioctl(fd, SNDRV_PCM_IOCTL_START) == 0 &&
 		    try_write(fd, data, data_len, out_ch * 2, 1) >= 0) {
-			ioctl(fd, SNDRV_PCM_IOCTL_DRAIN);
+			stop_dma(fd, data_len / (2 * out_ch), out_ch * 2,
+				 (unsigned)ms, out_rate);
 			close(fd);
+			run_log(argv[1], data_len / (2 * out_ch), 0);
 			return 0;
 		}
 		errno = e;
 		fprintf(stderr, "vxplay: write: %s\n", strerror(errno));
 		close(fd);
+		run_log(argv[1], data_len / (2 * out_ch), 1);
 		return 1;
 	}
 
 	/* Drain waits for the last period to leave the buffer, so the process does
-	 * not exit half a sound early. Bounded, because the fd is non-blocking. */
-	bounded_drain(fd, (unsigned)ms);
+	 * not exit half a sound early. Bounded, because the fd is non-blocking.
+	 *
+	 * Measured: it never completes on this PCM, and leaving it at that is what
+	 * made every flip sound twice. `stop_dma` is what actually ends the sound --
+	 * see its comment for the numbers. */
+	stop_dma(fd, data_len / (2 * out_ch), out_ch * 2, (unsigned)ms, out_rate);
 	close(fd);
 	(void)s16le;
+	run_log(argv[1], data_len / (2 * out_ch), 0);
 	return 0;
 }

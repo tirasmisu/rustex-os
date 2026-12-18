@@ -1744,6 +1744,26 @@ pub fn say_c(sc: &Screen, skin: Skin, y: usize, s: &[u8], scale: usize, color: u
     }
 }
 
+/// Width of a string in the face a skin actually draws. The two faces have
+/// different metrics, so a shared measurement would centre a group on the wrong
+/// number and the AM/PM would sit off the clock.
+pub fn text_w(skin: Skin, s: &[u8], scale: usize) -> usize {
+    if skin == Skin::Og {
+        font::text_width(s, scale)
+    } else {
+        font_soft::text_width(s, scale)
+    }
+}
+
+/// Height of one glyph row in that same face.
+pub fn glyph_h(skin: Skin) -> usize {
+    if skin == Skin::Og {
+        font::GLYPH_H
+    } else {
+        font_soft::GLYPH_H
+    }
+}
+
 pub fn body(skin: Skin) -> u32 {
     match skin {
         Skin::Og => OG_FG,
@@ -2000,9 +2020,33 @@ pub fn draw_status_bar(sc: &Screen, st: &Status, skin: Skin) {
     say(sc, skin, 62, ty, net, 2, net_c);
 }
 
+/// The hour on a twelve-hour dial, the way a phone shows it: midnight and noon
+/// are both 12, and 13:00 is 1. Everything upstream keeps the 24-hour value the
+/// RTC gives, so the conversion lives here, once, for both screens.
+pub fn hour12(hour: u64) -> u64 {
+    let h = hour % 12;
+    if h == 0 {
+        12
+    } else {
+        h
+    }
+}
+
+/// "AM" or "PM" for a 24-hour hour.
+pub fn half_of_day(hour: u64) -> &'static [u8] {
+    if hour % 24 < 12 {
+        b"AM"
+    } else {
+        b"PM"
+    }
+}
+
 pub fn clock_buf(st: &Status, tbuf: &mut [u8]) -> usize {
     let mut n = 0;
-    n += fmt_pad2(st.hour, &mut tbuf[n..]);
+    // No leading zero on the hour: "9:41", not "09:41". The drawing code centres
+    // the digits inside a fixed five-character slot, so a one-digit hour does not
+    // make the time and its AM/PM jump sideways.
+    n += fmt_u64(hour12(st.hour), &mut tbuf[n..]);
     tbuf[n] = b':';
     n += 1;
     n += fmt_pad2(st.min, &mut tbuf[n..]);
@@ -2028,14 +2072,15 @@ pub fn date_buf(st: &Status, dbuf: &mut [u8]) -> usize {
 /// SETTINGS holds the configuration screens now -- SYSTEM, DISPLAY and LOG live
 /// *inside* it -- so the menu is two apps and one door, not five peers. It is
 /// drawn apart from the apps for that reason; see `draw_menu`.
-pub const MENU: [&[u8]; 3] = [
+pub const MENU: [&[u8]; 4] = [
     b"CALL",
+    b"CONTACTS",
     b"TEXT",
     b"SETTINGS",
 ];
 
 /// Index of SETTINGS in `MENU`, the row drawn apart from the others.
-pub const MENU_SETTINGS: usize = 2;
+pub const MENU_SETTINGS: usize = 3;
 
 /// Rows a list page can show at once on the 320 px panel.
 pub const LIST_VIEW: usize = 4;
@@ -2065,7 +2110,24 @@ pub fn draw_clock(sc: &Screen, st: &Status, skin: Skin) {
         Skin::Liquid => FG,
         Skin::Razr => RAZR_TEXT,
     };
-    say_c(sc, skin, clock_y, &tbuf[..tn], clock_s, clock_c);
+    // The time and its AM/PM are one centred group: the time inside a fixed
+    // five-character slot ("12:34") so it does not shift when the hour loses a
+    // digit, and the half of day in the small face, bottom-aligned with the
+    // digits. Drawn by hand rather than with `say_c`, which can only centre the
+    // digits on their own.
+    let suffix = half_of_day(st.hour);
+    let suffix_s = 2;
+    let slot = text_w(skin, b"12:34", clock_s);
+    let tw = text_w(skin, &tbuf[..tn], clock_s);
+    let sw = text_w(skin, suffix, suffix_s);
+    let gap = if clock_s >= 5 { 8 } else { 6 };
+    let group = slot + gap + sw;
+    let x0 = sc.w.saturating_sub(group) / 2;
+    let tx = x0 + slot.saturating_sub(tw) / 2;
+    say(sc, skin, tx, clock_y, &tbuf[..tn], clock_s, clock_c);
+    let gy = glyph_h(skin);
+    let sy = clock_y + gy * clock_s - gy * suffix_s;
+    say(sc, skin, x0 + slot + gap, sy, suffix, suffix_s, clock_c);
     say_c(sc, skin, date_y, &dbuf[..dn], 2, hint);
     if skin != Skin::Razr {
         say_c(sc, skin, 300, b"<> MENU", 1, hint);
@@ -2600,6 +2662,55 @@ pub fn draw_phone(sc: &Screen, st: &Status, number: &[u8], note: &[u8], skin: Sk
     say_c(sc, skin, 188, note, 2, ink(skin, false));
 }
 
+/// Everything the four contact/message screens need to draw themselves. Passed as
+/// one struct because `draw_app` already takes sixteen arguments and fourteen
+/// more would make the call site unreadable -- and one of them being in the wrong
+/// position would silently draw the wrong conversation.
+pub struct AppView<'a> {
+    /// Address-book list: which row is lit and which row is the first drawn.
+    pub c_sel: usize,
+    pub c_top: usize,
+    /// One contact: index and lit action row.
+    pub c_idx: usize,
+    pub c_row: usize,
+    /// The editor: lit field, both buffers, and its heading.
+    pub e_field: usize,
+    pub e_name: &'a [u8],
+    pub e_number: &'a [u8],
+    pub e_title: &'a [u8],
+    /// Mailbox: lit row, first drawn row.
+    pub t_sel: usize,
+    pub t_top: usize,
+    /// One conversation: peer, and how many messages up from the bottom.
+    pub t_peer: &'a [u8],
+    pub t_scroll: usize,
+    /// Compose buffer and shift state.
+    pub c_text: &'a [u8],
+    pub upper: bool,
+    /// Why the last save or send was refused, drawn on the screen it happened on.
+    pub e_note: &'a [u8],
+    pub c_note: &'a [u8],
+}
+
+pub const APP_EMPTY: AppView<'static> = AppView {
+    c_sel: 0,
+    c_top: 0,
+    c_idx: 0,
+    c_row: 0,
+    e_field: 0,
+    e_name: &[],
+    e_number: &[],
+    e_title: b"NEW CONTACT",
+    t_sel: 0,
+    t_top: 0,
+    t_peer: &[],
+    t_scroll: 0,
+    c_text: &[],
+    upper: false,
+    e_note: &[],
+    c_note: &[],
+};
+
 pub fn draw_app(
     sc: &Screen,
     st: &Status,
@@ -2614,6 +2725,11 @@ pub fn draw_app(
     // showing.
     set_row: usize,
     bright: i64,
+    // The speaker level and whether the OSD is showing. It is passed in rather
+    // than read here so one key press cannot be drawn with a stale level: the
+    // UI loop already owns the number the player is about to read.
+    vol: i64,
+    vol_show: bool,
     number: &[u8],
     note: &[u8],
     skin: Skin,
@@ -2631,6 +2747,7 @@ pub fn draw_app(
     // clock -w / menu 0 on the menu page.
     clock_off: i32,
     menu_off: i32,
+    apps: &AppView<'_>,
 ) {
     match skin {
         Skin::Og => sc.clear(OG_BG),
@@ -2640,7 +2757,18 @@ pub fn draw_app(
     // A call owns the screen: it is the one thing on this phone that must not be
     // reachable only by backing out of a menu first.
     if call.phase.is_some() {
-        draw_call(sc, st, call, call_sel, skin);
+        // Caller ID: the name, when the number is in the address book. Resolved
+        // here so the call screen cannot disagree with the contacts list.
+        let mut cb = [0u8; crate::contacts::NAME_MAX];
+        let mut cn = 0usize;
+        if call.nlen > 0 {
+            if let Some(i) = crate::contacts::find(&call.number[..call.nlen]) {
+                if let Some(ct) = crate::contacts::get(i) {
+                    cn = copy(ct.name(), &mut cb);
+                }
+            }
+        }
+        draw_call(sc, st, call, call_sel, skin, &cb[..cn]);
     } else {
         match screen {
             ScreenId::Home => {
@@ -2681,11 +2809,111 @@ pub fn draw_app(
             ScreenId::Display => draw_display(sc, st, bright, skin, sound, disp_row),
             ScreenId::Phone => draw_phone(sc, st, number, note, skin),
             ScreenId::Log => draw_log(sc, skin, text, log_scroll),
-            ScreenId::Text => draw_text(sc, st, skin),
+            ScreenId::Contacts => draw_contacts(sc, st, skin, apps.c_sel, apps.c_top),
+            ScreenId::Contact => draw_contact(sc, st, skin, apps.c_idx, apps.c_row),
+            ScreenId::ContactEdit => draw_contact_edit(
+                sc,
+                st,
+                skin,
+                apps.e_title,
+                apps.e_name,
+                apps.e_number,
+                apps.e_field,
+                apps.e_note,
+            ),
+            ScreenId::Threads => draw_threads(
+                sc,
+                st,
+                skin,
+                apps.t_sel,
+                apps.t_top,
+                apps.c_note,
+            ),
+            ScreenId::Thread => draw_thread(
+                sc,
+                st,
+                skin,
+                apps.t_peer,
+                apps.t_scroll,
+                apps.c_note,
+            ),
+            ScreenId::Compose => draw_compose(
+                sc,
+                st,
+                skin,
+                apps.t_peer,
+                apps.c_text,
+                apps.upper,
+                apps.c_note,
+            ),
+            // The old menu entry: the mailbox is a real screen now.
+            ScreenId::Text => draw_threads(
+                sc,
+                st,
+                skin,
+                apps.t_sel,
+                apps.t_top,
+                apps.c_note,
+            ),
         }
     }
     if skin == Skin::Razr {
         razr_keys(sc);
+    }
+    // Over everything, including the key bar: a volume step has to be readable
+    // on whichever screen the key was pressed on. A call is the one case that
+    // matters most, and draw_call above does not know about the level, so the
+    // OSD lands on top of the call screen instead of behind it.
+    if vol_show {
+        draw_vol_osd(sc, skin, vol);
+    }
+}
+
+/// The bar the volume keys put on the glass.
+///
+/// Deliberately the same material as the DISPLAY page's brightness bar, because
+/// they are the same idea -- a level with a track -- and a second visual
+/// language for the same widget would be noise. It sits low and off-centre from
+/// the clock on purpose: the clock is what the user looks at, so the OSD must be
+/// somewhere the eye can find it without covering anything being read.
+///
+/// A 0 level draws no fill at all and the number reads 0. That is a real state:
+/// the chime and the ring go quiet while the ringer stays on Sound, exactly the
+/// split the DISPLAY page describes.
+pub fn draw_vol_osd(sc: &Screen, skin: Skin, vol: i64) {
+    let w = sc.w.saturating_sub(64);
+    let x = (sc.w - w) / 2;
+    let y = 246usize;
+    let h = 46usize;
+    row_panel(sc, skin, x, y, w, h, true);
+
+    // The speaker word, so the bar cannot be mistaken for brightness.
+    let label = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Razr => RAZR_TEXT,
+        Skin::Liquid => 0x00F4FBFF,
+    };
+    say(sc, skin, x + 10, y + 7, b"VOL", 1, label);
+
+    let mut buf = [0u8; 24];
+    let n = fmt_u64(vol.max(0) as u64, &mut buf);
+    say(sc, skin, x + w - 10 - n * 6, y + 7, &buf[..n], 1, label);
+
+    let tx = x + 10;
+    let ty = y + 24;
+    let tw = w - 20;
+    let th = 12usize;
+    let track = match skin {
+        Skin::Razr => 0x00081838,
+        _ => INK,
+    };
+    sc.round_rect(tx, ty, tw, th, th / 2, track);
+    let max = crate::chime::VOLUME_MAX.max(1);
+    // Full width at max, and at least a knob's width once there is any fill, so
+    // level 1 reads as "on, quiet" rather than as a dot.
+    let fill = (tw as i64 * vol.clamp(0, max) / max) as usize;
+    if fill > 0 {
+        sc.round_rect(tx, ty, fill.max(th), th, th / 2, label);
     }
 }
 
@@ -2730,7 +2958,7 @@ pub fn fmt_number(num: &[u8], out: &mut [u8; 20]) -> usize {
 /// Incoming gets ANSWER/DECLINE; everything else gets MUTE/SPEAKER/END so the
 /// same digits and OK key reach them as reach any other row.
 pub fn draw_call(sc: &Screen, st: &Status, c: &crate::modem::CallState, sel: usize,
-                 skin: Skin) {
+                 skin: Skin, caller: &[u8]) {
     use crate::modem::Phase;
     draw_status_bar(sc, st, skin);
     let phase = c.phase.unwrap_or(Phase::Active);
@@ -2755,10 +2983,23 @@ pub fn draw_call(sc: &Screen, st: &Status, c: &crate::modem::CallState, sel: usi
     let mut nb = [0u8; 20];
     if c.nlen > 0 {
         let n = fmt_number(&c.number[..c.nlen], &mut nb);
-        // A grouped number is wider than its digits; drop a scale rather than
-        // let the panel clip the last two digits off.
-        let scale = if font::text_width(&nb[..n], 2) > sc.w - 24 { 1 } else { 2 };
-        say_c(sc, skin, 104, &nb[..n], scale, body(skin));
+        // A known number becomes a name and a face; the digits stay under it,
+        // because caller ID that hides the number is worse than no caller ID
+        // when the address book has the wrong entry.
+        if !caller.is_empty() {
+            let d = 22usize;
+            draw_avatar(sc, sc.w / 2 - d / 2, 76, d, avatar_letter(caller), crate::contacts::hue(caller));
+            let mut lb = [0u8; 20];
+            let ln = copy(caller, &mut lb);
+            let scale = if text_w(skin, &lb[..ln], 2) > sc.w - 20 { 1 } else { 2 };
+            say_c(sc, skin, 102, &lb[..ln], scale, body(skin));
+            say_c(sc, skin, 118, &nb[..n], 1, ink(skin, false));
+        } else {
+            // A grouped number is wider than its digits; drop a scale rather than
+            // let the panel clip the last two digits off.
+            let scale = if font::text_width(&nb[..n], 2) > sc.w - 24 { 1 } else { 2 };
+            say_c(sc, skin, 104, &nb[..n], scale, body(skin));
+        }
     } else {
         say_c(sc, skin, 104, b"UNKNOWN", 2, ink(skin, false));
     }
@@ -2916,11 +3157,20 @@ pub enum ScreenId {
     Display,
     Phone,
     Log,
-    /// TEXT. A stub: the mailbox lives in the modem and PID 1 owns it (see
-    /// `sms list` on the console), so there is nothing for this screen to read
-    /// yet. It is here because the menu needs the entry, and because an
-    /// obviously-empty screen is a better placeholder than a dead row that does
-    /// nothing when pressed.
+    /// The address book. It is also the caller ID database: `draw_call` looks a
+    /// number up here, so a saved contact is a name on the call screen.
+    Contacts,
+    /// One contact, with the actions that can be taken on it.
+    Contact,
+    /// Name/number entry, shared by "new" and "edit".
+    ContactEdit,
+    /// The mailbox: one row per conversation.
+    Threads,
+    /// One conversation.
+    Thread,
+    /// Text entry for the open conversation.
+    Compose,
+    /// Kept for the old menu entry; now the same screen as Threads.
     Text,
 }
 
@@ -2930,3 +3180,453 @@ pub fn copy(src: &[u8], dst: &mut [u8]) -> usize {
     n
 }
 
+
+
+// ------------------------------------------------------------------ text entry
+//
+// The keypad is twelve keys, so text is multi-tap: press a key once for its
+// first letter, again for the second, and so on. Cycle state lives in the caller
+// (main.rs) because it is input state, not layout: `tap_chars` only says what a
+// key can produce and in what order.
+
+pub const TEXT_CAP: usize = 120;
+
+#[derive(Clone, Copy)]
+pub struct TextBuf {
+    pub buf: [u8; TEXT_CAP],
+    pub len: usize,
+}
+
+impl TextBuf {
+    pub const fn new() -> TextBuf {
+        TextBuf { buf: [0; TEXT_CAP], len: 0 }
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    pub fn set(&mut self, s: &[u8]) {
+        let n = s.len().min(TEXT_CAP);
+        self.buf[..n].copy_from_slice(&s[..n]);
+        self.len = n;
+    }
+
+    pub fn push(&mut self, c: u8) {
+        if self.len < TEXT_CAP {
+            self.buf[self.len] = c;
+            self.len += 1;
+        }
+    }
+
+    pub fn back(&mut self) {
+        if self.len > 0 {
+            self.len -= 1;
+        }
+    }
+}
+
+/// What one keypress produces, in tap order. `None` for keys that are not text.
+pub fn tap_chars(code: u16) -> Option<&'static [u8]> {
+    Some(match code {
+        2 => b".,?!1",
+        3 => b"abc2",
+        4 => b"def3",
+        5 => b"ghi4",
+        6 => b"jkl5",
+        7 => b"mno6",
+        8 => b"pqrs7",
+        9 => b"tuv8",
+        10 => b"wxyz9",
+        11 => b" 0",
+        _ => return None,
+    })
+}
+
+// --------------------------------------------------------------------- avatars
+//
+// There is no camera or photo picker in this image, and a contact photo that
+// cannot be assigned is a blank square. So a contact's face is generated from the
+// name: a stable hue and its initial. It is deterministic, it survives a reboot,
+// and two people in a list are visibly different -- which is what the caller ID
+// photo is for.
+
+fn hsv_rgb(h: u32, s: u32, v: u32) -> u32 {
+    let h = (h % 360) as i32;
+    let s = s.min(255) as i32;
+    let v = v.min(255) as i32;
+    let c = v * s / 255;
+    let hp = h / 60;
+    let f = h % 60;
+    // Within each 60-degree segment one channel ramps up and the other down.
+    // Which way depends on the segment's parity; getting this backwards is what
+    // makes a "hue" walk the colour wheel in the wrong order.
+    let up = c * f / 60;
+    let down = c * (60 - f) / 60;
+    let x = if hp % 2 == 0 { up } else { down };
+    let (r1, g1, b1) = match hp {
+        0 => (c, x, 0),
+        1 => (x, c, 0),
+        2 => (0, c, x),
+        3 => (0, x, c),
+        4 => (x, 0, c),
+        _ => (c, 0, x),
+    };
+    let m = v - c;
+    rgb((r1 + m) as u32, (g1 + m) as u32, (b1 + m) as u32)
+}
+
+/// A contact's face: disc, rim, initial.
+pub fn draw_avatar(sc: &Screen, x: usize, y: usize, d: usize, initial: u8, hue: u32) {
+    let fill = hsv_rgb(hue, 150, 210);
+    let rim = hsv_rgb(hue, 120, 250);
+    sc.round_rect(x, y, d, d, d / 2, rim);
+    sc.round_rect(x + 1, y + 1, d - 2, d - 2, (d - 2) / 2, fill);
+    let letter = [initial];
+    // Centre the glyph: the block face is roughly 6 px wide per unit at scale 1
+    // for a capital, so the offset is half the difference.
+    let gx = x + d / 2 - 3;
+    let gy = y + d / 2 - 4;
+    sc.text(gx, gy, &letter, 1, 0x00FFFFFF);
+}
+
+/// First letter of `name` for an avatar, with a fallback for a blank name.
+pub fn avatar_letter(name: &[u8]) -> u8 {
+    for &b in name {
+        if b.is_ascii_alphanumeric() {
+            return b.to_ascii_uppercase();
+        }
+    }
+    b'#'
+}
+
+fn head_color(skin: Skin) -> u32 {
+    match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Liquid => FG,
+        Skin::Razr => RAZR_TEXT,
+    }
+}
+
+fn quiet_color(skin: Skin) -> u32 {
+    match skin {
+        Skin::Og => OG_DIM,
+        Skin::Liquid => DIM,
+        Skin::Razr => RAZR_DIM,
+    }
+}
+
+fn panel_row(sc: &Screen, skin: Skin, y: usize, lit: bool) {
+    row_panel(sc, skin, 14, y, sc.w - 28, 34, lit);
+}
+
+// -------------------------------------------------------------------- contacts
+
+/// The address book list. Index `contacts::count()` is the "+ NEW CONTACT" row,
+/// so adding is a list entry rather than a hidden key.
+pub fn draw_contacts(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usize) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let n = crate::contacts::count();
+    say(sc, skin, 12, 34, b"CONTACTS", 2, head);
+    let mut cb = [0u8; 8];
+    let cn = fmt_u64(n as u64, &mut cb);
+    say(sc, skin, sc.w - 18 - text_w(skin, &cb[..cn], 1), 40, &cb[..cn], 1, dim);
+
+    let rows = LIST_VIEW;
+    let mut r = 0usize;
+    while r < rows {
+        let i = top + r;
+        if i > n {
+            break;
+        }
+        let y = 58 + r * 40;
+        panel_row(sc, skin, y, i == sel);
+        if i == n {
+            say(sc, skin, 26, y + 11, b"+ NEW CONTACT", 1, head);
+        } else if let Some(c) = crate::contacts::get(i) {
+            let letter = avatar_letter(c.name());
+            draw_avatar(sc, 24, y + 5, 24, letter, crate::contacts::hue(c.name()));
+            say(sc, skin, 56, y + 6, c.name(), 1, body(skin));
+            let mut nb = [0u8; 20];
+            let nn = fmt_number(c.number(), &mut nb);
+            say(sc, skin, 56, y + 20, &nb[..nn], 1, dim);
+            if c.fav {
+                sc.text(sc.w - 26, y + 9, b"*", 2, WARN);
+            }
+        }
+        r += 1;
+    }
+    if n == 0 {
+        say_c(sc, skin, 226, b"NO CONTACTS YET", 1, dim);
+    }
+    say_c(sc, skin, 272, b"OK=OPEN  CALL=DIAL  BACK=OUT", 1, dim);
+}
+
+/// One contact: identity and the four actions.
+pub fn draw_contact(sc: &Screen, st: &Status, skin: Skin, idx: usize, row: usize) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let body_c = body(skin);
+    let c = match crate::contacts::get(idx) {
+        Some(c) => c,
+        None => return,
+    };
+    draw_avatar(sc, sc.w / 2 - 24, 52, 48, avatar_letter(c.name()), crate::contacts::hue(c.name()));
+    say_c(sc, skin, 108, c.name(), 2, body_c);
+    let mut nb = [0u8; 20];
+    let nn = fmt_number(c.number(), &mut nb);
+    say_c(sc, skin, 132, &nb[..nn], 1, dim);
+    if c.fav {
+        say_c(sc, skin, 146, b"FAVORITE", 1, WARN);
+    }
+
+    let fav: &[u8] = if c.fav { b"UNFAVORITE" } else { b"MARK FAVORITE" };
+    let rows: [(&[u8], u32); 4] = [
+        (b"CALL", GOOD),
+        (b"NEW MESSAGE", body_c),
+        (fav, WARN),
+        (b"DELETE", BAD),
+    ];
+    for (i, (label, color)) in rows.iter().enumerate() {
+        let y = 160 + i * 32;
+        panel_row(sc, skin, y, i == row);
+        say_c(sc, skin, y + 10, label, 1, *color);
+    }
+    let _ = head;
+}
+
+/// Name/number entry. `field` 0 = name, 1 = number, 2 = SAVE.
+pub fn draw_contact_edit(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    title: &[u8],
+    name: &[u8],
+    number: &[u8],
+    field: usize,
+    note: &[u8],
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    say_c(sc, skin, 32, title, 1, head);
+
+    let mut label = |y: usize, s: &[u8], lit: bool| {
+        panel_row(sc, skin, y, lit);
+        say(sc, skin, 24, y + 5, s, 1, if lit { head } else { dim });
+    };
+    label(58, b"NAME", field == 0);
+    let mut nb = [0u8; 20];
+    copy(name, &mut nb);
+    say(sc, skin, 24, 72, &nb[..name.len().min(20)], 1, body(skin));
+    if field == 0 {
+        sc.rect(26 + text_w(skin, &name[..name.len().min(20)], 1), 70, 1, 10, head);
+    }
+
+    label(104, b"NUMBER", field == 1);
+    say(sc, skin, 24, 118, number, 1, body(skin));
+    if field == 1 {
+        sc.rect(26 + text_w(skin, number, 1), 116, 1, 10, head);
+    }
+
+    let y = 156;
+    panel_row(sc, skin, y, field == 2);
+    say_c(sc, skin, y + 10, b"SAVE CONTACT", 1, if field == 2 { head } else { body(skin) });
+
+    say_c(sc, skin, 232, b"1-9 MULTI-TAP 0 SPACE", 1, dim);
+    say_c(sc, skin, 246, b"*=CASE  LEFT=DEL  UP/DN=FIELD", 1, dim);
+    say_c(sc, skin, 272, b"OK=SAVE WHEN ON SAVE", 1, dim);
+    if !note.is_empty() {
+        say_c(sc, skin, 200, note, 1, BAD);
+    }
+}
+
+// -------------------------------------------------------------------- messages
+
+/// The mailbox. Each row is a conversation, newest first, named by contact when
+/// the number is in the address book.
+pub fn draw_threads(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usize, note: &[u8]) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let body_c = body(skin);
+    say(sc, skin, 12, 34, b"MESSAGES", 2, head);
+
+    let mut idxs = [0usize; crate::messaging::MAX];
+    let n = crate::messaging::threads(&mut idxs);
+    let rows = LIST_VIEW;
+    let mut r = 0usize;
+    while r < rows {
+        let i = top + r;
+        if i > n + 1 {
+            break;
+        }
+        let y = 58 + r * 40;
+        panel_row(sc, skin, y, i == sel);
+        if i == n {
+            say(sc, skin, 26, y + 11, b"+ NEW MESSAGE", 1, head);
+        } else if i == n + 1 {
+            say(sc, skin, 26, y + 11, b"CHECK FOR MESSAGES", 1, head);
+        } else if let Some(m) = crate::messaging::get(idxs[i]) {
+            let mut nb = [0u8; 20];
+            let nn = fmt_number(m.peer(), &mut nb);
+            let label = crate::contacts::label(m.peer(), &nb[..nn]);
+            let letter = avatar_letter(label);
+            draw_avatar(sc, 24, y + 5, 24, letter, crate::contacts::hue(label));
+            let mut lb = [0u8; 20];
+            let ln = copy(label, &mut lb);
+            say(sc, skin, 56, y + 6, &lb[..ln], 1, body_c);
+            let mut sb = [0u8; 26];
+            let mut sn = 0usize;
+            if m.out {
+                sn += copy(b"YOU: ", &mut sb[sn..]);
+            }
+            sn += copy(m.text().get(..20).unwrap_or(m.text()), &mut sb[sn..]);
+            say(sc, skin, 56, y + 20, &sb[..sn], 1, dim);
+        }
+        r += 1;
+    }
+    if n == 0 {
+        say_c(sc, skin, 226, b"NO MESSAGES YET", 1, dim);
+    }
+    if !note.is_empty() {
+        say_c(sc, skin, 240, note, 1, BAD);
+    }
+    say_c(sc, skin, 272, b"OK=OPEN  BACK=OUT", 1, dim);
+}
+
+/// One conversation. `scroll` is measured in messages from the bottom, so 0 is
+/// the newest.
+pub fn draw_thread(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    peer: &[u8],
+    scroll: usize,
+    note: &[u8],
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let body_c = body(skin);
+    let mut nb = [0u8; 20];
+    let nn = fmt_number(peer, &mut nb);
+    let label = crate::contacts::label(peer, &nb[..nn]);
+    let letter = avatar_letter(label);
+    draw_avatar(sc, 14, 30, 26, letter, crate::contacts::hue(label));
+    let mut lb = [0u8; 20];
+    let ln = copy(label, &mut lb);
+    say(sc, skin, 48, 36, &lb[..ln], 2, head);
+
+    // Collect this peer's messages, newest last, then take the window that ends
+    // `scroll` from the bottom.
+    let total = crate::messaging::count();
+    let mut mine = [0usize; crate::messaging::MAX];
+    let mut n = 0usize;
+    for i in 0..total {
+        if let Some(m) = crate::messaging::get(i) {
+            if crate::contacts::digits_eq(m.peer(), peer) {
+                mine[n] = i;
+                n += 1;
+            }
+        }
+    }
+    let per = 5usize;
+    let end = n.saturating_sub(scroll);
+    let start = end.saturating_sub(per);
+    let mut y = 66usize;
+    for k in start..end {
+        if let Some(m) = crate::messaging::get(mine[k]) {
+            let text = m.text();
+            let shown = text.get(..22).unwrap_or(text);
+            let tw = text_w(skin, shown, 1) + 12;
+            let x = if m.out {
+                sc.w.saturating_sub(tw + 8)
+            } else {
+                8
+            };
+            let fill = if m.out { hsv_rgb(205, 90, 70) } else { hsv_rgb(210, 30, 150) };
+            sc.round_rect(x, y, tw + 8, 20, 8, fill);
+            say(sc, skin, x + 6, y + 6, shown, 1, if m.out { 0x00FFFFFF } else { body_c });
+            y += 26;
+            if y > 250 {
+                break;
+            }
+        }
+    }
+    if n == 0 {
+        say_c(sc, skin, 160, b"NO MESSAGES", 1, dim);
+    }
+    if !note.is_empty() {
+        say_c(sc, skin, 250, note, 1, BAD);
+    }
+    say_c(sc, skin, 272, b"OK=WRITE  UP=OLDER  BACK=OUT", 1, dim);
+}
+
+/// Compose. `text` is the live buffer; the caret is drawn after it.
+pub fn draw_compose(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    peer: &[u8],
+    text: &[u8],
+    upper: bool,
+    note: &[u8],
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let mut nb = [0u8; 20];
+    let nn = fmt_number(peer, &mut nb);
+    let label = crate::contacts::label(peer, &nb[..nn]);
+    say_c(sc, skin, 32, b"TO", 1, dim);
+    say_c(sc, skin, 46, label, 1, head);
+
+    panel_row(sc, skin, 70, false);
+    // Three lines of 20 characters, word-blind (the panel has no room for a
+    // proportional wrap and a split mid-word is easier to follow than a jump).
+    let mut y = 80usize;
+    let mut i = 0usize;
+    while i < text.len() {
+        let end = (i + 20).min(text.len());
+        say(sc, skin, 22, y, &text[i..end], 1, body(skin));
+        y += 12;
+        i = end;
+        if y > 160 {
+            break;
+        }
+    }
+    // Caret: end of the buffer, at the start of the line it lands on. A caret
+    // drawn under the last character would sit above the wrong line as soon as
+    // the text wraps.
+    let line = text.len() / 20;
+    let cs = line * 20;
+    let cx = 22 + text_w(skin, &text[cs..], 1);
+    sc.rect(cx, 80 + 12 * line, 1, 9, head);
+
+    let mut cb = [0u8; 8];
+    let cn = fmt_u64(text.len() as u64, &mut cb);
+    say(sc, skin, 22, 196, &cb[..cn], 1, dim);
+    say(sc, skin, 44, 196, b"/120", 1, dim);
+
+    panel_row(sc, skin, 220, true);
+    say_c(sc, skin, 230, b"SEND", 1, head);
+
+    say_c(sc, skin, 256, if upper { b"CASE: ABC" } else { b"CASE: abc" }, 1, dim);
+    if !note.is_empty() {
+        say_c(sc, skin, 208, note, 1, BAD);
+    }
+    say_c(sc, skin, 270, b"*=CASE  LEFT=DEL  OK=SEND", 1, dim);
+    say_c(sc, skin, 282, b"BACK=OUT", 1, dim);
+}

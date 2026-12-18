@@ -13,10 +13,13 @@ T=os/target/armv7-unknown-linux-gnueabihf/release
 INIT=${INIT:-$T/vortex-init}
 UI=${UI:-$T/vortex-fb}
 PLAYER=${PLAYER:-build/vxplay}
+CAP=${CAP:-build/vxcap}
+ROUTE=${ROUTE:-build/vxroute}
+MIX=${MIX:-build/vxmix}
 SUPER=${SUPER:-build/vxsuper}
 OUT=${OUT:-build/ramdisk-v3.cpio}
 
-for f in "$INIT" "$UI" "$PLAYER" "$SUPER"; do
+for f in "$INIT" "$UI" "$PLAYER" "$CAP" "$ROUTE" "$MIX" "$SUPER"; do
 	[ -f "$f" ] || { echo "missing $f -- run tools/build-os.sh" >&2; exit 1; }
 done
 
@@ -27,6 +30,9 @@ python3 tools/mk-init-ramdisk.py \
 	--ui "$UI" \
 	--chime build/chime \
 	--player "$PLAYER" \
+	--cap "$CAP" \
+	--route "$ROUTE" \
+	--mix "$MIX" \
 	--vxsuper "$SUPER" \
 	--out "$OUT" \
 	--ramdisk-name init || exit 1

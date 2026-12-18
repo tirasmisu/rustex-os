@@ -1435,6 +1435,106 @@ fn start_logd_sink(tty: isize, log: isize) {
     }
 }
 
+/// Collect one incoming text out of rild's log.
+///
+/// `+CMT:` carries the sender. The next line that is not another modem URC is
+/// the body. Nothing here opens an AT port: rild owns that queue, and a second
+/// reader takes bytes out of its replies.
+fn sms_from_log(msg: &[u8]) {
+    // Waiting for the body of the text whose header just arrived.
+    static mut WAIT: bool = false;
+    static mut PEER: [u8; 20] = [0; 20];
+    static mut PLEN: usize = 0;
+
+    if let Some(i) = find_bytes(msg, b"+CMT:") {
+        let mut peer = [0u8; 20];
+        let n = sms_quoted_peer(&msg[i..], &mut peer);
+        unsafe {
+            PEER = peer;
+            PLEN = n;
+            WAIT = n > 0;
+        }
+        return;
+    }
+    let waiting = unsafe { WAIT };
+    if !waiting {
+        return;
+    }
+    // Another URC means the body was lost. Drop the half-read text rather than
+    // store a status line as if it were the message.
+    if find_bytes(msg, b"AT< +").is_some() || msg.first() == Some(&b'+') {
+        unsafe { WAIT = false };
+        return;
+    }
+    let body = sms_log_body(msg);
+    if body.is_empty() {
+        return;
+    }
+    let plen = unsafe { PLEN };
+    let peer = unsafe { PEER };
+    unsafe {
+        sms_store_append(true, &peer[..plen], body);
+        WAIT = false;
+    }
+    write_file_create(b"/tmp/vx-sms-new\0", b"1\n");
+}
+
+fn sms_quoted_peer(msg: &[u8], out: &mut [u8]) -> usize {
+    let mut i = 0usize;
+    while i < msg.len() && msg[i] != b'"' {
+        i += 1;
+    }
+    if i >= msg.len() {
+        return 0;
+    }
+    i += 1;
+    let mut n = 0usize;
+    while i < msg.len() && msg[i] != b'"' && n < out.len() {
+        let b = msg[i];
+        // Short codes and alphanumeric senders are valid. The mailbox splits on
+        // `|`, so that one byte is the only one refused.
+        if b != b'|' && b >= 0x20 {
+            out[n] = b;
+            n += 1;
+        }
+        i += 1;
+    }
+    n
+}
+
+fn sms_log_body(msg: &[u8]) -> &[u8] {
+    let mut s = msg;
+    if let Some(i) = find_bytes(s, b"AT< ") {
+        s = &s[i + 4..];
+    }
+    if let Some(i) = find_bytes(s, b" (RIL_") {
+        s = &s[..i];
+    }
+    while let [rest @ .., b' ' | b'\r' | b'\n'] = s {
+        s = rest;
+    }
+    s
+}
+
+/// Tell the console child that a text arrived. Same non-blocking handoff as
+/// `eaic_notify`: the log sink must not open the AT port or wait for a reply.
+fn sms_notify() {
+    unsafe {
+        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        if fd < 0 {
+            return;
+        }
+        let mut addr = [0u8; 110];
+        addr[0] = AF_UNIX as u8;
+        let n = cpath_len(REQ_SOCK).min(107);
+        addr[2..2 + n].copy_from_slice(&REQ_SOCK[..n]);
+        if sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, 2 + n + 1) == 0 {
+            let _ = write_fd(fd, b"smsin\n");
+        }
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+    }
+}
+
 /// Decode one logd datagram: always into its own file, and to the console only
 /// when it is not one of the known repeat-spam sources.
 /// Pass a `+EAIC` call offer (`<call id>, <number>, <type>, <call mode>, <seq>,
@@ -1536,6 +1636,10 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     if let Some(i) = find_bytes(msg, b"AT< +EAIC:") {
         eaic_notify(&msg[i + 10..]);
     }
+    // The modem is set to deliver the text itself (`AT+CNMI=2,2`). The header
+    // and the body arrive as two log lines, and both are already in rild's log,
+    // so this path never opens the AT port rild is reading.
+    sms_from_log(msg);
 
     // A single broken socket in the modem agent reprints every few ms, and each
     // line costs a slow 115200-baud write. Collapse runs of the identical
@@ -6599,9 +6703,15 @@ const LAST_CMD: &[u8] = b"/tmp/last_cmd\0";
 /// Presence of this file means "never suspend", so the feature can be turned off
 /// from the console without reflashing.
 const IDLE_DISABLED: &[u8] = b"/tmp/idle_off\0";
-/// Presence of this file arms automatic suspend: dark panel, no call, no charger.
-/// See the `idle auto` console command for why it is opt-in rather than default.
+/// Presence of this file arms automatic suspend for this boot.
+/// Suspend is the default once bring-up finishes; `idle off` is the way out.
 const IDLE_AUTO: &[u8] = b"/tmp/idle_auto\0";
+/// Persisted refusal. Suspend is on unless this file exists, so a reboot cannot
+/// silently undo `idle off`. Lives on nvdata: `/data` and `/tmp` are tmpfs.
+const IDLE_OFF_PERSIST: &[u8] = b"/mnt/vendor/nvdata/vortex/idle-off\0";
+/// Written by PID 1 after a nap so the bearer keeper runs a round immediately
+/// instead of finishing a five-minute backoff with LTE/IMS possibly down.
+const RADIO_KICK: &[u8] = b"/tmp/vx-radio-kick\0";
 /// The same decision, kept where it survives a reboot.
 ///
 /// `IDLE_AUTO` lives on tmpfs, which is the right place for a mode that must be
@@ -9526,6 +9636,22 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
                         with_nl[val.len()] = b'\n';
                         if write_bytes(&path[0..], &with_nl[..val.len() + 1]) {
                             write_fd(tty, b"ok\n");
+                        } else if write_file_create(&path[0..], &with_nl[..val.len() + 1]) {
+                            // A state file (`/data/local/tmp/vx-volume`, the amp
+                            // choice, the ringer) does not exist until something
+                            // writes it, and `w` is the only way to try a value
+                            // without a build -- so it has to be able to create
+                            // one. `write_bytes` alone opens without O_CREAT,
+                            // which is right for a sysfs attribute and useless
+                            // for these: v395's notes told a reader to run
+                            // `w /data/local/tmp/vx-amp speaker` and the console
+                            // answered "write failed" every time.
+                            //
+                            // The fallback is only after the plain write fails,
+                            // so nothing under /sys can be created by accident:
+                            // that path is read-only and mkdir-less to us, and a
+                            // missing attribute still reports the failure.
+                            write_fd(tty, b"ok (created)\n");
                         } else {
                             write_fd(tty, b"w: write failed\n");
                         }
@@ -9586,11 +9712,12 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             //
             //   idle <seconds>  release the wake lock for a bounded window so the
             //                   kernel can actually suspend. This is the test.
-            //   idle auto       arm it permanently. While the main panel is dark,
-            //                   no call is up and the charger is off, PID 1 lets
-            //                   the SoC suspend in 5-minute naps. This is the
-            //                   "days off one charge" mode.
-            //   idle off / 0    never suspend again this boot, and disarm auto.
+            //   idle auto       re-arm after `idle off`. While the main panel is
+            //                   dark and no call is up, PID 1 lets the SoC
+            //                   suspend. Charging is included; those naps are
+            //                   one minute so the charge guard still runs.
+            //   idle off        never suspend, including after a reboot.
+            //   idle 0          never suspend again this boot.
             //
             // Only being asleep reaches the target. The pack is 2946 mAh, so two
             // days is a 61 mA average: an awake SoC idles above that with the
@@ -9606,10 +9733,11 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             if word == b"auto" {
                 unsafe {
                     sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_DISABLED) as usize, 0);
+                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_OFF_PERSIST) as usize, 0);
                 }
                 if write_file_create(IDLE_AUTO, b"1\n") {
                     write_str(WAKE_UNLOCK, "vx-init\n");
-                    write_fd(tty, b"idle auto armed: suspends while dark, no call, no charger\n");
+                    write_fd(tty, b"idle auto armed: suspends while dark, no call\n");
                     // Persist it, because a mode that has to be re-armed after
                     // every reboot is not "days off one charge" in practice --
                     // one restart and the phone silently goes back to never
@@ -9655,8 +9783,14 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                     sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_AUTO_PERSIST) as usize, 0);
                 }
                 write_file_create(IDLE_DISABLED, b"1\n");
+                mkdir(b"/mnt/vendor/nvdata\0");
+                mkdir(b"/mnt/vendor/nvdata/vortex\0");
+                if write_file_create(IDLE_OFF_PERSIST, b"1\n") {
+                    write_fd(tty, b"suspend disabled; kept across reboots\n");
+                } else {
+                    write_fd(tty, b"suspend disabled until reboot\n");
+                }
                 write_str(WAKE_LOCK, "vx-init\n");
-                write_fd(tty, b"suspend disabled until reboot\n");
             } else {
                 let secs = parse_num(word).unwrap_or(0);
                 if secs == 0 {
@@ -9676,6 +9810,9 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 } else {
                     unsafe {
                         sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_DISABLED) as usize, 0);
+                        // A timed window is an explicit request to suspend, so
+                        // it also clears a persisted `idle off`.
+                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_OFF_PERSIST) as usize, 0);
                     }
                     let until = boot_ms() + (secs as i64) * 1000;
                     let mut b = [0u8; 24];
@@ -10720,6 +10857,11 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                     }
                 }
             }
+        } else if starts_with(cmd, b"snd ") {
+            // `snd <close|open|ring>` -- one chime through the loudspeaker with
+            // no teardown. See chime_probe for why that distinction is the whole
+            // point of the command.
+            chime_probe(tty, console_arg(cmd));
         } else if starts_with(cmd, b"mknod ") {
             // `mknod <path> <major> <minor> [c|b]` -- block by default. The stub
             // creates only the nodes it needs at boot, so any other device (the
@@ -10826,7 +10968,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
         } else if cmd_is(cmd, b"help") || cmd_is(cmd, b"?") {
             write_fd(
                 tty,
-                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>|auto|off, power, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], ping6 <addr> [count], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], dispoff, dispon, fb (fastboot), reboot, help\n",
+                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>|auto|off, power, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, snd <close|open|ring>, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], ping6 <addr> [count], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], dispoff, dispon, fb (fastboot), reboot, help\n",
             );
         }
     }
@@ -11054,7 +11196,7 @@ fn rtc_epoch() -> i64 {
 /// the kernel refused to suspend. The wakeup alarm is armed *before* the sleep
 /// and is not optional: it is what turns "the phone might never wake" into "the
 /// phone wakes within `secs` even if nothing else does".
-fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
+fn suspend_for(secs: i64, out: isize, log: isize, resume_display: bool) -> i64 {
     // Arm the alarm only after the display is down, not before.
     //
     // The order matters more than it looks. `alarmtimer_suspend()` in
@@ -11074,18 +11216,34 @@ fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
 
     let now = rtc_epoch();
     if now <= 0 {
-        display_power(true);
+        // The nap never started. Put the engine back only when someone still
+        // needs the glass; a dark panel stays down and the UI owns the next on.
+        if resume_display {
+            display_power(true);
+        }
         return -1;
     }
     let wake_at = now + secs;
     let _ = write_num_file(RTC_ALARM, 0);
     if !write_num_file(RTC_ALARM, wake_at) {
-        display_power(true);
+        if resume_display {
+            display_power(true);
+        }
         return -1;
     }
     let rc = write_bytes(SUSPEND_STATE, b"freeze\n");
     let after = rtc_epoch();
-    let back = display_power(true);
+    // A dark nap leaves the engine down. POWERON runs primary_display_resume(),
+    // and doing that on every backstop wake scans the framebuffer behind an
+    // unlit LED until the UI turns it off again. The UI powers the engine on,
+    // and re-aims the scanout, when a key, a call, or a text needs the screen.
+    // With no UI alive there is nobody to do that, so the caller asks for the
+    // resume here.
+    let back = if resume_display {
+        display_power(true)
+    } else {
+        true
+    };
     let _ = write_num_file(RTC_ALARM, 0);
     // The display power-down is supposed to be immediate. If it is not, it is
     // eating the nap before the SoC ever sleeps -- on a 300 s nap, 18 s of
@@ -15986,6 +16144,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
     let mut cid = 0i32;
     let mut rep = [0u8; 640];
     let mut round = 0u32;
+    let mut clean_rounds = 0u32;
     loop {
         if exists(PDN_OFF) {
             return false;
@@ -16252,6 +16411,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // A detached modem has no context worth repairing, and `CGACT=1` there just
         // spends AT traffic. Back off a minute and try the attach again.
         if !attached {
+            clean_rounds = 0;
             sleep_ms(60_000);
             continue;
         }
@@ -16329,7 +16489,17 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             }
         }
         // Answer the modem's P-CSCF discovery requests while we hold the port.
-        let _ = unsafe { answer_eimspdis(fd, log, -1, 300, 4) };
+        // A 300 ms poll with nothing queued is 0.5 % of every dark round spent
+        // awake for a URC that is not coming. If the channel is quiet, skip the
+        // wait; a request that arrives later stays in the pty and is answered
+        // on the next round, or as soon as this poll sees it.
+        let quiet = unsafe {
+            let mut pfd = [fd as i32, 1i32, 0i32];
+            sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 0) <= 0
+        };
+        if !quiet {
+            let _ = unsafe { answer_eimspdis(fd, log, -1, 300, 4) };
+        }
         // How often to poll the modem, and why it is not a constant.
         //
         // This loop is a repair path, not a service: when the bearer is healthy
@@ -16339,14 +16509,55 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // call up. That is the shape of drain that empties a pack overnight while
         // the CPU reads 0 %.
         //
-        // The UI publishes /tmp/vx-awake while the main panel is lit. With it
-        // absent and no call active the round interval goes to 60 s, which is
-        // still four repair attempts a minute after a wake-up but a quarter of
-        // the baseband traffic at night. A bearer that is genuinely down is
-        // repaired one minute later than before; nothing on this phone is waiting
-        // on that while it is in a pocket.
-        let awake = exists(AWAKE_FILE) || call_running();
-        sleep_ms(if awake { 15_000 } else { 60_000 });
+        // The UI publishes /tmp/vx-awake while the main panel is lit. The bars
+        // come from rild's log, not from this loop. A call, or a round that was
+        // not clean, stays at 15 s. A lit screen with a healthy radio checks
+        // once a minute. With the panel dark and no call, the interval is 60 s,
+        // then 300 s after three clean rounds. Lighting the screen ends a dark
+        // backoff and checks once. A bearer that drops in a pocket is repaired
+        // within five minutes.
+        // `call_live`, not `call_running`: the call child is forked by the
+        // console process, so this keeper's own CALL_PID is always -1.
+        let lit = exists(AWAKE_FILE);
+        let call = call_live();
+        let clean = cfun_seen && cfun == 1 && seen && attached && up && !reactivated;
+        if call || !clean {
+            clean_rounds = 0;
+        } else {
+            clean_rounds = clean_rounds.saturating_add(1);
+        }
+        let wait = if call || !clean {
+            15_000
+        } else if lit || clean_rounds < 3 {
+            60_000
+        } else {
+            300_000
+        };
+        // Sleep in short slices so a panel wake or a post-nap kick is noticed
+        // without waiting out the whole backoff. LTE and IMS are checked on the
+        // next round, which this returns to as soon as either marker appears.
+        let mut left = wait;
+        while left > 0 {
+            let slice = if left > 15_000 { 15_000 } else { left };
+            sleep_ms(slice);
+            left -= slice;
+            if exists(RADIO_KICK) {
+                unsafe {
+                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_KICK) as usize, 0);
+                }
+                clean_rounds = 0;
+                break;
+            }
+            if call_live() {
+                clean_rounds = 0;
+                break;
+            }
+            // Lighting the screen ends a dark backoff and checks the radio
+            // once. A screen that was already lit does not restart the wait.
+            if exists(AWAKE_FILE) && !lit {
+                break;
+            }
+        }
     }
 }
 unsafe fn data_probe(tty: isize, log: isize) {
@@ -19635,6 +19846,10 @@ fn ims_bringup(fd: isize, log: isize) {
         modem_at_logged(iofd, log, lf, b"AT+EIFCONFIG=3");
         sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"disable_sms\",\"0\"");
+        sleep_ms(250);
+        // Deliver the text to the AP as +CMT, body included. Store-and-notify
+        // (+CMTI) would force a second reader onto rild's AT port to fetch it.
+        modem_at_logged(iofd, log, lf, b"AT+CNMI=2,2,0,0,0");
         sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"report_eimsreginfo_urc\",\"1\"");
         sleep_ms(250);
@@ -24224,7 +24439,13 @@ fn publish_from_rild_trace() {
     let size = unsafe { sys3(SYS_LSEEK, fd as usize, 0, 2) };
     let mut pos = st[0].max(0) as usize;
     if size >= 0 && pos > size as usize {
-        st = [0, -1, -1, -1];
+        // `/tmp/logd.log` was capped by `cap_log` (2 MB, then the marker is
+        // written). Rewind, but keep what rild already told us: +ECSQ lines
+        // arrive every few seconds so the bars refill on their own, while
+        // mMdEreg/mMdEgreg are only emitted on a registration *change*.
+        // Clearing those here left `--` with full bars until the next change,
+        // which is indistinguishable from losing LTE.
+        st[0] = 0;
         pos = 0;
     }
     let mut buf = [0u8; 4096];
@@ -24666,6 +24887,21 @@ unsafe fn at_int(fd: isize, cmd: &[u8], tag: &[u8]) -> Option<i32> {
 /// set is known (`speech_up`), its execs can collapse into one control ioctl.
 const TINYMIX: &[u8] = b"/system/bin/tinymix\0";
 
+/// Ends tinymix's getopt parsing, NUL-terminated.
+///
+/// It must be a proper C string, not a two-byte slice literal with no
+/// terminator. `run_bounded` passes `as_ptr()` to execve, and execve reads until
+/// a NUL -- so an unterminated literal made argv[1] read on into the constant
+/// pool and arrive as `--tinymix...`, which tinymix rejected with "unrecognized
+/// option". Every control write in this file therefore failed silently for its
+/// whole life: `audio_idle` never switched an amplifier off, and `speech_route`
+/// never moved a call between the earpiece and the loudspeaker.
+///
+/// `chime.rs` has always used the terminated form for the same argument, which
+/// is why the chime's route worked while init's did not -- and that asymmetry is
+/// what hid this.
+const DASHDASH: &[u8] = b"--\0";
+
 /// Set one mixer control. Names and values here are space-free on purpose.
 fn mixer_set(log: isize, name: &str, value: &str) -> bool {
     let mut nbuf = [0u8; 48];
@@ -24691,7 +24927,7 @@ fn mixer_set(log: isize, name: &str, value: &str) -> bool {
     // the speaker path, the -2 dB the stock HAL sets -- was silently dropped and
     // left the 8 dB default, which is 10 dB hot into the amplifier. `--` ends
     // option parsing, so the value arrives intact.
-    run_bounded(TINYMIX, &[&b"--"[..], &nbuf, &vbuf], -1, log, "tinymix", 3_000);
+    run_bounded(TINYMIX, &[&DASHDASH[..], &nbuf, &vbuf], -1, log, "tinymix", 3_000);
     true
 }
 
@@ -25068,6 +25304,7 @@ fn speech_up(log: isize) {
     }
     // The captured call's values. MICBIAS0, Receiver_Speaker_Switch and
     // Speech_MD_Active, which this used to switch on, stayed Off on stock.
+    write_file_create(AUDIO_BUSY, b"1\n");
     mixer_set(log, "Codec_ADC_SampleRate", "32000");
     mixer_set(log, "Codec_DAC_SampleRate", "32000");
     mixer_set(log, "AUD_CLK_BUF_Switch", "On");
@@ -25124,15 +25361,165 @@ fn speech_up(log: isize) {
 /// leave the path in a state a call has never produced. A call re-asserts
 /// everything it needs in `speech_on`, and the chime route (chime.rs) sets its
 /// own eight controls, so both still work from here.
+
+/// Set when any path powers the analog audio stage. `audio_idle` clears it
+/// after it has switched the amplifiers and the codec path off. PID 1 skips the
+/// periodic reclaim while the marker is absent, so a quiet phone does not fork
+/// eight `tinymix` processes a minute to write Off over Off.
+const AUDIO_BUSY: &[u8] = b"/tmp/vx-audio-busy\0";
+
+/// The single-process mixer writer already shipped for the chime route.
+const VXROUTE: &[u8] = b"/chime/vxroute\0";
+
+/// Apply several mixer enum controls in one process when `/chime/vxroute` is
+/// on the ramdisk. Falls back to one `tinymix` exec per control, which is the
+/// path that already works if an older image is missing the binary.
+fn mixer_route_batch(log: isize, pairs: &[(&str, &str)]) {
+    if exists(VXROUTE) && pairs.len() <= 8 {
+        let mut buf = [0u8; 512];
+        let mut argv: [*const u8; 10] = [core::ptr::null(); 10];
+        let mut used = 0usize;
+        let mut argc = 1usize;
+        argv[0] = VXROUTE.as_ptr();
+        let mut ok = true;
+        for (name, value) in pairs {
+            let need = name.len() + 1 + value.len() + 1;
+            if used + need > buf.len() || argc + 1 >= argv.len() {
+                ok = false;
+                break;
+            }
+            let at = used;
+            buf[used..used + name.len()].copy_from_slice(name.as_bytes());
+            used += name.len();
+            buf[used] = b'=';
+            used += 1;
+            buf[used..used + value.len()].copy_from_slice(value.as_bytes());
+            used += value.len();
+            buf[used] = 0;
+            used += 1;
+            argv[argc] = unsafe { buf.as_ptr().add(at) };
+            argc += 1;
+        }
+        if ok {
+            argv[argc] = core::ptr::null();
+            unsafe {
+                let pid = sys3(SYS_FORK, 0, 0, 0);
+                if pid == 0 {
+                    let mut envp: [*const u8; 1] = [core::ptr::null()];
+                    let _ = sys3(
+                        SYS_EXECVE,
+                        VXROUTE.as_ptr() as usize,
+                        argv.as_mut_ptr() as usize,
+                        envp.as_mut_ptr() as usize,
+                    );
+                    sys3(SYS_EXIT, 127, 0, 0);
+                }
+                if pid > 0 {
+                    let mut status = 0i32;
+                    let mut waited = 0i64;
+                    let mut finished = false;
+                    loop {
+                        let r = sys4(
+                            SYS_WAIT4,
+                            pid as usize,
+                            &mut status as *mut i32 as usize,
+                            WNOHANG,
+                            0,
+                        );
+                        if r == pid || (r < 0 && r != 0) {
+                            finished = true;
+                            break;
+                        }
+                        if waited >= 8_000 {
+                            sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+                            break;
+                        }
+                        sleep_ms(40);
+                        waited += 40;
+                    }
+                    // Exit 0 is the only success. A missing binary, a refused
+                    // control, or a timeout falls through to tinymix so idle
+                    // still powers the amplifiers down.
+                    if finished && (status & 0x7f) == 0 && ((status >> 8) & 0xff) == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    for (name, value) in pairs {
+        mixer_set(log, name, value);
+    }
+}
+
 fn audio_idle(log: isize) {
-    mixer_set(log, "Voice_Amp_Switch", "Off");
-    mixer_set(log, "Audio_Sidetone_Switch", "Off");
-    mixer_set(log, "Audio_ADC_1_Switch", "Off");
-    mixer_set(log, "Audio_Preamp1_Switch", "OPEN");
-    mixer_set(log, "Audio_Preamp2_Switch", "OPEN");
-    mixer_set(log, "AUD_CLK_BUF_Switch", "Off");
-    mixer_set(log, "Speaker_Amp_Switch", "Off");
-    mixer_set(log, "Ext_Speaker_Amp_Switch", "Off");
+    mixer_route_batch(
+        log,
+        &[
+            ("Voice_Amp_Switch", "Off"),
+            ("Audio_Sidetone_Switch", "Off"),
+            ("Audio_ADC_1_Switch", "Off"),
+            ("Audio_Preamp1_Switch", "OPEN"),
+            ("Audio_Preamp2_Switch", "OPEN"),
+            ("AUD_CLK_BUF_Switch", "Off"),
+            ("Speaker_Amp_Switch", "Off"),
+            ("Ext_Speaker_Amp_Switch", "Off"),
+        ],
+    );
+    unsafe {
+        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(AUDIO_BUSY) as usize, 0);
+    }
+}
+
+/// The player, by the path the ramdisk installs.
+const VXPLAY: &[u8] = b"/chime/vxplay\0";
+
+/// `snd <close|open|ring>`: build the loudspeaker route, play one chime, and
+/// schedule NO teardown.
+///
+/// This exists to separate two things a flip cannot separate, because a flip
+/// does both of them:
+///
+///     snd close    route up, play, stop
+///     a flip       route up, play, ... then switch the amplifier off at 3.5 s
+///
+/// If `snd close` is ONE thump and a close is TWO, the second sound is made by
+/// the teardown and neither the player nor the assets are involved. If `snd
+/// close` is also two, the audio path itself is doubling and the teardown is
+/// innocent. Every earlier attempt guessed between those two; this asks.
+///
+/// The eight controls are ring_route(true)'s, in its order, because a probe on a
+/// different path would be measuring a different phone.
+fn chime_probe(tty: isize, arg: &[u8]) {
+    // NUL-terminated, every one of them. Without the terminator execve reads
+    // through this literal into whichever one the linker laid out next, and the
+    // probe is handed "/chime/flip_close.wav/chime/ring.wav/..." -- which fails
+    // with ENOTDIR and looks exactly like the sound not playing. Same defect as
+    // DASHDASH above, and it silently disabled this probe for four builds.
+    let file: &[u8] = if arg.starts_with(b"op") {
+        b"/chime/flip_open.wav\0"
+    } else if arg.starts_with(b"ri") {
+        b"/chime/ring.wav\0"
+    } else {
+        b"/chime/flip_close.wav\0"
+    };
+    write_file_create(AUDIO_BUSY, b"1\n");
+    mixer_set(tty, "Voice_Amp_Switch", "Off");
+    mixer_set(tty, "Audio_Sidetone_Switch", "Off");
+    mixer_set(tty, "Audio_PGA1_Setting", "12Db");
+    mixer_set(tty, "Audio_PGA2_Setting", "12Db");
+    mixer_set(tty, "Lineout_PGAL_GAIN", "-2Db");
+    mixer_set(tty, "Lineout_PGAR_GAIN", "-2Db");
+    mixer_set(tty, "Speaker_Amp_Switch", "On");
+    mixer_set(tty, "Ext_Speaker_Amp_Switch", "On");
+    // The same settle the flip path waits before feeding the amplifier.
+    sleep_ms(60);
+    unsafe {
+        say_bytes(tty, -1, b"snd: playing ");
+        say_bytes(tty, -1, file);
+        say_bytes(tty, -1, b" (route left on, no teardown)\n");
+    }
+    start_bg(VXPLAY, &[file], tty, tty, false);
 }
 
 /// Tear down in the HAL's order: mute the uplink, close the PCMs, switch the
@@ -26253,7 +26640,11 @@ fn req_serve(out: isize, log: isize) {
             // Bounded read: a client that connects and says nothing must not
             // hold the console, because the console is the only way into this
             // phone. poll first so the wait has a deadline.
-            let mut buf = [0u8; 96];
+            //
+            // 256, not 96: `sms <number> <text>` carries up to 160 bytes of
+            // body, and a buffer shorter than the request truncates the text --
+            // the message would arrive cut in half with no error anywhere.
+            let mut buf = [0u8; 256];
             let mut n = 0usize;
             {
                 let mut pfd = [cfd as i32, 1i32, 0i32]; // fd, POLLIN, revents
@@ -26274,7 +26665,15 @@ fn req_serve(out: isize, log: isize) {
             }
             let req = &buf[..m];
 
-            if starts_with(req, b"call ") {
+            if starts_with(req, b"sms ") {
+                // A text from the UI. Forked: the network round-trip is seconds.
+                if sms_queue(out, log, &req[4..]) {
+                    say(out, log, "init: ui queued a text\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else {
+                    let _ = write_fd(cfd, b"err sms\n");
+                }
+            } else if starts_with(req, b"call ") {
                 let number = &req[5..];
                 if dial_start(out, log, number) {
                     say(out, log, "init: ui requested a call\n");
@@ -26282,6 +26681,25 @@ fn req_serve(out: isize, log: isize) {
                 } else {
                     say(out, log, "init: ui asked for a call with a bad number\n");
                     let _ = write_fd(cfd, b"err number\n");
+                }
+            } else if req == b"smsq" {
+                if sms_fetch_queue(out, log) {
+                    say(out, log, "init: ui asked for unread messages\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else {
+                    let _ = write_fd(cfd, b"err smsq\n");
+                }
+            } else if req == b"smsin" {
+                // The log sink saw +CMTI or +CMT. One fetch at a time: a second
+                // notice while the first is still reading would open the AT port
+                // twice.
+                if exists(SMS_BUSY) {
+                    let _ = write_fd(cfd, b"ok\n");
+                } else if sms_fetch_queue(out, log) {
+                    say(out, log, "init: incoming text\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else {
+                    let _ = write_fd(cfd, b"err smsin\n");
                 }
             } else if req == b"hangup" {
                 write_file_create(CALL_ABORT, b"1");
@@ -26954,8 +27372,298 @@ unsafe fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
     verdict
 }
 
-/// `sms list` / `sms unread` / `sms <number> <text>`.
+/// The mailbox the UI reads. init is the writer for messages that actually left
+/// the phone, because init is the process that sees `+CMGS`:
 ///
+///     <o|i>|<peer>|<epoch-ms>|<text>\n
+///
+/// The UI appends nothing itself on the send path, so a message on disk is a
+/// message the network accepted -- an optimistic bubble that silently never sent
+/// is worse than no bubble at all.
+const SMS_STORE: &[u8] = b"/mnt/vendor/nvdata/vortex/sms\0";
+/// Set while a text is being pulled out of the modem, so standby does not
+/// suspend in the middle of the fetch.
+const SMS_BUSY: &[u8] = b"/tmp/vx-sms-busy\0";
+/// Set after at least one new text was stored. The UI reads this, lights the
+/// screen, and removes it.
+const SMS_NEW: &[u8] = b"/tmp/vx-sms-new\0";
+
+/// `wait_final`'s verdict for the message just sent: 1 accepted, -1 refused,
+/// 0 no final result. Read by the child that queues a send from the UI.
+static mut SMS_RESULT: i32 = 0;
+
+/// Wall-clock milliseconds. The UI timestamps the mailbox on the same clock, so a
+/// monotonic stamp here would sort every received message into 1970.
+fn realtime_ms() -> i64 {
+    let mut ts: [i32; 2] = [0, 0];
+    let rc = unsafe { sys3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as usize, 0) };
+    if rc < 0 {
+        return 0;
+    }
+    (ts[0] as i64) * 1000 + (ts[1] as i64) / 1_000_000
+}
+
+/// Append one message to the mailbox. Best effort: the send already happened and
+/// a record that cannot be written must not report the send as failed.
+unsafe fn sms_store_append(incoming: bool, peer: &[u8], text: &[u8]) {
+    let text = &text[..text.len().min(120)];
+    let mut line = [0u8; 200];
+    let mut k = 0usize;
+    line[k] = if incoming { b'i' } else { b'o' };
+    k += 1;
+    line[k] = b'|';
+    k += 1;
+    let pn = peer.len().min(20);
+    line[k..k + pn].copy_from_slice(&peer[..pn]);
+    k += pn;
+    line[k] = b'|';
+    k += 1;
+    let mut tbuf = [0u8; 24];
+    let tn = fmt_dec(realtime_ms(), &mut tbuf);
+    line[k..k + tn].copy_from_slice(&tbuf[..tn]);
+    k += tn;
+    line[k] = b'|';
+    k += 1;
+    line[k..k + text.len()].copy_from_slice(text);
+    k += text.len();
+    line[k] = b'\n';
+    k += 1;
+
+    mkdir(b"/mnt/vendor/nvdata\0");
+    mkdir(b"/mnt/vendor/nvdata/vortex\0");
+    let fd = open(SMS_STORE, O_WRONLY | O_CREAT | O_APPEND, 0o644);
+    if fd >= 0 {
+        write_fd(fd, &line[..k]);
+        sys3(SYS_CLOSE, fd as usize, 0, 0);
+    }
+}
+
+fn fmt_dec(mut v: i64, out: &mut [u8]) -> usize {
+    let mut tmp = [0u8; 24];
+    let mut n = 0usize;
+    if v <= 0 {
+        out[0] = b'0';
+        return 1;
+    }
+    while v > 0 && n < tmp.len() {
+        tmp[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    for i in 0..n {
+        out[i] = tmp[n - 1 - i];
+    }
+    n
+}
+
+/// Read the unread messages out of the modem and append them to the mailbox.
+///
+/// This is the *only* path that pulls incoming texts, and it is deliberately
+/// user-initiated: `AT+CMGL` needs the AT channel, and when rild owns it a probe
+/// steals part of rild's response stream (documented in `publish_modem_state`).
+/// Doing that automatically every time the mailbox opens would be a modem bug
+/// waiting to happen, so the mailbox offers a CHECK row instead.
+///
+/// Text mode, same as `sms list`: a PDU decoder is another thing that can be
+/// wrong, and an undecodable body looks exactly like a message that never
+/// arrived.
+unsafe fn sms_fetch_now(tty: isize, log: isize) -> i32 {
+    let fd = open_at_retry();
+    if fd < 0 {
+        out2(tty, log, b"sms: cannot open the AT port\n");
+        return -1;
+    }
+    let mut junk = [0u8; 256];
+    let mut guard = 0u32;
+    while guard < 64 {
+        if read_fd(fd, &mut junk) <= 0 {
+            break;
+        }
+        guard += 1;
+    }
+    at_put(fd, b"AT+CMGF=1");
+    wait_final(tty, log, fd, 1_500);
+    at_put(fd, b"AT+CMGL=\"REC UNREAD\"");
+
+    // One page of unread messages. 4 KiB holds several 160-byte texts plus their
+    // headers, and more than that is a backlog to clear on the console.
+    static mut PAGE: [u8; 4096] = [0; 4096];
+    let mut n = 0usize;
+    let deadline = now_ms() + 10_000;
+    loop {
+        if now_ms() >= deadline || n >= 4096 {
+            break;
+        }
+        let mut pfd = [fd as i32, 1i32, 0i32];
+        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200) <= 0 {
+            continue;
+        }
+        let r = read_fd(fd, &mut (&mut (*(&raw mut PAGE)))[n..]);
+        if r <= 0 {
+            continue;
+        }
+        n += r as usize;
+        let b = &(&(*(&raw const PAGE)))[..n];
+        if find_bytes(b, b"OK\r\n").is_some() || find_bytes(b, b"ERROR").is_some() {
+            break;
+        }
+    }
+    let b = &(&(*(&raw const PAGE)))[..n];
+    let stored = sms_parse_cmgl(tty, log, fd, b);
+    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    if stored > 0 {
+        write_file_create(SMS_NEW, b"1\n");
+    }
+    stored
+}
+
+/// Pull the bodies out of an `AT+CMGL` reply, record them, and delete the ones
+/// that were stored. Delete-after-store is what stops the next CHECK from
+/// duplicating the same message; a failed delete repeats it once, which the user
+/// can see, rather than losing it silently.
+unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
+    let mut stored = 0i32;
+    let mut dels = [0i32; 16];
+    let mut ndel = 0usize;
+    let mut i = 0usize;
+    while i < b.len() {
+        let ls = i;
+        while i < b.len() && b[i] != b'\n' {
+            i += 1;
+        }
+        let line = trim_cr(&b[ls..i]);
+        i += 1;
+        if !starts_with(line, b"+CMGL:") {
+            continue;
+        }
+        let mut quotes: [&[u8]; 3] = [&[]; 3];
+        let mut nq = 0usize;
+        let mut k = 6usize;
+        while k < line.len() && nq < 3 {
+            if line[k] == b'"' {
+                let s = k + 1;
+                let mut e = s;
+                while e < line.len() && line[e] != b'"' {
+                    e += 1;
+                }
+                quotes[nq] = &line[s..e.min(line.len())];
+                nq += 1;
+                k = e;
+            }
+            k += 1;
+        }
+        // Field 2 is the sender; index is the first number after the colon.
+        let mut idx = -1i32;
+        let mut d = 6usize;
+        while d < line.len() {
+            if line[d].is_ascii_digit() {
+                let mut v = 0i32;
+                while d < line.len() && line[d].is_ascii_digit() {
+                    v = v.saturating_mul(10).saturating_add((line[d] - b'0') as i32);
+                    d += 1;
+                }
+                idx = v;
+                break;
+            }
+            d += 1;
+        }
+        let peer = if nq >= 2 { quotes[1] } else { &b[..0] };
+
+        // The body is the next non-empty line that is not another header.
+        loop {
+            if i >= b.len() {
+                break;
+            }
+            let bs = i;
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            let body = trim_cr(&b[bs..i]);
+            i += 1;
+            if body.is_empty() {
+                continue;
+            }
+            if body[0] == b'+' || starts_with(body, b"OK") || starts_with(body, b"ERROR") {
+                break;
+            }
+            if !peer.is_empty() {
+                sms_store_append(true, peer, body);
+                stored += 1;
+                if idx >= 0 && ndel < dels.len() {
+                    dels[ndel] = idx;
+                    ndel += 1;
+                }
+            }
+            break;
+        }
+    }
+    for t in 0..ndel {
+        let mut cmd = [0u8; 24];
+        cmd[..9].copy_from_slice(b"AT+CMGD=");
+        let vn = fmt_dec(dels[t] as i64, &mut cmd[9..]);
+        at_put(fd, &cmd[..9 + vn]);
+        wait_final(tty, log, fd, 1_500);
+    }
+    stored
+}
+
+fn trim_cr(s: &[u8]) -> &[u8] {
+    if s.last() == Some(&b'\r') {
+        &s[..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// Queue one text from the UI. Returns as soon as the send is forked: the network
+/// round-trip takes seconds and PID 1 cannot spend them, and the reply the UI
+/// waits for means "the send is running", not "the message was delivered" -- the
+/// mailbox is what reports delivery.
+unsafe fn sms_queue(out: isize, log: isize, args: &[u8]) -> bool {
+    let mut sp = 0usize;
+    while sp < args.len() && args[sp] != b' ' {
+        sp += 1;
+    }
+    let number = &args[..sp];
+    let mut t = sp;
+    while t < args.len() && args[t] == b' ' {
+        t += 1;
+    }
+    let text = &args[t..];
+    if number.is_empty() || number.len() > 20 || text.is_empty() || text.len() > 160 {
+        return false;
+    }
+    if !number.iter().all(|&b| b.is_ascii_digit() || b == b'+') {
+        return false;
+    }
+    preempt_modem_probe();
+    let pid = sys3(SYS_FORK, 0, 0, 0);
+    if pid == 0 {
+        // The child owns the AT port for this send and nothing else.
+        preempt_modem_probe();
+        write_file_create(CONSOLE_WANT, b"1");
+        sms_cmd_now(out, log, args);
+        let ok = unsafe { SMS_RESULT };
+        if ok == 1 {
+            sms_store_append(false, number, text);
+        } else {
+            // Leave a note the UI can show instead of a bubble that implies a
+            // delivery the network never acknowledged.
+            write_file_create(b"/tmp/vx-sms-last\0", b"failed\n");
+        }
+        if ok == 1 {
+            write_file_create(b"/tmp/vx-sms-last\0", b"ok\n");
+        }
+        sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
+        sys3(SYS_EXIT, 0, 0, 0);
+        loop {
+            sleep_ms(1_000);
+        }
+    }
+    pid > 0
+}
+
+/// `sms list` / `sms unread` / `sms <number> <text>`.
 /// Text mode (`AT+CMGF=1`) on purpose: the whole point is to find out whether the
 /// network accepts our messages, and text mode answers in the same `OK` /
 /// `+CME ERROR` vocabulary as every other command on this port. PDU mode would
@@ -26966,16 +27674,74 @@ unsafe fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
 /// PID 1 must not.
 unsafe fn sms_cmd(tty: isize, log: isize, args: &[u8]) {
     if args.is_empty() {
-        out2(tty, log, b"usage: sms <number> <text> | sms list | sms unread\n");
+        out2(tty, log, b"usage: sms <number> <text> | sms list | sms unread | sms fetch\n");
         return;
     }
     preempt_modem_probe();
     write_file_create(CONSOLE_WANT, b"1");
+    if args == b"fetch" {
+        console_child(tty, log, 60_000, None, || {
+            let n = sms_fetch_now(tty, log);
+            let mut b = [0u8; 40];
+            let mut k = 0usize;
+            if n < 0 {
+                k = copy_bytes(b"fetch failed\n", &mut b);
+            } else {
+                k = copy_bytes(b"stored ", &mut b);
+                k += fmt_dec(n as i64, &mut b[k..]);
+                k += copy_bytes(b" messages\n", &mut b[k..]);
+            }
+            out2(tty, log, &b[..k]);
+        });
+        unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+        return;
+    }
     console_child(tty, log, 120_000, None, || sms_cmd_now(tty, log, args));
     unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
 }
 
+fn copy_bytes(src: &[u8], dst: &mut [u8]) -> usize {
+    let n = src.len().min(dst.len());
+    dst[..n].copy_from_slice(&src[..n]);
+    n
+}
+
+/// Fetch unread messages for the UI, in a child: the AT round-trip is seconds.
+unsafe fn sms_fetch_queue(out: isize, log: isize) -> bool {
+    preempt_modem_probe();
+    // Mark busy before the fork so a second +CMTI cannot start another fetch
+    // in the gap before the child runs.
+    write_file_create(SMS_BUSY, b"1\n");
+    let pid = sys3(SYS_FORK, 0, 0, 0);
+    if pid == 0 {
+        write_file_create(CONSOLE_WANT, b"1");
+        let n = sms_fetch_now(out, log);
+        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(SMS_BUSY) as usize, 0);
+        let mut b = [0u8; 16];
+        let k = if n < 0 {
+            copy_bytes(b"fail\n", &mut b)
+        } else {
+            let mut k = copy_bytes(b"ok ", &mut b);
+            k += fmt_dec(n as i64, &mut b[k..]);
+            b[k] = b'\n';
+            k + 1
+        };
+        write_file_create(b"/tmp/vx-sms-last\0", &b[..k]);
+        sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
+        sys3(SYS_EXIT, 0, 0, 0);
+        loop {
+            sleep_ms(1_000);
+        }
+    }
+    if pid < 0 {
+        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(SMS_BUSY) as usize, 0);
+        return false;
+    }
+    true
+}
+
 unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
+    unsafe { SMS_RESULT = 0 };
     let fd = open_at_retry();
     if fd < 0 {
         out2(tty, log, b"sms: cannot open /dev/ttyC0\n");
@@ -27080,7 +27846,9 @@ unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
         return;
     }
     out2(tty, log, b"--- waiting for the network ---\n");
-    match wait_final(tty, log, fd, 45_000) {
+    let verdict = wait_final(tty, log, fd, 45_000);
+    unsafe { SMS_RESULT = verdict };
+    match verdict {
         // +CMGS: <ref> then OK means the network took the message.
         1 => out2(tty, log, b"\nsms: the network accepted it\n"),
         // +CMS ERROR / +CME ERROR, with the reason already printed above.
@@ -27996,6 +28764,8 @@ pub unsafe extern "C" fn _start() -> ! {
     // boot now clears, except it never gets cleared again. Boot has just done it,
     // so the first re-assert is due a minute from here.
     let mut next_audio_idle: i64 = boot_ms() + 60_000;
+    let mut next_audio_backstop: i64 = boot_ms() + 300_000;
+    let mut next_status: i64 = 0;
     let mut next_gadget_reap: i64 = 0;
     let mut next_gadget_retry: i64 = 0;
     let mut next_gadget_retry_slow: i64 = 0;
@@ -28016,53 +28786,36 @@ pub unsafe extern "C" fn _start() -> ! {
         // that keeps running while suspended. See `boot_ms`.
         let now_boot = boot_ms();
         let idle_until = read_int(IDLE_UNTIL, 0);
-        let idle_off = exists(IDLE_DISABLED);
+        let idle_off = exists(IDLE_DISABLED) || exists(IDLE_OFF_PERSIST);
         let last_cmd = read_int(LAST_CMD, 0);
         let quiet = if last_cmd == 0 { 1_000_000 } else { now_loop - last_cmd };
         let forced = idle_until != 0 && now_boot < idle_until;
-        // Automatic only when nothing is drawing on the screen: suspending while
-        // the UI owns the panel would look like the phone had frozen.
-        //
-        // ...and never on the charger, for the same reason armed standby below
-        // refuses it: a suspend with VBUS live is how the MT6357 watchdog gets to
-        // reset this board (v206). This condition deserves that guard more than
-        // the armed one does, because nobody opts into it -- it only needs the UI
-        // to be gone and the console to be quiet for a minute. On v386 a nap was
-        // followed by the console going silent while the COM port stayed
-        // enumerated, which is the shape of a phone that is asleep and cannot be
-        // woken by the cable. That diagnosis is not proven; the guard is here
-        // because a userspace condition should not be able to reach a state that
-        // only a hardware fault normally produces.
+        // UI gone: suspend only after bring-up, and never on a power-off charge
+        // boot. That boot keeps the screen and the modem down on purpose, and
+        // the unplug-to-power-off check has to keep running.
         let auto_ok = !idle_off
+            && !charging
+            && storage_ok
+            && modem_started
             && unsafe { UI_PID } < 0
-            && quiet > 60_000
-            && cable_present() == Some(false);
-        // Armed standby (`idle auto`): dark panel, no call, no charger, no
-        // console traffic. This is the only mode that reaches "days off one
-        // charge", because the pack is 2946 mAh and two days is 61 mA average --
-        // an awake SoC idles well above that, a suspended one is single-digit
-        // milliamps. The UI publishes the panel state, so "dark" here is the
-        // same fact the backlight follows, not a guess from a timer.
-        //
-        // `IDLE_AUTO_PERSIST` counts as armed, so the mode comes back by itself
-        // after a reboot. It is a file on nvdata rather than a build-time default
-        // because suspend is the one feature of this phone that can look like a
-        // dead battery if a wake source is missing, and the decision to trust it
-        // belongs to a person who has tested it -- not to whoever flashed it.
-        let auto_sleep = (exists(IDLE_AUTO) || exists(IDLE_AUTO_PERSIST))
-            && !idle_off
+            && quiet > 60_000;
+        // Standby is the default once the UI and the modem are up: dark panel,
+        // no call, no console traffic. Charging is allowed. The v206 reset loop
+        // was the suspend HAL staying registered and the watchdog going
+        // unserviced; that HAL is retired once rild is up. A charging nap is
+        // shorter so the temperature guard still runs within a minute.
+        // `idle off` writes `IDLE_OFF_PERSIST`, the way this stays disarmed
+        // across a reboot. Power-off charge (`charging`) stays awake.
+        let auto_sleep = !idle_off
+            && !charging
+            && storage_ok
+            && modem_started
+            && exists(MODEM_READY)
+            && unsafe { UI_PID } > 0
             && !exists(AWAKE_FILE)
             && !call_live()
-            && !charging
-            // The live cable state, not the boot-time `charging` flag: that one
-            // is read once and never again, so a phone booted on a wall wart
-            // looks like it is charging all session, and a phone booted
-            // unplugged and *then* plugged in looks unplugged. Both mistakes end
-            // in the same place -- suspending with the charger live, which is
-            // how the MT6357 watchdog gets to reset this board (v206). `Some` and
-            // not `unwrap_or`: a missing supply node must not read as "unplugged"
-            // and license a suspend.
-            && cable_present() == Some(false)
+            && !exists(SMS_BUSY)
+            && !exists(SMS_NEW)
             && quiet > 30_000;
 
         // Did this pass end with a nap that ran to its alarm? If so the sleep
@@ -28098,16 +28851,49 @@ pub unsafe extern "C" fn _start() -> ! {
                 // it is to not freeze a call that is still being set up.
                 if now_boot < settle_until {
                     20
+                } else if cable_present() != Some(false) {
+                    // Plugged in, or the supply nodes are unreadable. Either way
+                    // a long nap is too long for the 45 C back-off and the
+                    // charge re-assert.
+                    60
                 } else {
-                    300
+                    // Battery standby sleeps until something wakes it: a call,
+                    // a text, the lid, a key, or the cable. The alarm is only
+                    // the backstop if a wake source is missed.
+                    1_800
                 }
             } else {
                 20
             };
-            let nap = if budget > 300 { 300 } else { budget };
+            let nap_cap = if auto_sleep && !forced && cable_present() == Some(false) {
+                1_800
+            } else {
+                300
+            };
+            let nap = if budget > nap_cap { nap_cap } else { budget };
             if nap > 1 {
-                let slept = suspend_for(nap, out, log);
+                // Leave the engine down when the UI is alive and the glass was
+                // dark. A lit panel, or a boot with no UI, still gets POWERON
+                // here so the resume is not waiting on a process that is gone.
+                let resume_display = unsafe { UI_PID } <= 0
+                    || exists(AWAKE_FILE)
+                    || call_live();
+                let slept = suspend_for(nap, out, log, resume_display);
                 write_str(WAKE_LOCK, "vx-init\n");
+                // The modem can rebuild ccmni across a suspend, and IMS has
+                // nowhere to bind until the address is back. data_keep is the
+                // AP-side repair and does not open the AT port, so it runs
+                // after every nap. The keeper kick is an AT round: do it when
+                // something woke the phone early, or when the screen or a call
+                // needs the radio checked now. A nap that ran to its alarm,
+                // with the glass still dark, leaves the keeper on its backoff.
+                if slept >= 0 {
+                    data_keep();
+                    let early = slept + 2 < nap;
+                    if early || exists(AWAKE_FILE) || call_live() {
+                        write_file_create(RADIO_KICK, b"1\n");
+                    }
+                }
                 if slept >= 0 {
                     // A nap cut short has a cause, and until one runs to its
                     // alarm the phone stays on short naps so that cause can be
@@ -28338,8 +29124,22 @@ pub unsafe extern "C" fn _start() -> ! {
         // 3 s ceiling each would hold PID 1, and the console with it, for up to 24 s.
         if pid1 && now_boot >= next_audio_idle {
             if !call_live() && exists(TINYMIX) {
-                next_audio_idle = now_boot + 60_000;
-                fork_child(move || audio_idle(-1));
+                // Reclaim soon after a sound, not a minute later and not every
+                // minute forever. `/tmp/vx-audio-busy` is written by the chime,
+                // the ring, the console `snd` probe and call bring-up; a quiet
+                // phone therefore skips the mixer writes entirely except for a
+                // five-minute backstop in case a path forgot the marker.
+                let busy = exists(AUDIO_BUSY);
+                let backstop = now_boot >= next_audio_backstop;
+                if busy || backstop {
+                    next_audio_idle = now_boot + if busy { 15_000 } else { 60_000 };
+                    if backstop {
+                        next_audio_backstop = now_boot + 300_000;
+                    }
+                    fork_child(move || audio_idle(-1));
+                } else {
+                    next_audio_idle = now_boot + 15_000;
+                }
             }
         }
 
@@ -28364,7 +29164,17 @@ pub unsafe extern "C" fn _start() -> ! {
         // power cycle preserves, so whatever state the phone is in when it is
         // switched off, the reason is in the tail of the log we read over BROM.
         if pid1 {
-            status_emit(out, log);
+            // The kernel-ring status line is a boot diagnostic. Once storage and
+            // the modem are up it cannot change, and writing it every pass is a
+            // string of sysfs opens plus a printk for a line nobody reads while
+            // the panel is dark. Keep it every pass until bring-up finishes, then
+            // once a minute while dark.
+            let bringup = !storage_ok || !modem_started;
+            let dark = !exists(AWAKE_FILE) && !call_live();
+            if bringup || !dark || now_boot >= next_status {
+                status_emit(out, log);
+                next_status = now_boot + 60_000;
+            }
             // The boot log is the widest sink in the system and nothing rotated
             // it: every boot message and every status line lands here (audit
             // MEM-02/BUG-02). It is also what the UI's log screen reads, and that
@@ -28414,7 +29224,14 @@ pub unsafe extern "C" fn _start() -> ! {
         // fast pass cannot make the charger or the log run more often than it
         // would have.
         if !napped_full {
-            sleep_ms(10_000);
+            // 10 s while anything is happening: the panel is lit, a call is up,
+            // the cable is in, or bring-up has not finished. Once the phone is
+            // dark on battery the same loop only has housekeeping to do, and
+            // 30 s cuts those wakeups by two thirds without delaying a call --
+            // calls arrive on the request socket, not on this tick.
+            let settled = storage_ok && modem_started;
+            let dark = !exists(AWAKE_FILE) && !call_live() && cable_present() == Some(false);
+            sleep_ms(if settled && dark { 30_000 } else { 10_000 });
         }
     }
 }

@@ -90,6 +90,14 @@ def main():
                     help="directory of flip_open.wav/flip_close.wav for /chime")
     ap.add_argument("--player", default=None,
                     help="static ARM PCM player installed as /chime/vxplay")
+    ap.add_argument("--route", default=None,
+                    help="static ARM mixer batch writer installed as /chime/vxroute")
+    ap.add_argument("--cap", default=None,
+                    help="static ARM PCM recorder installed as /chime/vxcap "
+                         "(the chime measurement instrument)")
+    ap.add_argument("--mix", default=None,
+                    help="static ARM mixer dumper installed as /chime/vxmix "
+                         "(every control and its live value)")
     ap.add_argument("--vxsuper", default=None,
                     help="static ARM binary installed as /vxsuper (maps the "
                          "logical partitions inside the super partition)")
@@ -121,7 +129,8 @@ def main():
         out += entry("vortex", 0o100755, data=ui, ino=8)
     if args.chime:
         out += entry("chime", 0o040755, ino=9, nlink=2)
-        for i, name in enumerate(("flip_open.wav", "flip_close.wav", "ring.wav")):
+        for i, name in enumerate(("flip_open.wav", "flip_close.wav", "ring.wav",
+                                  "click.wav")):
             path = os.path.join(args.chime, name)
             if not os.path.isfile(path):
                 sys.exit(f"missing chime asset: {path}")
@@ -131,6 +140,18 @@ def main():
             player = open(args.player, "rb").read()
             check_static_elf(args.player, player)
             out += entry("chime/vxplay", 0o100755, data=player, ino=13)
+        if args.route:
+            rt = open(args.route, "rb").read()
+            check_static_elf(args.route, rt)
+            out += entry("chime/vxroute", 0o100755, data=rt, ino=16)
+        if args.cap:
+            cap = open(args.cap, "rb").read()
+            check_static_elf(args.cap, cap)
+            out += entry("chime/vxcap", 0o100755, data=cap, ino=15)
+        if args.mix:
+            mix = open(args.mix, "rb").read()
+            check_static_elf(args.mix, mix)
+            out += entry("chime/vxmix", 0o100755, data=mix, ino=17)
         # The ringtone set. The UI lists this directory, so a tone missing from
         # the archive is a tone missing from the menu rather than a broken image
         # -- but it still has to ship, or the picker has exactly one entry.

@@ -152,6 +152,53 @@ pub fn dtmf(c: u8) -> bool {
     request(&line)
 }
 
+/// Send a text. init owns the AT channel, so this is a request line like a call:
+/// `sms <number> <text>`. init forks the send and answers at once, because the
+/// network round-trip is seconds and the request socket has a two-second budget.
+///
+/// A true reply means the send is running, not that the message was delivered.
+/// The mailbox is the delivery record: init appends a message only after the
+/// modem returns `+CMGS`.
+pub fn send_sms(number: &[u8], text: &[u8]) -> bool {
+    if number.is_empty() || number.len() > 20 || text.is_empty() || text.len() > 160 {
+        return false;
+    }
+    for c in number {
+        if !c.is_ascii_digit() && *c != b'+' {
+            return false;
+        }
+    }
+    let mut line = [0u8; 200];
+    let mut k = 0usize;
+    line[..4].copy_from_slice(b"sms ");
+    k += 4;
+    line[k..k + number.len()].copy_from_slice(number);
+    k += number.len();
+    line[k] = b' ';
+    k += 1;
+    line[k..k + text.len()].copy_from_slice(text);
+    k += text.len();
+    line[k] = b'\n';
+    k += 1;
+    request(&line[..k])
+}
+
+/// Ask init to pull unread texts out of the modem. Deliberate, not periodic: see
+/// `sms_fetch_now` in init.rs for why this is not automatic.
+pub fn fetch_sms() -> bool {
+    request(b"smsq\n")
+}
+
+/// init's note for the last send/fetch, e.g. `ok 2`, `fail`, `ok`. A plain file
+/// read on the paint path.
+pub fn sms_last(buf: &mut [u8]) -> usize {
+    crate::read_file(b"/tmp/vx-sms-last\0", buf)
+}
+
+pub fn clear_sms_last() {
+    crate::unlink_file(b"/tmp/vx-sms-last\0");
+}
+
 /// The top in-call volume step, matching init's `VOL_MAX`.
 pub const VOL_MAX: i32 = 7;
 
