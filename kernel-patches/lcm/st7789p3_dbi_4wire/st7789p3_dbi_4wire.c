@@ -231,10 +231,43 @@ static void lcm_suspend(void)
 
 static void lcm_resume(void)
 {
+	/*
+	 * A dark screen is powered down for battery life: sleep-in stops the
+	 * panel oscillator, holds the TE pin low, and blanks the glass. The
+	 * DBI clocks go off with it, so the engine is not scanning the
+	 * framebuffer while nobody is looking.
+	 *
+	 * Sleep-out alone is not a wake. It starts scanning again, and this
+	 * panel comes back white until a frame is written. Boot leaves the
+	 * panel able to take that frame: after the same 120 ms sleep-out wait
+	 * it sends the init table, including TEON (0x35), then display-on and
+	 * RAMWR. The stock resume stops at sleep-out and display-on. On this
+	 * handset that abbreviated resume left the white page in place, because
+	 * the DBI transfer waits for the TE pulse and the UI frame never
+	 * replaced panel memory.
+	 *
+	 * Resume therefore replays the boot table. Sleep did not reset the
+	 * panel, so the reset pulse and its extra 120 ms stay on the cold
+	 * init path. The table is a few dozen commands, paid once per wake.
+	 * RAMWR opens the memory write that the first trigger then fills.
+	 *
+	 * The table is the panel half. The engine half is in the display
+	 * resume: POWERON resets DBI, and that reset clears SIF_PIX_CON.
+	 * Config has to write the stock word 0x81A again, and the trigger
+	 * has to wait until the frame finishes, or this RAMWR still leaves
+	 * the sleep-out white page in place. Dark time keeps the panel
+	 * powered down; this sequence runs only on the way back.
+	 */
 	DCS_CMD(0x11);		/* SLPOUT */
 	MDELAY(120);
+
+	push_table(lcm_initialization_setting,
+		   sizeof(lcm_initialization_setting) /
+		   sizeof(struct LCM_setting_table));
+
 	DCS_CMD(0x29);		/* DISPON */
 	MDELAY(20);
+	DCS_CMD(0x2C);		/* RAMWR: the wake frame writes after this */
 }
 
 static void lcm_update(unsigned int x, unsigned int y,

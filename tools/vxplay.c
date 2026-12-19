@@ -59,10 +59,18 @@ static long long run_t0;
  * consumed, and a healthy single play ends it on `frames`. */
 static long long run_hw = -1;
 static int run_drop_rc;
+/* Ring the driver actually granted, and whether the start threshold was set.
+ * The v420 downlink splice is exactly four periods long, and this player used
+ * to fall back from eight periods to four without recording which one played. */
+static unsigned run_period;
+static unsigned run_periods;
+static unsigned run_buffer;
+static int run_sw = -1;
+static int run_retry;
 
 static void run_log(const char *path, size_t frames, int rc)
 {
-	char b[256];
+	char b[384];
 	int fd, n;
 	struct timespec ts;
 	long ms = 0;
@@ -78,9 +86,10 @@ static void run_log(const char *path, size_t frames, int rc)
 	if (fd < 0)
 		return;
 	n = snprintf(b, sizeof b,
-		     "vxplay pid=%ld t=%ld file=%s frames=%lu wrote=%lu rc=%d hw=%lld drop=%d\n",
+		     "vxplay pid=%ld t=%ld file=%s frames=%lu wrote=%lu rc=%d hw=%lld drop=%d per=%u nper=%u buf=%u sw=%d retry=%d\n",
 		     (long)getpid(), ms, path, (unsigned long)frames, run_written, rc,
-		     run_hw, run_drop_rc);
+		     run_hw, run_drop_rc, run_period, run_periods, run_buffer,
+		     run_sw, run_retry);
 	if (n > 0) {
 		ssize_t w = write(fd, b, (size_t)n);
 
@@ -385,9 +394,27 @@ static void pad_silence(int fd, unsigned frame, unsigned frames)
  * heard as two, back to back, with no relation to the amplifier, the assets, the
  * route or the trigger. Every earlier build was looking in those places.
  *
- * The buffer is the whole file: 37425 frames of a 37425-frame sound sit in the
- * ring at once, so the wrap replays all of it, which is why the two chimes the
- * user hears are ~0.8 s apart -- the exact length of the file -- and not a flam.
+ * An earlier measurement heard the two chimes about 0.8 s apart, the length of
+ * the close file, which is what a wrap back to the start of the ring sounds
+ * like once the file has finished.
+ *
+ * That end-of-file wrap is the defect this stop ends. DL1 on this kernel holds
+ * at most 36 KB, so a 37425-frame chime cannot sit in the ring at once, and the
+ * v420 downlink shows a shorter splice instead. Both flip files, after the
+ * player's 12 ms fade, match the capture through frame 4095. Frame 4096 is the
+ * first sample that leaves the file. From there the capture is the file from
+ * frame 1024 onward, and it stays there for every later sample pulled back.
+ * 4096 frames is four periods of 1024. Frame 1024 is one period in. The
+ * distance is 3072 frames, 64 ms at 48 kHz, which is why the close thump and
+ * the open chime's second click each return 64 ms later. The open chime's first
+ * click, near frame 432, does not return at +3072 because that slot is still
+ * inside the first 4096 frames, where the capture still matches the file.
+ *
+ * The reader starts at the kernel default, start_threshold = 1, because this
+ * path never sets SW_PARAMS. The first period starts the DMA, and the lap that
+ * follows is free to read a period the writer has not replaced. The play path
+ * below fills the granted ring before the reader is allowed to start, and the
+ * run line records the period count and buffer size the driver granted.
  *
  * hw_ptr cannot help: this PCM answers ENOTTY to SNDRV_PCM_IOCTL_STATUS, so
  * polling it only burns the whole timeout and drops *after* the second pass has
@@ -640,7 +667,53 @@ static int set_hw_periods(int fd, unsigned rate, unsigned ch, unsigned periods) 
 	set_iv(&hw, SNDRV_PCM_HW_PARAM_BUFFER_SIZE, 1024 * periods);
 
 	r = ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw);
-	return r < 0 ? -errno : 0;
+	if (r < 0)
+		return -errno;
+	/* The ioctl writes the refined values back. A request for eight periods
+	 * that the driver quietly shortens would otherwise look like success,
+	 * and the splice above is measured in periods, so the granted size is
+	 * the number the run line has to carry. */
+	run_period = hw.intervals[IV(SNDRV_PCM_HW_PARAM_PERIOD_SIZE)].min;
+	run_periods = hw.intervals[IV(SNDRV_PCM_HW_PARAM_PERIODS)].min;
+	run_buffer = hw.intervals[IV(SNDRV_PCM_HW_PARAM_BUFFER_SIZE)].min;
+	if (!run_period)
+		run_period = 1024;
+	if (!run_periods)
+		run_periods = periods;
+	if (!run_buffer)
+		run_buffer = run_period * run_periods;
+	return 0;
+}
+
+/* Hold the reader until the ring contains the opening of the file.
+ *
+ * This kernel's default start_threshold is 1 frame (pcm_native.c, HW_PARAMS).
+ * The first write therefore starts DL1, and the capture shows what that costs:
+ * four periods later the output continues from frame 1024, one period into the
+ * ring, instead of from the next unplayed frame. start_threshold equal to the
+ * granted buffer makes the core start only after that many frames are queued.
+ * stop_threshold stays at the buffer size, the kernel default, so the stream
+ * is not stopped early by a threshold smaller than the ring. */
+static int set_start_filled(int fd, unsigned frames)
+{
+	struct snd_pcm_sw_params sw;
+	struct snd_pcm_sw_params *sp = &sw;
+	unsigned thr = run_buffer ? run_buffer : 1024 * 4;
+
+	if (frames && frames < thr)
+		thr = frames;
+	memset(&sw, 0, sizeof(sw));
+	sp->tstamp_mode = SNDRV_PCM_TSTAMP_NONE;
+	sp->period_step = 1;
+	sp->start_threshold = thr;
+	sp->stop_threshold = run_buffer ? run_buffer : thr;
+	sp->avail_min = run_period ? run_period : 1024;
+	if (ioctl(fd, SNDRV_PCM_IOCTL_SW_PARAMS, sp) < 0) {
+		run_sw = 0;
+		return -1;
+	}
+	run_sw = 1;
+	return 0;
 }
 
 /* Ask for the 8-period buffer, and fall back to the 4-period one that every
@@ -650,8 +723,10 @@ static int set_hw_periods(int fd, unsigned rate, unsigned ch, unsigned periods) 
  * channel count then fails with it, and the chime goes silent rather than
  * noisy. That is a strictly worse outcome than crackle, so the larger buffer is
  * an attempt and not a requirement. If a kernel refuses the larger buffer the
- * sound is back to 85 ms of slack instead of 170 ms, and the chime still plays;
- * `vxplay --probe` is what says which of the two this driver took. */
+ * sound is back to 85 ms of slack instead of 170 ms, and the chime still plays.
+ * The granted count is what `nper=` and `buf=` on the run line report. A
+ * four-period grant is 4096 frames, the length of the correct stretch in the
+ * v420 capture. */
 static int set_hw(int fd, unsigned rate, unsigned ch) {
 	int r = set_hw_periods(fd, rate, ch, 8);
 
@@ -1160,6 +1235,17 @@ int main(int argc, char **argv) {
 		alarm((unsigned)((ms + 1500UL) / 1000UL + 1UL));
 	}
 
+	/* Before PREPARE: the threshold has to be in place before the first
+	 * write, or this kernel starts the reader on the first frame. A refused
+	 * SW_PARAMS is logged as sw=0 and the sound still plays, on the old
+	 * threshold, so a driver that rejects the ioctl does not silence the flip. */
+	{
+		unsigned frames = out_ch ? (unsigned)(data_len / (2 * out_ch)) : 0;
+
+		if (set_start_filled(fd, frames) < 0)
+			fprintf(stderr, "vxplay: sw_params: %s\n", strerror(errno));
+	}
+
 	if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) {
 		fprintf(stderr, "vxplay: prepare: %s\n", strerror(errno));
 		close(fd);
@@ -1169,16 +1255,21 @@ int main(int argc, char **argv) {
 
 	if (try_write(fd, data, data_len, out_ch * 2, 1) < 0) {
 		/* EPERM here means the driver refused because the memif was not
-		 * running; an explicit START before the retry is what unblocks it.
+		 * running. The retry fills the ring first, so the start threshold
+		 * can still hold the reader until the opening samples are queued.
+		 * An explicit START is only the fallback when that write is refused
+		 * as well.
 		 *
 		 * The retry starts again from the first byte, so anything the failed
 		 * attempt already pushed to the device is played a second time --
 		 * `wrote` in the run log is what makes that visible. */
 		int e = errno;
 
+		run_retry = 1;
 		if (e == EPERM && ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) == 0 &&
-		    ioctl(fd, SNDRV_PCM_IOCTL_START) == 0 &&
-		    try_write(fd, data, data_len, out_ch * 2, 1) >= 0) {
+		    (try_write(fd, data, data_len, out_ch * 2, 1) >= 0 ||
+		     (ioctl(fd, SNDRV_PCM_IOCTL_START) == 0 &&
+		      try_write(fd, data, data_len, out_ch * 2, 1) >= 0))) {
 			stop_dma(fd, data_len / (2 * out_ch), out_ch * 2,
 				 (unsigned)ms, out_rate);
 			close(fd);

@@ -70,6 +70,92 @@ index 0284f84dc..3f43ab14a 100644
  	.globl	input_data
  input_data:
  	.incbin	"arch/arm/boot/compressed/piggy_data"
+diff --git a/arch/arm/boot/dts/mt6739.dts b/arch/arm/boot/dts/mt6739.dts
+index e4731111f..cce641ef9 100644
+--- a/arch/arm/boot/dts/mt6739.dts
++++ b/arch/arm/boot/dts/mt6739.dts
+@@ -238,6 +238,14 @@
+ 			alignment = <0 0x200000>;
+ 			alloc-ranges = <0 0x40000000 0 0x38000000>;
+ 		};
++
++		reserve-memory-ccci_md1 {
++			compatible = "mediatek,reserve-memory-ccci_md1";
++			no-map;
++			size = <0 0x1800000>;
++			alignment = <0 0x2000000>;
++			alloc-ranges = <0 0x80000000 0 0x80000000>;
++		};
+ #ifdef CONFIG_MICROTRUST_TEE_SUPPORT
+ 		soter-shared-mem {
+ 			compatible = "microtrust,shared_mem";
+diff --git a/arch/arm/boot/dts/vexpress-v2p-ca9.dts b/arch/arm/boot/dts/vexpress-v2p-ca9.dts
+index 5814460e0..cbc1ff6a5 100644
+--- a/arch/arm/boot/dts/vexpress-v2p-ca9.dts
++++ b/arch/arm/boot/dts/vexpress-v2p-ca9.dts
+@@ -68,6 +68,30 @@
+ 		reg = <0x60000000 0x40000000>;
+ 	};
+ 
++	virtio@10013000 {
++		compatible = "virtio,mmio";
++		reg = <0x10013000 0x200>;
++		interrupts = <0 40 4>;
++	};
++
++	virtio@10013200 {
++		compatible = "virtio,mmio";
++		reg = <0x10013200 0x200>;
++		interrupts = <0 41 4>;
++	};
++
++	virtio@10013400 {
++		compatible = "virtio,mmio";
++		reg = <0x10013400 0x200>;
++		interrupts = <0 42 4>;
++	};
++
++	virtio@10013600 {
++		compatible = "virtio,mmio";
++		reg = <0x10013600 0x200>;
++		interrupts = <0 43 4>;
++	};
++
+ 	clcd@10020000 {
+ 		compatible = "arm,pl111", "arm,primecell";
+ 		reg = <0x10020000 0x1000>;
+@@ -75,7 +99,7 @@
+ 		interrupts = <0 44 4>;
+ 		clocks = <&oscclk1>, <&oscclk2>;
+ 		clock-names = "clcdclk", "apb_pclk";
+-		max-memory-bandwidth = <130000000>; /* 16bpp @ 63.5MHz */
++		max-memory-bandwidth = <100000000>;
+ 
+ 		port {
+ 			clcd_pads: endpoint {
+@@ -94,14 +118,14 @@
+ 			};
+ 
+ 			panel-timing {
+-				clock-frequency = <63500127>;
+-				hactive = <1024>;
+-				hback-porch = <152>;
+-				hfront-porch = <48>;
+-				hsync-len = <104>;
+-				vactive = <768>;
+-				vback-porch = <23>;
+-				vfront-porch = <3>;
++				clock-frequency = <6451200>;
++				hactive = <240>;
++				hback-porch = <40>;
++				hfront-porch = <8>;
++				hsync-len = <32>;
++				vactive = <320>;
++				vback-porch = <8>;
++				vfront-porch = <4>;
+ 				vsync-len = <4>;
+ 			};
+ 		};
 diff --git a/arch/arm/mm/proc-arm1020.S b/arch/arm/mm/proc-arm1020.S
 index 774ef1323..dfe2f1caa 100644
 --- a/arch/arm/mm/proc-arm1020.S
@@ -392,16 +478,221 @@ index 3d75b7972..a15d4cac2 100644
  .macro xscale_proc_info name:req, cpu_val:req, cpu_mask:req, cpu_name:req, cache
  	.type	__\name\()_proc_info,#object
 diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
-index 5ab6fc03b..a57ea3a33 100644
+index 5ab6fc03b..bf4be342e 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -79,3 +79,6 @@ OBJCOPYFLAGS_lkdtm_rodata_objcopy.o := \
+@@ -79,3 +79,8 @@ OBJCOPYFLAGS_lkdtm_rodata_objcopy.o := \
  targets += lkdtm_rodata.o lkdtm_rodata_objcopy.o
  $(obj)/lkdtm_rodata_objcopy.o: $(obj)/lkdtm_rodata.o FORCE
  	$(call if_changed,objcopy)
 +
 +obj-y += vortexos_stubs.o
 +obj-y += vortex_sub_lcm.o
++obj-y += vortex_lid.o
++obj-y += vx_ccb.o
+diff --git a/drivers/misc/mediatek/eccci/ccci_modem.c b/drivers/misc/mediatek/eccci/ccci_modem.c
+index ca125de2e..dea18ba02 100644
+--- a/drivers/misc/mediatek/eccci/ccci_modem.c
++++ b/drivers/misc/mediatek/eccci/ccci_modem.c
+@@ -371,6 +371,7 @@ static void init_smem_regions(struct ccci_smem_region *regions,
+ 	}
+ }
+ 
++
+ static void clear_smem_region(struct ccci_smem_region *regions, int first_boot)
+ {
+ 	int i;
+@@ -383,6 +384,32 @@ static void clear_smem_region(struct ccci_smem_region *regions, int first_boot)
+ 			(regions[i].flag & SMF_MD3_RELATED))
+ 			continue;
+ 		if (first_boot) {
++			/*
++			 * VORTEX: upstream, exactly -- and the CCB control block
++			 * must NOT be forced clear here any more.
++			 *
++			 * This used to force SMEM_USER_RAW_CCB_CTRL to be cleared
++			 * and then repopulated with records built from
++			 * ccb_configs. Both halves of that were wrong:
++			 *
++			 *  - The record is `struct buffer_header`
++			 *    (port/port_smem.h), SIXTEEN words: a downlink ring
++			 *    followed by an uplink ring. The builder used an
++			 *    eight-word stride, so every record it wrote was
++			 *    really the downlink half of one entry and the uplink
++			 *    half of the one before it.
++			 *  - Word 7 of a record is dl_guard_band_e, a guard band,
++			 *    and the builder wrote a cookie there. That is the
++			 *    word the modem reports as para0 when it asserts at
++			 *    ccci_shm_bm.c:597, which is why para0 simply tracked
++			 *    whatever had been written into it.
++			 *
++			 * No code in this tree writes any field of that block: it
++			 * is the modem's own structure. SMF_NCLR_FIRST exists so
++			 * it survives an AP reset. So do not touch it -- handing
++			 * the modem invented descriptors is worse than handing it
++			 * nothing.
++			 */
+ 			if (!(regions[i].flag & SMF_NCLR_FIRST)) {
+ 				if (regions[i].id == SMEM_USER_RAW_MD2MD) {
+ 					if (atomic_add_unless(
+diff --git a/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.c b/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.c
+index 8d6d5bad4..e2c607878 100644
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.c
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.c
+@@ -26,6 +26,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/irq.h>
+ #include <linux/timer.h>
++#include <linux/workqueue.h>
+ #include <linux/fs.h>
+ #include <linux/netdevice.h>
+ #include <linux/random.h>
+@@ -794,21 +795,93 @@ int md_ccif_send(unsigned char hif_id, int channel_id)
+ 
+ 	busy = ccif_read32(md_ctrl->ccif_ap_base, APCCIF_BUSY);
+ 	if (busy & (1 << channel_id)) {
++		/* The skb is already in the ring buffer; only the doorbell
++		 * is missing. Drop it and the modem waits forever with no
++		 * error on either side, so remember the channel and ring it
++		 * again from process context once the modem frees it.
++		 */
++		set_bit(channel_id, &md_ctrl->tx_pending);
++		md_ctrl->tx_busy_drops++;
+ 		CCCI_REPEAT_LOG(md_ctrl->md_id, TAG,
+-			"CCIF channel %d busy\n", channel_id);
++			"CCIF channel %d busy, retry queued (drops %u)\n",
++			channel_id, md_ctrl->tx_busy_drops);
++		schedule_delayed_work(&md_ctrl->tx_busy_retry, 1);
+ 	} else {
++		clear_bit(channel_id, &md_ctrl->tx_pending);
+ 		ccif_write32(md_ctrl->ccif_ap_base,
+ 			APCCIF_BUSY, 1 << channel_id);
+ 		ccif_write32(md_ctrl->ccif_ap_base,
+ 			APCCIF_TCHNUM, channel_id);
+ 		CCCI_REPEAT_LOG(md_ctrl->md_id, TAG,
+-			"CCIF start=0x%x\n",
++			"CCIF ring ch=%d start=0x%x\n", channel_id,
+ 			ccif_read32(md_ctrl->ccif_ap_base,
+ 				APCCIF_START));
+ 	}
+ 	return 0;
+ }
+ 
++/* Re-ring a doorbell that APCCIF_BUSY refused the first time.
++ *
++ * ccif_write32() only sets BUSY and hands the modem a channel number; the
++ * payload is already in the ring buffer, so re-ringing is idempotent. A
++ * channel whose bit is still set goes back on the pending mask; the cap
++ * stops a wedged modem from leaving a 100 Hz work item behind.
++ */
++static void md_ccif_tx_busy_retry(struct work_struct *work)
++{
++	struct delayed_work *dwork = to_delayed_work(work);
++	struct md_ccif_ctrl *md_ctrl =
++		container_of(dwork, struct md_ccif_ctrl, tx_busy_retry);
++	unsigned long pending;
++	u32 busy;
++	int ch, again = 0;
++
++	pending = xchg(&md_ctrl->tx_pending, 0UL);
++	if (!pending)
++		return;
++
++	md_ctrl->tx_busy_attempts++;
++	busy = ccif_read32(md_ctrl->ccif_ap_base, APCCIF_BUSY);
++	for (ch = 0; ch < CCIF_CH_NUM; ch++) {
++		struct md_ccif_queue *q;
++		unsigned long flags;
++
++		if (!test_bit(ch, &pending))
++			continue;
++		if (busy & (1 << ch)) {
++			set_bit(ch, &md_ctrl->tx_pending);
++			again++;
++			continue;
++		}
++		/* Same lock and the same two writes as md_ccif_send, so this
++		 * cannot interleave with a normal kick for the same channel.
++		 */
++		q = &md_ctrl->txq[ch];
++		spin_lock_irqsave(&q->tx_lock, flags);
++		busy = ccif_read32(md_ctrl->ccif_ap_base, APCCIF_BUSY);
++		if (busy & (1 << ch)) {
++			set_bit(ch, &md_ctrl->tx_pending);
++			again++;
++		} else {
++			ccif_write32(md_ctrl->ccif_ap_base, APCCIF_BUSY, 1 << ch);
++			ccif_write32(md_ctrl->ccif_ap_base, APCCIF_TCHNUM, ch);
++			CCCI_NORMAL_LOG(md_ctrl->md_id, TAG,
++				"CCIF ch %d kicked after busy, start=0x%x\n", ch,
++				ccif_read32(md_ctrl->ccif_ap_base,
++					APCCIF_START));
++		}
++		spin_unlock_irqrestore(&q->tx_lock, flags);
++	}
++	if (again && md_ctrl->tx_busy_attempts < 200)
++		schedule_delayed_work(&md_ctrl->tx_busy_retry, 1);
++	else if (again) {
++		md_ctrl->tx_pending = 0;
++		CCCI_ERROR_LOG(md_ctrl->md_id, TAG,
++			"CCIF ch busy never cleared, gave up after %d tries\n",
++			md_ctrl->tx_busy_attempts);
++	}
++}
++
+ void md_ccif_sram_reset(unsigned char hif_id)
+ {
+ 	int idx = 0;
+@@ -1059,8 +1132,12 @@ static irqreturn_t md_ccif_isr(int irq, void *data)
+ 	 */
+ 	ccif_write32(md_ctrl->ccif_ap_base,
+ 		APCCIF_ACK, ch_id & 0xFFFF);
+-	CCCI_DEBUG_LOG(md_ctrl->md_id, TAG,
+-		"%s ch_id = 0x%lX\n", __func__, md_ctrl->channel_id);
++	/* NORMAL_LOG, not DEBUG_LOG: this has to land in /proc/ccci_dump,
++	 * because that is the only trace the console can read back. Without
++	 * it we cannot tell a silent modem from a missed interrupt.
++	 */
++	CCCI_NORMAL_LOG(md_ctrl->md_id, TAG,
++		"CCIF ISR ch=0x%x acc=0x%lx\n", ch_id, md_ctrl->channel_id);
+ 	/* igore exception queue */
+ 	if (ch_id >> RINGQ_BASE) {
+ 		md_ctrl->traffic_info.latest_isr_time
+@@ -1561,6 +1638,13 @@ int ccci_ccif_hif_init(unsigned char hif_id, unsigned char md_id)
+ 	md_ctrl = kzalloc(sizeof(struct md_ccif_ctrl), GFP_KERNEL);
+ 
+ 	INIT_WORK(&md_ctrl->ccif_sram_work, md_ccif_sram_rx_work);
++	/* Deferred doorbell for a channel APCCIF_BUSY refused. Without
++	 * this the packet is silently never delivered to the modem.
++	 */
++	md_ctrl->tx_pending = 0;
++	md_ctrl->tx_busy_drops = 0;
++	md_ctrl->tx_busy_attempts = 0;
++	INIT_DELAYED_WORK(&md_ctrl->tx_busy_retry, md_ccif_tx_busy_retry);
+ 	init_timer(&md_ctrl->traffic_monitor);
+ 	md_ctrl->traffic_monitor.function = md_ccif_traffic_monitor_func;
+ 	md_ctrl->traffic_monitor.data = (unsigned long)md_ctrl;
+diff --git a/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.h b/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.h
+index eb4543a4c..d48d21552 100644
+--- a/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.h
++++ b/drivers/misc/mediatek/eccci/hif/ccci_hif_ccif.h
+@@ -108,6 +108,16 @@ struct md_ccif_ctrl {
+ 
+ 	unsigned short heart_beat_counter;
+ 	struct ccci_hif_ops *ops;
++
++	/* Channels whose doorbell could not be rung because APCCIF_BUSY was
++	 * set. md_ccif_send() runs with local IRQs disabled and cannot wait
++	 * for the modem to release one, so the kick is deferred to a work
++	 * item (tx_busy_retry) that runs in process context.
++	 */
++	unsigned long tx_pending;
++	unsigned int tx_busy_drops;
++	unsigned int tx_busy_attempts;
++	struct delayed_work tx_busy_retry;
+ };
+ 
+ static inline void ccif_set_busy_queue(struct md_ccif_ctrl *md_ctrl,
 diff --git a/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c b/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c
 index 76267b909..da814d4b8 100644
 --- a/drivers/misc/mediatek/eccci/hif/net_speed_monitor.c
@@ -511,6 +802,33 @@ index 23741c7fb..b5c7cec08 100644
  
  cpp_flags      = -Wp,-MD,$(depfile) $(NOSTDINC_FLAGS) $(LINUXINCLUDE)     \
  		 $(__cpp_flags)
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 289a9f567..080ac0668 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -3260,6 +3260,22 @@ int security_get_reject_unknown(struct selinux_state *state)
+ 
+ int security_get_allow_unknown(struct selinux_state *state)
+ {
++	/* No policy loaded means the kernel's own AV check allows everything:
++	 * security_compute_av() and security_compute_av_user() both short-
++	 * circuit to allowed = 0xffffffff when !state->initialized. Userspace
++	 * libselinux asks this first and, given zero, refuses to even call the
++	 * kernel for a class name that no policy defines. That refusal is what
++	 * made every HIDL registration fail on this device: hwservicemanager
++	 * denies add and get for class "hwservice_manager", so mtkfusionrild
++	 * cannot publish IRadio and no client can register the indication
++	 * callbacks the VoLTE daemons wait on.
++	 *
++	 * Report what the kernel would actually decide. This cannot widen
++	 * anything enforceable, and it disables itself the moment a policy is
++	 * loaded: state->initialized becomes 1 and the real bit governs again.
++	 */
++	if (!state->initialized)
++		return 1;
+ 	return state->ss->policydb.allow_unknown;
+ }
+ 
 diff --git a/sound/soc/mediatek/common/mtk-btcvsd.c b/sound/soc/mediatek/common/mtk-btcvsd.c
 index 82c81fd87..d42407a49 100644
 --- a/sound/soc/mediatek/common/mtk-btcvsd.c
@@ -524,6 +842,131 @@ index 82c81fd87..d42407a49 100644
  
  	return IRQ_HANDLED;
  }
+diff --git a/sound/soc/mediatek/common_int/mtk-soc-machine.c b/sound/soc/mediatek/common_int/mtk-soc-machine.c
+index 5e4d68ad2..7b66dd176 100644
+--- a/sound/soc/mediatek/common_int/mtk-soc-machine.c
++++ b/sound/soc/mediatek/common_int/mtk-soc-machine.c
+@@ -713,6 +713,37 @@ static void get_ext_dai_codec_name(void)
+ 	get_exthp_dai_codec_name(mt_soc_exthp_dai);
+ }
+ #endif
++#ifdef CONFIG_DEBUG_FS
++/*
++ * `dac2`: the A/B switch for the doubled chime.
++ *
++ * mtk_pcm_dl1_start() connects the DL1 stream to both I2S1_DAC and I2S1_DAC_2,
++ * and both of those reach the speaker amp on this board, so one click is heard
++ * as a tight flam. Writing 1 disconnects the second fan-out (and makes every
++ * later stream start leave it out); 0 restores the driver's default.
++ */
++extern int afe_dac2_off;
++
++static int afe_dac2_get(void *data, u64 *val)
++{
++	*val = afe_dac2_off;
++	return 0;
++}
++
++static int afe_dac2_set(void *data, u64 val)
++{
++	afe_dac2_off = !!val;
++	SetIntfConnection(val ? Soc_Aud_InterCon_DisConnect :
++				Soc_Aud_InterCon_Connection,
++			  Soc_Aud_AFE_IO_Block_MEM_DL1,
++			  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
++	pr_info("%s: DAC2 fan-out %s\n", __func__, val ? "off" : "on");
++	return 0;
++}
++
++DEFINE_SIMPLE_ATTRIBUTE(afe_dac2_fops, afe_dac2_get, afe_dac2_set, "%llu\n");
++#endif
++
+ static int mt_soc_snd_probe(struct platform_device *pdev)
+ {
+ 	struct snd_soc_card *card = &mt_snd_soc_card_mt;
+@@ -780,6 +811,9 @@ static int mt_soc_snd_probe(struct platform_device *pdev)
+ 	mt_sco_audio_debugfs = debugfs_create_file(
+ 		DEBUG_ANA_FS_NAME, S_IFREG | 0444, NULL,
+ 		(void *)DEBUG_ANA_FS_NAME, &mtaudio_ana_debug_ops);
++
++	debugfs_create_file("dac2", S_IFREG | 0644, NULL, NULL,
++			    &afe_dac2_fops);
+ #endif
+ 	return ret;
+ }
+diff --git a/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1.c b/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1.c
+index 15b63df21..3f69aefea 100644
+--- a/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1.c
++++ b/sound/soc/mediatek/common_int/mtk-soc-pcm-dl1.c
+@@ -144,6 +144,16 @@ static struct snd_pcm_hardware mtk_pcm_dl1_hardware = {
+ 	.fifo_size = 0,
+ };
+ 
++/* Runtime test knob, poked from the debugfs file dac2 in mtk-soc-machine.c.
++ *
++ * mtk_pcm_dl1_start() fans the DL1 stream out to I2S1_DAC *and* I2S1_DAC_2.
++ * Live AFE_CONN3/4 (0x20/0x40) and AFE_CONN28/29 (0x20/0x40) during playback
++ * show both outputs carrying the same samples, and on this board both reach
++ * the speaker amplifier -- so every sound is heard twice, a fraction of a
++ * millisecond apart. 1 keeps the second fan-out disconnected.
++ */
++int afe_dac2_off;
++
+ static int mtk_pcm_dl1_stop(struct snd_pcm_substream *substream)
+ {
+ 	pr_debug("%s\n", __func__);
+@@ -287,16 +297,18 @@ static int mtk_pcm_prepare(struct snd_pcm_substream *substream)
+ 				AFE_WLEN_32_BIT_ALIGN_8BIT_0_24BIT_DATA);
+ 			SetConnectionFormat(OUTPUT_DATA_FORMAT_24BIT,
+ 					    Soc_Aud_AFE_IO_Block_I2S1_DAC);
+-			SetConnectionFormat(OUTPUT_DATA_FORMAT_24BIT,
+-					    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
++			if (!afe_dac2_off)
++				SetConnectionFormat(OUTPUT_DATA_FORMAT_24BIT,
++						    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+ 			mI2SWLen = Soc_Aud_I2S_WLEN_WLEN_32BITS;
+ 		} else {
+ 			SetMemIfFetchFormatPerSample(
+ 				Soc_Aud_Digital_Block_MEM_DL1, AFE_WLEN_16_BIT);
+ 			SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
+ 					    Soc_Aud_AFE_IO_Block_I2S1_DAC);
+-			SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
+-					    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
++			if (!afe_dac2_off)
++				SetConnectionFormat(OUTPUT_DATA_FORMAT_16BIT,
++						    Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+ 			mI2SWLen = Soc_Aud_I2S_WLEN_WLEN_16BITS;
+ 		}
+ 
+@@ -328,9 +340,10 @@ static int mtk_pcm_dl1_start(struct snd_pcm_substream *substream)
+ 	SetIntfConnection(Soc_Aud_InterCon_Connection,
+ 			  Soc_Aud_AFE_IO_Block_MEM_DL1,
+ 			  Soc_Aud_AFE_IO_Block_I2S1_DAC);
+-	SetIntfConnection(Soc_Aud_InterCon_Connection,
+-			  Soc_Aud_AFE_IO_Block_MEM_DL1,
+-			  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
++	if (!afe_dac2_off)
++		SetIntfConnection(Soc_Aud_InterCon_Connection,
++				  Soc_Aud_AFE_IO_Block_MEM_DL1,
++				  Soc_Aud_AFE_IO_Block_I2S1_DAC_2);
+ 
+ 	/* here to set interrupt */
+ 	irq_add_user(substream,
+@@ -369,8 +382,12 @@ static int mtk_pcm_copy(struct snd_pcm_substream *substream, int channel,
+ 	/* struct snd_pcm_runtime *runtime = substream->runtime; */
+ 	char *data_w_ptr = (char *)dst;
+ 
+-	/* get total bytes to copy */
+-	count = audio_frame_to_bytes(substream, count);
++	/* Linux 4.14 copy_user already passes a byte count. audio_frame_to_bytes
++	 * treated that count as frames and multiplied it by the frame size, so a
++	 * 4096-byte period write copied 16384 bytes. The ring then held the file
++	 * through frame 4095 and, from frame 4096, the file from frame 1024.
++	 */
++	(void)substream;
+ 
+ 	/* check which memif nned to be write */
+ 	Afe_Block = &pMemControl->rBlock;
 diff --git a/drivers/misc/vortexos_stubs.c b/drivers/misc/vortexos_stubs.c
 new file mode 100644
 index 000000000..e722abd6e
@@ -553,10 +996,10 @@ index 000000000..e722abd6e
 +#endif
 diff --git a/drivers/misc/vortex_sub_lcm.c b/drivers/misc/vortex_sub_lcm.c
 new file mode 100755
-index 000000000..de4059109
+index 000000000..da092f21e
 --- /dev/null
 +++ b/drivers/misc/vortex_sub_lcm.c
-@@ -0,0 +1,601 @@
+@@ -0,0 +1,949 @@
 +/*
 + * vortex_sub_lcm.c - outer (lid) display for the Vortex V3.
 + *
@@ -589,10 +1032,12 @@ index 000000000..de4059109
 +#include <linux/fs.h>
 +#include <linux/gpio.h>
 +#include <linux/init.h>
++#include <linux/io.h>
 +#include <linux/miscdevice.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/of.h>
++#include <linux/of_address.h>
 +#include <linux/pinctrl/consumer.h>
 +#include <linux/platform_device.h>
 +#include <linux/slab.h>
@@ -619,6 +1064,12 @@ index 000000000..de4059109
 +	int gpio;
 +	struct pinctrl_state *hi;
 +	struct pinctrl_state *lo;
++	/* Fast path: single writel into the GPIO block's set/clear registers. */
++	void __iomem *set_reg;
++	void __iomem *clr_reg;
++	void __iomem *val_reg;
++	u32 mask;
++	bool via_state;		/* this one pin could not be claimed, use pinctrl */
 +};
 +
 +struct vortex_sub {
@@ -626,27 +1077,46 @@ index 000000000..de4059109
 +	struct pinctrl *pinctrl;
 +	struct sub_pin pin[P_NUM];
 +	bool use_gpio;
++	bool fast;
++	void __iomem *gpio_base;
++	u32 dbg[4];
 +	int dc_mode;		/* 0: D/C on the MISO pin, 1: 9th data bit */
 +	int speed_us;
 +	int madctl;
 +	int col_ofs;
 +	int row_ofs;
 +	u8 *frame;
++	u8 *shadow;
 +	struct mutex lock;
 +	bool ready;
++	bool blanked;		/* display off, backlight low */
 +	struct work_struct init_work;
++	struct delayed_work attrs_work;
 +};
 +
 +static struct vortex_sub *g_sub;
++
++/* Defined with the sysfs attributes, but needed by the init path. */
++static void sub_blank(struct vortex_sub *s, bool display_on);
 +
 +static void pin_set(struct vortex_sub *s, int idx, int val)
 +{
 +	struct sub_pin *p = &s->pin[idx];
 +
-+	if (s->use_gpio)
-+		gpio_set_value(p->gpio, val ? 1 : 0);
-+	else if (p->hi && p->lo)
-+		pinctrl_select_state(s->pinctrl, val ? p->hi : p->lo);
++	/* DO registers: a 32-pin group is a 16-byte block, with the value at +0x0
++	 * and write-1-to-set/clear at +0x4/+0x8. One posted write per edge,
++	 * against a handful of calls through gpiolib.
++	 */
++	if (s->fast && !p->via_state) {
++		writel(p->mask, val ? p->set_reg : p->clr_reg);
++		return;
++	}
++	if (p->via_state || !s->use_gpio) {
++		if (p->hi && p->lo)
++			pinctrl_select_state(s->pinctrl, val ? p->hi : p->lo);
++		return;
++	}
++	gpio_set_value(p->gpio, val ? 1 : 0);
 +}
 +
 +static void spin(struct vortex_sub *s)
@@ -757,6 +1227,9 @@ index 000000000..de4059109
 +	lcm_cmd(s, 0x2b, row, 4);
 +}
 +
++/* Send the whole frame. Used at init and whenever the panel is re-programmed,
++ * because after either of those the glass no longer matches our shadow copy.
++ */
 +static void sub_flush(struct vortex_sub *s)
 +{
 +	u8 cmd = 0x2c;
@@ -767,7 +1240,66 @@ index 000000000..de4059109
 +	/* Memory write: the command, then the pixels with D/C held high. */
 +	burst(s, &cmd, 1, 0);
 +	burst(s, s->frame, SUB_FRAME, 1);
++	memcpy(s->shadow, s->frame, SUB_FRAME);
 +	mutex_unlock(&s->lock);
++}
++
++/* Send only what changed. A lid screen is mostly static - a clock, a battery
++ * gauge - so re-sending 32 KB to move one digit is wasted time on a bit-banged
++ * bus: a partial update is typically 20 ms against 400 ms.
++ */
++static void sub_present(struct vortex_sub *s)
++{
++	u8 cmd = 0x2c;
++	int x0 = SUB_W, y0 = SUB_H, x1 = -1, y1 = -1;
++	int x, y, c0, c1, w, total = 0;
++
++	mutex_lock(&s->lock);
++	for (y = 0; y < SUB_H; y++) {
++		const u8 *a = s->frame + y * SUB_W * 2;
++		const u8 *b = s->shadow + y * SUB_W * 2;
++
++		if (!memcmp(a, b, SUB_W * 2))
++			continue;
++
++		for (x = 0; x < SUB_W; x++)
++			if (a[x * 2] != b[x * 2] || a[x * 2 + 1] != b[x * 2 + 1])
++				break;
++		c0 = x;
++		for (x = SUB_W - 1; x >= 0; x--)
++			if (a[x * 2] != b[x * 2] || a[x * 2 + 1] != b[x * 2 + 1])
++				break;
++		c1 = x;
++
++		if (c0 < x0)
++			x0 = c0;
++		if (c1 > x1)
++			x1 = c1;
++		if (y < y0)
++			y0 = y;
++		y1 = y;
++	}
++
++	if (y1 < 0) {		/* identical frame */
++		mutex_unlock(&s->lock);
++		return;
++	}
++
++	w = x1 - x0 + 1;
++	sub_window(s, s->col_ofs + x0, s->row_ofs + y0,
++		   s->col_ofs + x1, s->row_ofs + y1);
++	burst(s, &cmd, 1, 0);
++	for (y = y0; y <= y1; y++) {
++		u8 *row = s->frame + (y * SUB_W + x0) * 2;
++
++		burst(s, row, w * 2, 1);
++		memcpy(s->shadow + (y * SUB_W + x0) * 2, row, w * 2);
++		total += w * 2;
++	}
++	mutex_unlock(&s->lock);
++
++	pr_debug("vortex_subfb: %dx%d at %d,%d (%d bytes)\n",
++		 w, y1 - y0 + 1, x0, y0, total);
 +}
 +
 +/* Bring-up frame: a border plus a distinct block in each corner, so the
@@ -801,9 +1333,22 @@ index 000000000..de4059109
 +	}
 +}
 +
-+static void sub_panel_on(struct vortex_sub *s)
++/* Paint the frame buffer black and send all of it.
++ *
++ * Used once, at boot, after the bring-up pattern: the panel's RAM keeps that
++ * pattern forever otherwise (nothing powers it down between blank and unblank,
++ * only DISPOFF), and DISPON makes it visible again. A lid that lights up grey
++ * for the length of the first full frame, every time it wakes, is exactly what
++ * that looks like.
++ */
++static void sub_clear(struct vortex_sub *s)
 +{
-+	int i;
++	memset(s->frame, 0, SUB_FRAME);
++	sub_flush(s);
++}
++
++static void sub_panel_on(struct vortex_sub *s)
++{	int i;
 +
 +	pin_set(s, P_RST, 0);
 +	msleep(20);
@@ -827,7 +1372,14 @@ index 000000000..de4059109
 +
 +	sub_pattern(s);
 +	sub_flush(s);
++
++	/* Panel initialised (gamma, MADCTL, window) with the display still on;
++	 * the initial blanking is the caller's decision, because this function is
++	 * also the re-init path for the dc_mode knob and blanking from there would
++	 * be a surprise.
++	 */
 +	pin_set(s, P_BL, 1);
++	s->blanked = false;
 +	s->ready = true;
 +}
 +
@@ -840,8 +1392,38 @@ index 000000000..de4059109
 +
 +	dev_info(s->dev, "first frame\n");
 +	sub_panel_on(s);
-+	dev_info(s->dev, "panel up\n");
++
++	/* Leave black in the glass, not the test pattern. The pattern exists to
++	 * prove the panel answers; it must never be the first thing a wake shows.
++	 */
++	sub_clear(s);
++
++	/* Come up dark.
++	 *
++	 * Nothing drives this panel at boot - the vendor code that used to light it
++	 * on close is gone - so leaving the backlight on here leaves the lid
++	 * glowing behind a test pattern for as long as Android takes to start, and
++	 * forever if it never does. That is not hypothetical: it happened, the glow
++	 * out-ran the charger, and the phone boot-looped itself flat. The pin also
++	 * holds its level in suspend, so it cost battery there too.
++	 */
++	sub_blank(s, false);
++	dev_info(s->dev, "panel up, blanked\n");
 +}
++
++/* Attributes are created in a retry of their own.
++ *
++ * Probing a built-in driver happens so early that a group can be refused
++ * (-EEXIST against something the bus or another driver has not finished
++ * installing, or -ENOMEM with the slab not yet warm), and sysfs_create_group()
++ * is all-or-nothing: one refusal leaves no attributes at all, including the
++ * blank control userspace needs. A delayed retry turns that into a few seconds
++ * of lateness instead of a broken boot.
++ *
++ * Defined below sub_attr_group, which it creates.
++ */
++static int sub_attrs_install(struct vortex_sub *s);
++static void sub_attrs_retry(struct work_struct *w);
 +
 +/* ------------------------------------------------------------------ sysfs */
 +
@@ -868,6 +1450,64 @@ index 000000000..de4059109
 +}
 +
 +static DEVICE_ATTR_RW(dc_mode);
++
++/* Blank or unblank the panel.
++ *
++ * Off is two separate things, and both matter: DISPOFF (0x28) stops the glass
++ * driving, and the backlight pin low is what actually saves power. Turning the
++ * backlight off first would flash a white screen for the length of the command,
++ * so the order is reversed on the way out.
++ *
++ * The shadow copy is deliberately NOT invalidated on the way back on. Writes are
++ * refused while blanked, so the shadow and the panel's RAM are still in step
++ * when the display comes back: the next frame's diff is small, correct, and
++ * fast, and the clock that was on the glass is already there the instant the
++ * backlight comes up. Filling the shadow with 0xff instead (the old behaviour)
++ * made every wake a full 32 KB repaint -- and because the diff skipped exactly
++ * the pixels that differed from white, the lid flashed the boot pattern and
++ * then drew its white text in grey.
++ */
++static void sub_blank(struct vortex_sub *s, bool display_on)
++{
++	u8 cmd = display_on ? 0x29 : 0x28;	/* display on / off */
++
++	if (display_on) {
++		mutex_lock(&s->lock);
++		burst(s, &cmd, 1, 0);
++		mutex_unlock(&s->lock);
++		pin_set(s, P_BL, 1);
++		s->blanked = false;
++	} else {
++		mutex_lock(&s->lock);
++		burst(s, &cmd, 1, 0);
++		mutex_unlock(&s->lock);
++		pin_set(s, P_BL, 0);
++		s->blanked = true;
++	}
++}
++
++static ssize_t blank_show(struct device *dev, struct device_attribute *attr,
++			  char *buf)
++{
++	struct vortex_sub *s = g_sub;
++
++	return sprintf(buf, "%d\n", s && s->ready && s->blanked);
++}
++
++static ssize_t blank_store(struct device *dev, struct device_attribute *attr,
++			   const char *buf, size_t count)
++{
++	struct vortex_sub *s = g_sub;
++	int v;
++
++	if (!s || !s->ready || kstrtoint(buf, 0, &v))
++		return -EINVAL;
++	sub_blank(s, v == 0);
++	dev_info(dev, "blank=%d\n", v != 0);
++	return count;
++}
++
++static DEVICE_ATTR_RW(blank);
 +
 +static ssize_t redraw_store(struct device *dev, struct device_attribute *attr,
 +			    const char *buf, size_t count)
@@ -959,18 +1599,95 @@ index 000000000..de4059109
 +
 +static DEVICE_ATTR_RW(offset);
 +
++static ssize_t transport_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct vortex_sub *s = g_sub;
++
++	if (!s)
++		return -ENODEV;
++	return sprintf(buf, "%s%s\n", s->fast ? "regs" : "gpio/pinctrl",
++		       s->fast ? "" : " (slow)");
++}
++
++static DEVICE_ATTR_RO(transport);
++
++/* Diagnostics for the DO-register fast path: why it was rejected and what the
++ * read-back actually saw.
++ */
++static ssize_t dbg_show(struct device *dev, struct device_attribute *attr,
++			char *buf)
++{
++	struct vortex_sub *s = g_sub;
++
++	if (!s)
++		return -ENODEV;
++	return sprintf(buf, "err=%u base=0x%08x high=0x%08x low=0x%08x\n",
++		       s->dbg[0], s->dbg[1], s->dbg[2], s->dbg[3]);
++}
++
++static DEVICE_ATTR_RO(dbg);
++
++static ssize_t fast_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct vortex_sub *s = g_sub;
++
++	return sprintf(buf, "%d\n", s ? s->fast : -1);
++}
++
++static ssize_t fast_store(struct device *dev, struct device_attribute *attr,
++			  const char *buf, size_t count)
++{
++	struct vortex_sub *s = g_sub;
++	int v;
++
++	if (!s || kstrtoint(buf, 0, &v))
++		return -EINVAL;
++	if (v && !s->gpio_base)
++		return -EINVAL;
++	s->fast = !!v;
++	dev_info(dev, "fast=%d\n", s->fast);
++	sub_flush(s);
++	return count;
++}
++
++static DEVICE_ATTR_RW(fast);
++
 +static struct attribute *sub_attrs[] = {
 +	&dev_attr_dc_mode.attr,
++	&dev_attr_blank.attr,
 +	&dev_attr_redraw.attr,
 +	&dev_attr_speed_us.attr,
 +	&dev_attr_madctl.attr,
 +	&dev_attr_offset.attr,
++	&dev_attr_transport.attr,
++	&dev_attr_dbg.attr,
++	&dev_attr_fast.attr,
 +	NULL,
 +};
 +
 +static const struct attribute_group sub_attr_group = {
 +	.attrs = sub_attrs,
 +};
++
++static int sub_attrs_install(struct vortex_sub *s)
++{
++	int ret = sysfs_create_group(&s->dev->kobj, &sub_attr_group);
++
++	if (ret)
++		dev_warn(s->dev, "sysfs attrs failed: %d\n", ret);
++	return ret;
++}
++
++static void sub_attrs_retry(struct work_struct *w)
++{
++	struct vortex_sub *s =
++		container_of(to_delayed_work(w), struct vortex_sub, attrs_work);
++
++	dev_info(s->dev, "retrying sysfs attrs\n");
++	sub_attrs_install(s);
++}
 +
 +/* ------------------------------------------------------------- char device */
 +
@@ -980,7 +1697,7 @@ index 000000000..de4059109
 +	struct vortex_sub *s = g_sub;
 +	loff_t pos;
 +
-+	if (!s || !s->ready)
++	if (!s || !s->ready || s->blanked)
 +		return -ENODEV;
 +	if (len == 0 || len > SUB_FRAME)
 +		return -EINVAL;
@@ -997,7 +1714,7 @@ index 000000000..de4059109
 +	pos += len;
 +	if (pos == SUB_FRAME) {
 +		pos = 0;
-+		sub_flush(s);
++		sub_present(s);
 +	}
 +	*off = pos;
 +	return len;
@@ -1034,9 +1751,9 @@ index 000000000..de4059109
 +	[P_BL]  = { "bl",  "lcm_bl_clr1",    "lcm_bl_clr0",    124 },
 +};
 +
-+static int sub_claim_gpios(struct vortex_sub *s)
++static bool sub_claim_gpios(struct vortex_sub *s)
 +{
-+	int i;
++	int i, claimed = 0;
 +
 +	for (i = 0; i < P_NUM; i++) {
 +		struct sub_pin *p = &s->pin[i];
@@ -1045,14 +1762,86 @@ index 000000000..de4059109
 +		int ret = gpio_request_one(p->gpio, flags, p->label);
 +
 +		if (ret) {
++			/* Only this pin falls back; the rest stay fast. */
++			p->via_state = true;
++			s->dbg[0] = 10 + i;
 +			dev_warn(s->dev, "gpio %d (%s) busy: %d\n",
 +				 p->gpio, p->label, ret);
-+			while (--i >= 0)
-+				gpio_free(s->pin[i].gpio);
-+			return ret;
++			continue;
 +		}
++		claimed++;
 +	}
-+	return 0;
++	return claimed == 0 ? -ENODEV : 0;
++}
++
++/* Map the GPIO block and work out each pin's set/clear registers.
++ *
++ * The addresses are checked before they are trusted: the pin is toggled through
++ * gpiolib and the DO value register must follow. If it does not, we keep using
++ * gpiolib and never write to a guessed address.
++ */
++static bool sub_gpio_fast_init(struct vortex_sub *s)
++{
++	struct device_node *np;
++	struct resource res;
++	void __iomem *base;
++	int i;
++
++	np = of_find_compatible_node(NULL, NULL, "mediatek,gpio");
++	if (!np) {
++		s->dbg[0] = 1;	/* no gpio node */
++		dev_info(s->dev, "no gpio node; keeping gpiolib\n");
++		return false;
++	}
++	if (of_address_to_resource(np, 0, &res)) {
++		s->dbg[0] = 2;	/* node has no usable reg */
++		of_node_put(np);
++		return false;
++	}
++	of_node_put(np);
++
++	base = devm_ioremap(s->dev, res.start, resource_size(&res));
++	if (!base) {
++		s->dbg[0] = 3;	/* ioremap failed */
++		return false;
++	}
++	s->dbg[1] = res.start;
++
++	for (i = 0; i < P_NUM; i++) {
++		struct sub_pin *p = &s->pin[i];
++		unsigned int grp = p->gpio >> 5;
++		void __iomem *blk = base + 0x100 + grp * 0x10;
++
++		p->val_reg = blk;
++		p->set_reg = blk + 4;
++		p->clr_reg = blk + 8;
++		p->mask = BIT(p->gpio & 31);
++	}
++
++	/* Verify against a pinctrl toggle, which is known to work, rather than
++	 * against gpiolib: the register path needs the pin muxed to GPIO (which
++	 * the states above did) but not a gpio_request.
++	 */
++	pinctrl_select_state(s->pinctrl, s->pin[P_DC].hi);
++	s->dbg[2] = readl(s->pin[P_DC].val_reg);
++	if (!(s->dbg[2] & s->pin[P_DC].mask)) {
++		s->dbg[0] = 4;	/* high not visible */
++		goto untrusted;
++	}
++	pinctrl_select_state(s->pinctrl, s->pin[P_DC].lo);
++	s->dbg[3] = readl(s->pin[P_DC].val_reg);
++	if (s->dbg[3] & s->pin[P_DC].mask) {
++		s->dbg[0] = 5;	/* low not visible */
++		goto untrusted;
++	}
++
++	s->gpio_base = base;
++	return true;
++
++untrusted:
++	dev_warn(s->dev, "gpio block at %pR does not match; keeping gpiolib\n",
++		 &res);
++	return false;
 +}
 +
 +static int sub_probe(struct platform_device *pdev)
@@ -1067,15 +1856,18 @@ index 000000000..de4059109
 +	s->dev = &pdev->dev;
 +	mutex_init(&s->lock);
 +	INIT_WORK(&s->init_work, sub_init_work);
-+	s->speed_us = 1;
++	INIT_DELAYED_WORK(&s->attrs_work, sub_attrs_retry);
++	s->speed_us = 0;
 +	s->dc_mode = 0;
 +	s->madctl = 0x08;
 +	s->col_ofs = 0;
 +	s->row_ofs = 0;
 +
 +	s->frame = devm_kmalloc(&pdev->dev, SUB_FRAME, GFP_KERNEL);
-+	if (!s->frame)
++	s->shadow = devm_kmalloc(&pdev->dev, SUB_FRAME, GFP_KERNEL);
++	if (!s->frame || !s->shadow)
 +		return -ENOMEM;
++	memset(s->shadow, 0xff, SUB_FRAME);	/* force the first frame out */
 +
 +	s->pinctrl = devm_pinctrl_get(&pdev->dev);
 +	if (IS_ERR(s->pinctrl)) {
@@ -1104,17 +1896,16 @@ index 000000000..de4059109
 +		pinctrl_select_state(s->pinctrl, p->lo);
 +	}
 +
-+	/* Prefer driving the pins directly: pinctrl_select_state per bit is
-+	 * far too slow for a 24 KB frame.
++	/* Prefer driving the pins directly: a pinctrl state per bit is far too
++	 * slow for a 32 KB frame. The register path needs no gpio claim at all,
++	 * so it is tried first; claiming is only the fallback.
 +	 */
-+	if (!sub_claim_gpios(s)) {
++	s->fast = sub_gpio_fast_init(s);
++	if (!s->fast && !sub_claim_gpios(s))
 +		s->use_gpio = true;
-+	} else {
-+		dev_warn(&pdev->dev, "using pinctrl states instead of gpio\n");
-+		s->use_gpio = false;
-+	}
-+	dev_info(&pdev->dev, "transport: %s, %dx%d\n",
-+		 s->use_gpio ? "gpio" : "pinctrl", SUB_W, SUB_H);
++	dev_info(&pdev->dev, "transport: %s%s, %dx%d\n",
++		 s->fast ? "regs" : (s->use_gpio ? "gpio" : "pinctrl"),
++		 s->fast ? "" : " (slow)", SUB_W, SUB_H);
 +
 +	g_sub = s;
 +
@@ -1123,9 +1914,8 @@ index 000000000..de4059109
 +		dev_err(&pdev->dev, "misc_register failed: %d\n", ret);
 +		return ret;
 +	}
-+	ret = sysfs_create_group(&pdev->dev.kobj, &sub_attr_group);
-+	if (ret)
-+		dev_warn(&pdev->dev, "sysfs attrs failed: %d\n", ret);
++	if (sub_attrs_install(s))
++		schedule_delayed_work(&s->attrs_work, 3 * HZ);
 +
 +	schedule_work(&s->init_work);
 +	return 0;
@@ -1134,6 +1924,7 @@ index 000000000..de4059109
 +static int sub_remove(struct platform_device *pdev)
 +{
 +	cancel_work_sync(&g_sub->init_work);
++	cancel_delayed_work_sync(&g_sub->attrs_work);
 +	sysfs_remove_group(&pdev->dev.kobj, &sub_attr_group);
 +	misc_deregister(&sub_misc);
 +	g_sub = NULL;

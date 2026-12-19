@@ -122,6 +122,29 @@ unsafe fn panel_engine(fb_fd: isize, on: bool) -> bool {
     sys3(SYS_IOCTL, fb_fd as usize, cmd, 0) >= 0
 }
 
+/// Read PID 1's nap-resume marker.
+///
+/// Returns `(generation, powered_down)`. Generation 0 means the file is absent,
+/// which is the boot state before any nap.
+fn read_panel_mark() -> (u32, bool) {
+    let mut buf = [0u8; 24];
+    let n = read_file(PANEL_MARK, &mut buf);
+    if n == 0 {
+        return (0, false);
+    }
+    let mut i = 0usize;
+    let mut gen = 0u32;
+    while i < n && buf[i] >= b'0' && buf[i] <= b'9' {
+        gen = gen.saturating_mul(10).saturating_add((buf[i] - b'0') as u32);
+        i += 1;
+    }
+    while i < n && (buf[i] == b' ' || buf[i] == b'\n') {
+        i += 1;
+    }
+    let down = i + 4 <= n && buf[i] == b'd' && buf[i + 1] == b'o' && buf[i + 2] == b'w' && buf[i + 3] == b'n';
+    (gen, down)
+}
+
 /// Point the panel at `page` and clear it.
 ///
 /// `MTKFB_POWERON` runs `primary_display_resume()`, which tears the panel down
@@ -129,16 +152,29 @@ unsafe fn panel_engine(fb_fd: isize, on: bool) -> bool {
 /// was left holding, and on this kernel the flip ioctl does not re-aim it. The
 /// boot path already knows the cure: `META_RESTORE_SCREEN` with `activate = 0`.
 /// It has to run after every POWERON, flip ioctl or not, or the panel comes
-/// back lit, grey, and frozen.
-unsafe fn aim_scanout(fb_fd: isize, var: &mut FbVarScreenInfo, page: u32, h: usize) {
+/// back lit, grey, and frozen. The restore clears the page it aims, so the
+/// frame has to be drawn after it.
+unsafe fn aim_scanout(fb_fd: isize, var: &mut FbVarScreenInfo, page: u32, h: usize) -> bool {
+    // POWERON rebuilds the panel. Read the geometry again before the restore,
+    // because the pan copies this struct and rejects a zero size or depth.
+    let rv = sys3(
+        SYS_IOCTL,
+        fb_fd as usize,
+        FBIOGET_VSCREENINFO,
+        var as *mut FbVarScreenInfo as usize,
+    );
+    if rv < 0 || var.xres == 0 || var.yres == 0 || var.bits_per_pixel == 0 {
+        return false;
+    }
+    let rows = if var.yres != 0 { var.yres as usize } else { h };
     var.activate = 0;
-    var.yoffset = page * h as u32;
-    let _ = sys3(
+    var.yoffset = page * rows as u32;
+    sys3(
         SYS_IOCTL,
         fb_fd as usize,
         MTKFB_META_RESTORE_SCREEN,
         var as *mut FbVarScreenInfo as usize,
-    );
+    ) == 0
 }
 
 fn cstr(s: &[u8]) -> *const u8 {
@@ -568,6 +604,10 @@ pub fn fmt_i32(v: i32, buf: &mut [u8]) -> usize {
 /// Marker the UI keeps while the main panel is lit, for PID 1's bearer keeper.
 /// Presence, not contents: absent means "nobody is looking".
 const AWAKE: &[u8] = b"/tmp/vx-awake\0";
+/// PID 1 writes this after every nap resume: a generation, then `down` or `up`.
+/// The UI rebuilds the panel when the generation changes, so a power-on that
+/// lands after the UI has already drawn cannot leave the cleared page on the glass.
+const PANEL_MARK: &[u8] = b"/tmp/vx-panel\0";
 /// Set by init after a text has been stored. The UI lights the screen and
 /// removes the marker.
 const SMS_NEW: &[u8] = b"/tmp/vx-sms-new\0";
@@ -971,9 +1011,9 @@ fn adopt(epoch: i64) {
     // Remember the relationship to a clock that always works, so this process
     // keeps counting up correctly even if the two writes below are refused.
     SEED_OFFSET.store(epoch - monotonic(), core::sync::atomic::Ordering::Relaxed);
-    // since_epoch is writable on this driver; writing it arms the PMIC backup
-    // so the value survives a battery pull.
-    write_int(b"/sys/class/rtc/rtc0/since_epoch\0", epoch);
+    // since_epoch is read-only, and this kernel writes the RTC from the system
+    // clock only while NTP is synced. The set ioctl is what actually sticks.
+    set_rtc_epoch(epoch);
 }
 
 /// Files that only exist because the phone was used, newest first. Their mtime
@@ -1358,12 +1398,38 @@ fn thread_len(peer: &[u8]) -> usize {
 
 
 fn tz_offset_minutes() -> i64 {
-    // Optional file overrides; default to US Eastern (UTC-5).
-    let v = read_int(b"/data/local/tmp/vx-tz\0", i64::MIN);
-    if v == i64::MIN {
-        -300
-    } else {
-        v
+    // Network time writes the live offset to /tmp and keeps a copy on nvdata.
+    // /data is tmpfs, so a timezone file there would vanish at reboot.
+    let live = read_int(b"/tmp/vx-tz\0", i64::MIN);
+    if live != i64::MIN {
+        return live;
+    }
+    let saved = read_int(b"/mnt/vendor/nvdata/vortex/tz\0", i64::MIN);
+    if saved != i64::MIN {
+        return saved;
+    }
+    -300
+}
+
+/// Push a UTC epoch into the PMIC RTC through `/dev/rtc0`.
+fn set_rtc_epoch(epoch: i64) {
+    let days = if epoch >= 0 { epoch / 86400 } else { (epoch - 86399) / 86400 };
+    let sod = epoch - days * 86400;
+    let (year, month, day) = ui::civil_from_days(days);
+    let mut tm = [0i32; 9];
+    tm[0] = (sod % 60) as i32;
+    tm[1] = ((sod / 60) % 60) as i32;
+    tm[2] = (sod / 3600) as i32;
+    tm[3] = day as i32;
+    tm[4] = (month - 1) as i32;
+    tm[5] = (year - 1900) as i32;
+    unsafe {
+        let fd = open(b"/dev/rtc0\0", O_RDWR);
+        if fd < 0 {
+            return;
+        }
+        let _ = sys3(SYS_IOCTL, fd as usize, 0x4024_700a, tm.as_mut_ptr() as usize);
+        close(fd);
     }
 }
 
@@ -1675,6 +1741,19 @@ pub unsafe extern "C" fn _start() -> ! {
     // a redundant POWERON costs a resume() and a repaint, while a *missing*
     // one is a black screen with the backlight on.
     let mut panel_reassert = false;
+    // Last nap-resume generation the UI has applied. PID 1 bumps `/tmp/vx-panel`
+    // after it powers the panel for the resume, so a late power-on is visible
+    // even when this loop's clock gap was already handled.
+    let mut panel_gen: u32 = 0;
+    // Set when this pass powered the panel on. The ST7789 comes out of sleep
+    // white until a frame is written, so the backlight stays down until that
+    // frame has been flipped.
+    let mut frame_before_light = false;
+    let mut light_after_frame: i64 = 0;
+    // Sticky across passes. The sleep-out leaves the panel white, so the LED
+    // stays down until a frame has actually been committed.
+    let mut hold_light = true;
+    let mut frame_committed = false;
     let mut screen = ScreenId::Home;
     // Where BACK goes from SYSTEM / DISPLAY / LOG. They are opened either from
     // the menu (so BACK returns to the menu) or from SETTINGS (BACK returns to
@@ -1899,13 +1978,14 @@ pub unsafe extern "C" fn _start() -> ! {
                 // showing the frame from before the sleep.
                 lid_key = NO_LID_KEY;
                 lid_call_key = -1;
-                // PID 1 powered the main display down before the suspend. A
-                // dark nap leaves it down; a lit panel, or a boot with no UI,
-                // gets POWERON from PID 1. Either way this process's beliefs
-                // about the backlight and the scanout page are stale, and
-                // POWERON re-initialises the panel, so clear them. The block
-                // below powers the engine on and re-aims it when the screen
-                // should be lit, and leaves it down when the glass is dark.
+                // PID 1 powered the main display down before the suspend and
+                // back up after it. POWERON runs primary_display_resume(),
+                // which re-initialises the panel, so neither the backlight
+                // level nor the scanout page is what we left them as. Clear
+                // those beliefs. A resume that skips POWERON leaves the glass
+                // grey and the console wedged. The rebuild itself waits for
+                // the backlight block: a dark screen powers the engine down,
+                // and a lit screen aims, draws, and triggers before the LED.
                 panel_applied = -1;
                 front = 0;
                 aimed = false;
@@ -1913,6 +1993,8 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }
         last_pass_ms = pt;
+        frame_before_light = hold_light;
+        frame_committed = false;
         // How long since the last key, and whether the panel should be lit.
         // LIT drives the animation, the repaint loop and the hinge rate; the
         // only thing that turns it off is the screen-off timer or the cover.
@@ -2319,76 +2401,148 @@ pub unsafe extern "C" fn _start() -> ! {
                 bright
             };
 
-            // DISP-01. A backlight of 0 is not a dark display: the LED goes off
-            // and the engine keeps scanning 307 KB at ~60 Hz. POWERON runs
-            // primary_display_resume(), which rebuilds the panel, so the scanout
-            // page has to be re-aimed here -- the `!flip_ok` boot path is not
-            // reached on this handset, and leaving `aimed = false` did nothing
-            // because nothing read it. Aim, then let this pass draw and commit.
-            // POWERON stays ahead of the backlight write: resume re-makes the
-            // panel, and a level written first is lost.
-            if want != 0 && (panel_powered_down || panel_reassert) {
-                if panel_engine(fb_fd, true) {
-                    panel_powered_down = false;
-                    front = 0;
-                    let back = if pages > 1 { 1 } else { 0 };
-                    aim_scanout(fb_fd, &mut var, back, h);
-                    aimed = true;
-                    shown_sec = -1;
-                    ui::invalidate_backdrop();
-                    // Resume does not keep the LED level. Force the write below.
-                    panel_applied = -1;
-                }
+            // The nap, the idle timeout, and a closed flip all leave the same
+            // panel. Sleep-out leaves the ST7789 white. META_RESTORE aims a
+            // page and clears it, which reads as grey. The wake frame still
+            // sends the overlay trigger after the flip, and the backlight
+            // stays down until that trigger returns. Later lit frames flip
+            // once. The flip already waits for the DBI transfer, so a second
+            // waited trigger on every paint is what made the backdrop lag.
+            //
+            // The cheap repair is also the battery repair. A backlight of 0
+            // still leaves the engine scanning 307 KB at about 60 Hz. So a
+            // dark screen drops the LED and then sends MTKFB_POWEROFF. The
+            // wake that lights the screen sends MTKFB_POWERON, re-aims,
+            // holds the LED, draws one frame, flips, triggers, and only then
+            // raises the light. Dark time paints nothing. The lit wake pays
+            // for the one frame the screen has to show.
+            //
+            // POWERON is only the start of that wake. The panel driver now
+            // replays the boot init table on resume, so tearing is on again
+            // and RAMWR is open before this frame is sent. The overlay
+            // trigger returns an error when that transfer does not finish.
+            // The light stays down until the trigger returns success, so a
+            // timed-out frame cannot light the white sleep-out page.
+            //
+            // PID 1 still powers the panel on after a nap, because the kernel
+            // resume is a no-op and a skipped POWERON wedges the console. It
+            // then parks the panel again if nobody is looking, and bumps
+            // /tmp/vx-panel. A generation change rebuilds again, so a power-on
+            // that lands after this loop has already drawn cannot leave the
+            // cleared page as the last thing on the glass.
+            let (mark_gen, mark_down) = read_panel_mark();
+            if mark_gen != 0 && mark_gen != panel_gen {
+                panel_gen = mark_gen;
+                panel_applied = -1;
+                front = 0;
+                aimed = false;
+                panel_reassert = true;
+                panel_powered_down = mark_down;
+                shown_sec = -1;
+                ui::invalidate_backdrop();
             }
 
-            if want != panel_applied {
-                if write_int(b"/sys/class/leds/lcd-backlight/brightness\0", want) {
-                    panel_applied = want;
+            if want == 0 {
+                if want != panel_applied {
+                    if write_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0) {
+                        panel_applied = 0;
+                        panel_dirty = false;
+                        ui_log(b"backlight 0 [on=");
+                        ui_log_num(panel_on as i64);
+                        ui_log(b" shut=");
+                        ui_log_num(shut as i64);
+                        ui_log(b" covered=");
+                        ui_log_num(covered as i64);
+                        ui_log(b" off=");
+                        ui_log_num(screen_off as i64);
+                        ui_log(b"]\n");
+                    }
+                } else if panel_dirty {
+                    panel_dirty = false;
+                }
+                // LED first, then the engine. POWEROFF while the light is
+                // still up is the white flash this path is written to avoid.
+                if panel_applied == 0 && (!panel_powered_down || panel_reassert) {
+                    if panel_engine(fb_fd, false) {
+                        panel_powered_down = true;
+                        hold_light = false;
+                        aimed = false;
+                        panel_reassert = false;
+                        ui_log(b"wake: panel powered down\n");
+                    }
+                } else if panel_powered_down {
+                    panel_reassert = false;
+                }
+            } else {
+                // Lit. Power on if this UI slept the panel, or if a nap or a
+                // clock gap left the engine state unknown. POWERON is
+                // idempotent, so a resume PID 1 already finished is a no-op
+                // and the aim below is what puts the scanout back.
+                if panel_powered_down || panel_reassert || !aimed {
+                    let need_on = panel_powered_down || panel_reassert;
+                    if !need_on || panel_engine(fb_fd, true) {
+                        if need_on {
+                            panel_powered_down = false;
+                        }
+                        front = 0;
+                        let back = if pages > 1 { 1 } else { 0 };
+                        let aimed_ok = aim_scanout(fb_fd, &mut var, back, h);
+                        aimed = aimed_ok;
+                        shown_sec = -1;
+                        ui::invalidate_backdrop();
+                        ui_log(if aimed_ok {
+                            b"wake: panel on, scanout aimed\n"
+                        } else {
+                            b"wake: panel on, scanout aim failed\n"
+                        });
+                        // Resume does not keep the LED level. The panel is
+                        // white until the frame below lands, so hold the LED
+                        // off until then.
+                        hold_light = true;
+                        frame_before_light = true;
+                        light_after_frame = want;
+                        panel_applied = 0;
+                        if aimed_ok {
+                            panel_reassert = false;
+                        }
+                    } else {
+                        ui_log(b"wake: panel power on failed\n");
+                    }
+                }
+
+                // The first light after boot is the same case: the panel must
+                // not come up until the first frame has been committed.
+                if want != panel_applied && panel_applied < 0 && !hold_light {
+                    hold_light = true;
+                    frame_before_light = true;
+                    light_after_frame = want;
+                } else if hold_light {
+                    frame_before_light = true;
+                    light_after_frame = want;
+                }
+
+                if want != panel_applied && !hold_light {
+                    if write_int(b"/sys/class/leds/lcd-backlight/brightness\0", want) {
+                        panel_applied = want;
+                        panel_dirty = false;
+                        shown_sec = -1;
+                        ui_log(b"backlight ");
+                        ui_log_num(want);
+                        ui_log(b" [on=");
+                        ui_log_num(panel_on as i64);
+                        ui_log(b" shut=");
+                        ui_log_num(shut as i64);
+                        ui_log(b" covered=");
+                        ui_log_num(covered as i64);
+                        ui_log(b" off=");
+                        ui_log_num(screen_off as i64);
+                        ui_log(b"]\n");
+                    }
+                } else if panel_dirty {
                     panel_dirty = false;
                     shown_sec = -1;
-                    // Record it: after a "display is dark" report, the single
-                    // most useful fact is what the UI last asked the backlight
-                    // to be, and which latch asked for it. A bare "backlight 0"
-                    // still leaves the reader guessing, so name the flags.
-                    ui_log(b"backlight ");
-                    ui_log_num(want);
-                    ui_log(b" [on=");
-                    ui_log_num(panel_on as i64);
-                    ui_log(b" shut=");
-                    ui_log_num(shut as i64);
-                    ui_log(b" covered=");
-                    ui_log_num(covered as i64);
-                    ui_log(b" off=");
-                    ui_log_num(screen_off as i64);
-                    ui_log(b"]\n");
-                }
-                // A failed write is retried next pass rather than forgotten;
-                // that is the difference between a transient failure and a
-                // permanently dark panel.
-            } else if panel_dirty {
-                // The state changed but the level did not (dim at the same
-                // value). Nothing to do for the glass, but the frame should
-                // still be redrawn.
-                panel_dirty = false;
-                shown_sec = -1;
-            }
-
-            // Once the LED is down, stop the engine too. After the backlight,
-            // never before, or the panel loses its frame while still lit.
-            // `panel_reassert` covers the nap resume. PID 1 leaves a dark
-            // engine down, and a lit resume may have powered it back on.
-            // Re-issuing the ioctl that matches `want` makes the hardware
-            // match this process again.
-            if want == 0 && (!panel_powered_down || panel_reassert) {
-                if panel_engine(fb_fd, false) {
-                    panel_powered_down = true;
                 }
             }
-            // One re-assertion per gap is enough. A failed ioctl is not lost by
-            // clearing this: the matching `panel_powered_down` value is left
-            // unchanged on failure, so the next pass takes the same branch on
-            // the strength of the state variable alone.
-            panel_reassert = false;
         }
 
         // How often the phone's own numbers (pack voltage, capacity, signal) are
@@ -2417,6 +2571,10 @@ pub unsafe extern "C" fn _start() -> ! {
             cached.hour = (sod / 3600) as u64;
             cached.min = ((sod % 3600) / 60) as u64;
             cached.sec = (sod % 60) as u64;
+            let (year, month, day) = ui::civil_from_days(days);
+            cached.year = year;
+            cached.month = month;
+            cached.day = day;
             cached.bright =
                 read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
         }
@@ -2711,8 +2869,7 @@ pub unsafe extern "C" fn _start() -> ! {
                 0
             };
             if !flip_ok && !aimed {
-                aim_scanout(fb_fd, &mut var, back, h);
-                aimed = true;
+                aimed = aim_scanout(fb_fd, &mut var, back, h);
             }
             if flip_ok {
                 let _ = sys3(SYS_LSEEK, fb_fd as usize,
@@ -2723,6 +2880,18 @@ pub unsafe extern "C" fn _start() -> ! {
                               &mut ty as *mut u32 as usize);
                 if fr == 0 {
                     front = back;
+                    // The flip ioctl pans and then waits until the DBI frame
+                    // finishes. After the wake frame, that wait is the commit.
+                    frame_committed = true;
+                }
+                // The wake frame still sends the overlay trigger. Sleep-out can
+                // leave the flip returning before the glass has the new page,
+                // and the backlight stays down until this trigger returns 0.
+                // Later frames do not send it again: the flip already waited,
+                // and a second waited trigger paints the same page twice.
+                if hold_light {
+                    let tr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
+                    frame_committed = tr == 0;
                 }
             } else {
                 // The aimed page and page 0 both get this frame. The trigger
@@ -2734,9 +2903,42 @@ pub unsafe extern "C" fn _start() -> ! {
                     write_fd(fb_fd, core::slice::from_raw_parts(buf, page_bytes));
                     page += 1;
                 }
-                let _ = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
+                let tr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
+                frame_committed = tr == 0;
             }
             frames += 1;
+        }
+
+        // Sleep-out leaves the ST7789 white. The wake trigger returns success
+        // only after the frame has finished, so the light rises on a landed
+        // page. A timeout keeps the LED down and the next pass tries again.
+        if !lit {
+            hold_light = false;
+        } else if hold_light && light_after_frame != 0 {
+            if frame_committed {
+                if write_int(b"/sys/class/leds/lcd-backlight/brightness\0", light_after_frame) {
+                    panel_applied = light_after_frame;
+                    hold_light = false;
+                    ui_log(b"backlight ");
+                    ui_log_num(light_after_frame);
+                    ui_log(b" [on=");
+                    ui_log_num(panel_on as i64);
+                    ui_log(b" shut=");
+                    ui_log_num(shut as i64);
+                    ui_log(b" covered=");
+                    ui_log_num(covered as i64);
+                    ui_log(b" off=");
+                    ui_log_num(screen_off as i64);
+                    ui_log(b"]\n");
+                }
+            } else {
+                // Keep the LED down and ask the next pass for another frame.
+                shown_sec = -1;
+                if frames <= 2 {
+                    ui_log(b"wake: frame not committed, light held\n");
+                }
+            }
+            frame_before_light = false;
         }
 
         // --------------------------------------------------------- the lid
@@ -2902,7 +3104,13 @@ pub unsafe extern "C" fn _start() -> ! {
                     // backlight block further down, from state, so this only
                     // clears the latches -- there is no code path where a key
                     // sets a flag and nothing writes the glass.
-                    if dimmed || screen_off || !panel_on {
+                    //
+                    // The power key is excluded. Its handler decides wake versus
+                    // blank from `screen_off` and `panel_on`. Clearing
+                    // `screen_off` here first made a press after the idle timeout
+                    // look like a lit panel, so the handler blanked it again and
+                    // the glass stayed white from the sleep-out with no frame.
+                    if ev.code != 116 && (dimmed || screen_off || !panel_on) {
                         dimmed = false;
                         screen_off = false;
                         panel_dirty = true;
@@ -3148,7 +3356,9 @@ pub unsafe extern "C" fn _start() -> ! {
                                 panel_dirty = true;
                                 shown_sec = -1;
                             }
-                            // Side power: tap blanks, tap again restores.
+                            // Side power wakes a dark panel. It does not blank
+                            // one. Closing the flip is what turns the main
+                            // screen off.
                             116 => {
                                 if !panel_on || screen_off {
                                     panel_on = true;
@@ -3159,11 +3369,9 @@ pub unsafe extern "C" fn _start() -> ! {
                                     // already expired.
                                     last_key_ms = now_ms();
                                     dimmed = false;
-                                } else {
-                                    panel_on = false;
+                                    panel_dirty = true;
+                                    shown_sec = -1;
                                 }
-                                panel_dirty = true;
-                                shown_sec = -1;
                             }
                             // Up / down move the menu selection, and running off
                             // either end of the home list is the page change.

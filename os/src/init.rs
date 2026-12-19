@@ -135,6 +135,8 @@ const SYS_UMASK: usize = 60;
 const SYS_NANOSLEEP: usize = 162;
 const SYS_GETDENTS64: usize = 217;
 const SYS_CLOCK_GETTIME: usize = 263;
+/// clock_settime(2) on ARM EABI. Used to push network time into CLOCK_REALTIME.
+const SYS_CLOCK_SETTIME: usize = 262;
 const SYS_OPENAT: usize = 322;
 /// symlinkat(target, dirfd, linkpath) is **331** on ARM EABI, in the same block
 /// as openat/mkdirat/mknodat/linkat/readlinkat (322..334). 362 is pwritev there,
@@ -244,6 +246,12 @@ const MTKFB_TRIG_OVERLAY_OUT: usize = 0x4F01;
 // reported after the first armed standby.
 const MTKFB_POWEROFF: usize = 0x4F0D;
 const MTKFB_POWERON: usize = 0x4F0C;
+// _IOW('O', 101, unsigned long). POWERON rebuilds the panel and leaves the
+// scanout wherever the driver stopped. This handset has the flip ioctl, so
+// nothing else re-aims it. META_RESTORE with activate = 0 points the panel at
+// a page again. It clears that page, so the UI has to draw after it. Skipping
+// this after POWERON is the lit grey frozen screen.
+const MTKFB_META_RESTORE_SCREEN: usize = 0x4004_4F65;
 
 const WNOHANG: usize = 1;
 
@@ -807,6 +815,22 @@ fn exists(path: &[u8]) -> bool {
 /// mode 0000 where `open()` would be refused even though the node exists.
 fn exists_noopen(path: &[u8]) -> bool {
     unsafe { sys3(SYS_ACCESS, cstr(path) as usize, 0, 0) == 0 }
+}
+
+/// Signed decimal plus newline. Timezone offsets west of UTC are negative, and
+/// `write_num_file` clamps those to zero.
+fn write_signed_file(path: &[u8], v: i64) -> bool {
+    let mut buf = [0u8; 24];
+    let mut n = 0usize;
+    let mut x = v;
+    if x < 0 {
+        buf[0] = b'-';
+        n = 1;
+        x = -x;
+    }
+    n += fmt_u64(x as u64, &mut buf[n..]);
+    buf[n] = b'\n';
+    write_file_create(path, &buf[..n + 1])
 }
 
 /// Decimal number plus newline, created if absent.
@@ -1640,6 +1664,35 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     // and the body arrive as two log lines, and both are already in rild's log,
     // so this path never opens the AT port rild is reading.
     sms_from_log(msg);
+    // Network time arrives here, on the log line, at the moment rild prints it.
+    // Applying it later from the saved log would set the clock back to that
+    // earlier second.
+    //
+    // The token is the tag, not the body. rild logs tag `< +CTZEU` and body
+    // ` "-20",0,"2026/12/19,08:31:30" (...)`. The saved line joins those with
+    // `": "`, which is why a scan of `/tmp/logd.log` shows `+CTZEU:` even
+    // though `msg` itself never contains that text.
+    if find_bytes(tag, b"+CTZEU").is_some() || find_bytes(msg, b"+CTZEU:").is_some() {
+        let mut line = [0u8; 192];
+        let mut n = 0usize;
+        for &b in tag {
+            if n < line.len() {
+                line[n] = b;
+                n += 1;
+            }
+        }
+        if n < line.len() {
+            line[n] = b':';
+            n += 1;
+        }
+        for &b in msg {
+            if n < line.len() {
+                line[n] = b;
+                n += 1;
+            }
+        }
+        apply_ctzeu(&line[..n]);
+    }
 
     // A single broken socket in the modem agent reprints every few ms, and each
     // line costs a slow 115200-baud write. Collapse runs of the identical
@@ -1871,6 +1924,9 @@ fn ensure_dev_nodes() {
     // work and exits(-1) -- the silent 255 -- when it is missing.
     materialize_class(b"/sys/class/ccci_md_sta\0", 0o666);
     materialize_class(b"/sys/class/misc\0", 0o666);
+    // /dev/rtc0 is how the clock is written. since_epoch is read-only, and this
+    // kernel copies the system clock back to the RTC only while NTP is synced.
+    materialize_class(b"/sys/class/rtc\0", 0o666);
     // The sound card probes on its own ("card 0: mtsndcard" in
     // /proc/asound/cards), but devtmpfs is off, so none of its nodes exist and
     // the card cannot be opened at all. This is the call-audio path:
@@ -6737,6 +6793,11 @@ const RTC_EPOCH: &[u8] = b"/sys/class/rtc/rtc0/since_epoch\0";
 const RTC_ALARM: &[u8] = b"/sys/class/rtc/rtc0/wakealarm\0";
 /// The UI's "somebody is looking at this phone" marker. Presence, not contents.
 const AWAKE_FILE: &[u8] = b"/tmp/vx-awake\0";
+/// Nap-resume handoff for the UI. A generation, then `down` or `up`. The UI
+/// rebuilds when the generation changes, including when this side powers the
+/// panel after the UI has already drawn.
+const PANEL_MARK: &[u8] = b"/tmp/vx-panel\0";
+static mut PANEL_GEN: u32 = 0;
 const BACKLIGHT: &[u8] = b"/sys/class/leds/lcd-backlight/brightness\0";
 const CAPACITY: &[u8] = b"/sys/class/power_supply/battery/capacity\0";
 const VOLTAGE: &[u8] = b"/sys/class/power_supply/battery/voltage_now\0";
@@ -11196,7 +11257,7 @@ fn rtc_epoch() -> i64 {
 /// the kernel refused to suspend. The wakeup alarm is armed *before* the sleep
 /// and is not optional: it is what turns "the phone might never wake" into "the
 /// phone wakes within `secs` even if nothing else does".
-fn suspend_for(secs: i64, out: isize, log: isize, resume_display: bool) -> i64 {
+fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
     // Arm the alarm only after the display is down, not before.
     //
     // The order matters more than it looks. `alarmtimer_suspend()` in
@@ -11216,34 +11277,25 @@ fn suspend_for(secs: i64, out: isize, log: isize, resume_display: bool) -> i64 {
 
     let now = rtc_epoch();
     if now <= 0 {
-        // The nap never started. Put the engine back only when someone still
-        // needs the glass; a dark panel stays down and the UI owns the next on.
-        if resume_display {
-            display_power(true);
-        }
+        resume_display_after_nap();
         return -1;
     }
     let wake_at = now + secs;
     let _ = write_num_file(RTC_ALARM, 0);
     if !write_num_file(RTC_ALARM, wake_at) {
-        if resume_display {
-            display_power(true);
-        }
+        resume_display_after_nap();
         return -1;
     }
     let rc = write_bytes(SUSPEND_STATE, b"freeze\n");
     let after = rtc_epoch();
-    // A dark nap leaves the engine down. POWERON runs primary_display_resume(),
-    // and doing that on every backstop wake scans the framebuffer behind an
-    // unlit LED until the UI turns it off again. The UI powers the engine on,
-    // and re-aims the scanout, when a key, a call, or a text needs the screen.
-    // With no UI alive there is nobody to do that, so the caller asks for the
-    // resume here.
-    let back = if resume_display {
-        display_power(true)
-    } else {
-        true
-    };
+    // POWERON runs primary_display_resume(). The kernel's own display resume is
+    // a no-op, so skipping this leaves the panel wedged: grey glass, and the
+    // console stops answering even though the USB port stays enumerated.
+    // Measured on v414 after the first nap. POWERON alone is not enough:
+    // v415 powered the engine back on and the glass stayed grey, because the
+    // scanout was never re-aimed. resume_display_after_nap powers the panel on,
+    // aims it, and parks it again when the screen is still dark.
+    let back = resume_display_after_nap();
     let _ = write_num_file(RTC_ALARM, 0);
     // The display power-down is supposed to be immediate. If it is not, it is
     // eating the nap before the SoC ever sleeps -- on a 300 s nap, 18 s of
@@ -11284,6 +11336,15 @@ fn suspend_for(secs: i64, out: isize, log: isize, resume_display: bool) -> i64 {
 /// Returns whether the kernel accepted it. Both directions are guarded inside
 /// the driver (`already sleep, skip` / `still in POWERON`), so calling one that
 /// is already applied is harmless -- which is why a failed open is not fatal.
+/// A failed suspend or resume is returned to the caller. POWERON used to
+/// report success even when resume failed, and a nap could then park a panel
+/// that never woke.
+///
+/// A successful POWERON is followed by META_RESTORE_SCREEN on the same fd.
+/// The flip ioctl does not re-aim this panel, and POWERON without that re-aim
+/// comes back lit, grey, and frozen. The aim result is part of the power-on:
+/// a restore that does not finish leaves the cleared page, and the caller has
+/// to see that failure.
 fn display_power(on: bool) -> bool {
     let fd = unsafe { open(b"/dev/graphics/fb0\0", O_RDWR, 0) };
     if fd < 0 {
@@ -11291,8 +11352,98 @@ fn display_power(on: bool) -> bool {
     }
     let cmd = if on { MTKFB_POWERON } else { MTKFB_POWEROFF };
     let r = unsafe { sys3(SYS_IOCTL, fd as usize, cmd, 0) };
+    let aimed = if on && r >= 0 { aim_scanout(fd) } else { true };
     unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
-    r >= 0
+    r >= 0 && aimed
+}
+
+/// Point the panel at page 1 and clear it.
+///
+/// Same contract as the UI: `activate = 0`, `yoffset = page * yres`. Page 1
+/// when the framebuffer has more than one page, otherwise page 0.
+fn aim_scanout(fd: isize) -> bool {
+    let mut var = FbVar {
+        xres: 0,
+        yres: 0,
+        xres_virtual: 0,
+        yres_virtual: 0,
+        xoffset: 0,
+        yoffset: 0,
+        bits_per_pixel: 0,
+        rest: [0; 40],
+    };
+    let rv = unsafe {
+        sys3(
+            SYS_IOCTL,
+            fd as usize,
+            FBIOGET_VSCREENINFO,
+            &mut var as *mut _ as usize,
+        )
+    };
+    if rv < 0 || var.yres == 0 {
+        return false;
+    }
+    let pages = var.yres_virtual / var.yres;
+    let page = if pages > 1 { 1 } else { 0 };
+    var.yoffset = page * var.yres;
+    // activate is rest[14]: grayscale, four 3-word bitfields, then nonstd.
+    var.rest[14] = 0;
+    let aimed = unsafe {
+        sys3(
+            SYS_IOCTL,
+            fd as usize,
+            MTKFB_META_RESTORE_SCREEN,
+            &mut var as *mut _ as usize,
+        )
+    };
+    aimed == 0
+}
+
+/// Bring the panel back after a nap, then park it if nobody is looking.
+///
+/// The kernel display resume is a no-op, so POWERON has to run here or the
+/// console wedges. POWERON resets the DBI path and runs the panel resume,
+/// which replays the boot init table so tearing and RAMWR are back. Config
+/// writes the stock pixel word 0x81A after that reset, and the frame wait
+/// returns only once the transfer has finished. The aim clears a page. The
+/// UI is the side that draws, and a dark screen does not paint, so leaving
+/// the engine up would keep scanning that cleared page until the next nap.
+/// The park below is the battery half: a dark nap resume powers the panel
+/// just long enough to bring the console back, then powers it down again.
+///
+/// Order: power on and aim, then park if `/tmp/vx-awake` is absent, then publish
+/// the generation. The UI treats a new generation as a rebuild. If a key lights
+/// the screen while this runs, the UI powers the panel on again, draws, and
+/// triggers. If this power-on lands after that draw, the new generation makes
+/// the UI rebuild once more, so the cleared page is not the last frame.
+fn resume_display_after_nap() -> bool {
+    let on = display_power(true);
+    let dark = !exists(AWAKE_FILE);
+    if dark {
+        // Park only after the resume power-on. A dark scanout is the awake
+        // drain this park removes: the LED is already off, and the engine
+        // would otherwise keep reading the framebuffer until the next suspend.
+        let _ = display_power(false);
+    }
+    publish_panel_mark(dark);
+    on
+}
+
+/// Tell the UI which nap resume this is, and whether the panel was parked.
+fn publish_panel_mark(down: bool) {
+    let gen = unsafe {
+        PANEL_GEN = PANEL_GEN.wrapping_add(1);
+        PANEL_GEN
+    };
+    let mut buf = [0u8; 24];
+    let n = fmt_u64(gen as u64, &mut buf);
+    if n + 6 >= buf.len() {
+        return;
+    }
+    buf[n] = b' ';
+    let tag: &[u8] = if down { b"down\n" } else { b"up\n" };
+    buf[n + 1..n + 1 + tag.len()].copy_from_slice(tag);
+    let _ = write_file_create(PANEL_MARK, &buf[..n + 1 + tag.len()]);
 }
 
 // --- Reading files off the phone ---------------------------------------------
@@ -24342,6 +24493,196 @@ unsafe fn at_exchange_budget(
 /// `modem::DIRECT` so the UI labels it "AT: TTY C0".
 const MODEM_VAR_TTY: i32 = -5;
 
+/// Days since 1970-01-01 for a civil UTC date. Howard Hinnant's algorithm.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_u(buf: &[u8], i: &mut usize, digits: usize) -> Option<i64> {
+    let mut v = 0i64;
+    let mut n = 0usize;
+    while n < digits && *i < buf.len() && buf[*i].is_ascii_digit() {
+        v = v * 10 + (buf[*i] - b'0') as i64;
+        *i += 1;
+        n += 1;
+    }
+    if n == digits {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+/// Apply one `+CTZEU` line from rild's log.
+///
+/// The modem already knows the time. Stock Android logged
+/// `+CTZEU: "-20",0,"2026/11/24,04:29:55"`: the quoted offset is in quarter
+/// hours, so -20 is UTC-5, and the timestamp is UTC. Vortex never read that
+/// line, `/data` is tmpfs, and `rtc0/since_epoch` is read-only, so a wrong RTC
+/// stayed wrong across every reboot. This is the correction, and it does not
+/// open an AT port: rild owns those, and the line is already in `/tmp/logd.log`.
+fn apply_ctzeu(line: &[u8]) {
+    let Some(at) = find_bytes(line, b"+CTZEU:") else {
+        return;
+    };
+    let mut i = at + 7;
+    while i < line.len() && (line[i] == b' ' || line[i] == b'"') {
+        i += 1;
+    }
+    let neg = i < line.len() && line[i] == b'-';
+    if neg {
+        i += 1;
+    }
+    let mut quarters = 0i64;
+    let mut any = false;
+    while i < line.len() && line[i].is_ascii_digit() {
+        quarters = quarters * 10 + (line[i] - b'0') as i64;
+        any = true;
+        i += 1;
+    }
+    if !any || quarters > 96 {
+        return;
+    }
+    if neg {
+        quarters = -quarters;
+    }
+    // The live line is `+CTZEU: "-20",0,"2026/12/19,08:15:15"`. The quote right
+    // after the offset closes that field. The timestamp is the later quoted
+    // `YYYY/`, so the scan keeps going until that quote.
+    let mut found_stamp = false;
+    while i < line.len() {
+        if line[i] == b'"'
+            && i + 5 < line.len()
+            && line[i + 1].is_ascii_digit()
+            && line[i + 2].is_ascii_digit()
+            && line[i + 3].is_ascii_digit()
+            && line[i + 4].is_ascii_digit()
+            && line[i + 5] == b'/'
+        {
+            i += 1;
+            found_stamp = true;
+            break;
+        }
+        i += 1;
+    }
+    if !found_stamp {
+        return;
+    }
+    let Some(year) = parse_u(line, &mut i, 4) else {
+        return;
+    };
+    if i >= line.len() || line[i] != b'/' {
+        return;
+    }
+    i += 1;
+    let Some(month) = parse_u(line, &mut i, 2) else {
+        return;
+    };
+    if i >= line.len() || line[i] != b'/' {
+        return;
+    }
+    i += 1;
+    let Some(day) = parse_u(line, &mut i, 2) else {
+        return;
+    };
+    if i >= line.len() || line[i] != b',' {
+        return;
+    }
+    i += 1;
+    let Some(hour) = parse_u(line, &mut i, 2) else {
+        return;
+    };
+    if i >= line.len() || line[i] != b':' {
+        return;
+    }
+    i += 1;
+    let Some(min) = parse_u(line, &mut i, 2) else {
+        return;
+    };
+    if i >= line.len() || line[i] != b':' {
+        return;
+    }
+    i += 1;
+    let Some(sec) = parse_u(line, &mut i, 2) else {
+        return;
+    };
+    if !(2024..=2037).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || min > 59
+        || sec > 60
+    {
+        return;
+    }
+    let epoch = days_from_civil(year, month, day) * 86400 + hour * 3600 + min * 60 + sec;
+    let tz_min = quarters * 15;
+    mkdir(b"/mnt/vendor/nvdata/vortex\0");
+    write_signed_file(b"/tmp/vx-tz\0", tz_min);
+    write_signed_file(b"/mnt/vendor/nvdata/vortex/tz\0", tz_min);
+
+    let mut now_ts = [0i32; 2];
+    let _ = unsafe { sys3(SYS_CLOCK_GETTIME, 0, now_ts.as_mut_ptr() as usize, 0) };
+    let drift = (now_ts[0] as i64 - epoch).abs();
+    if drift <= 2 {
+        return;
+    }
+    let set_ts = [epoch as i32, 0i32];
+    let _ = unsafe { sys3(SYS_CLOCK_SETTIME, 0, set_ts.as_ptr() as usize, 0) };
+    let rtc_ok = set_rtc(year, month, day, hour, min, sec);
+    write_num_file(b"/mnt/vendor/nvdata/vortex/epoch\0", epoch);
+
+    let mut msg = [0u8; 96];
+    let mut k = 0usize;
+    let head = if rtc_ok {
+        b"vortex-init: clock set from network\n".as_slice()
+    } else {
+        b"vortex-init: clock set from network, rtc write failed\n".as_slice()
+    };
+    for &b in head {
+        if k < msg.len() {
+            msg[k] = b;
+            k += 1;
+        }
+    }
+    unsafe {
+        let fd = open(b"/tmp/vortex-init.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
+        if fd >= 0 {
+            write_fd(fd, &msg[..k]);
+            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        }
+    }
+}
+
+/// Write UTC to the PMIC RTC. `since_epoch` cannot do this: the sysfs node is
+/// read-only, so the old UI write returned success to nobody and the next boot
+/// reloaded the previous RTC value.
+fn set_rtc(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> bool {
+    if !exists_noopen(b"/dev/rtc0\0") {
+        materialize_class(b"/sys/class/rtc\0", 0o666);
+    }
+    let fd = unsafe { open(b"/dev/rtc0\0", O_RDWR, 0) };
+    if fd < 0 {
+        return false;
+    }
+    let mut tm = [0i32; 9];
+    tm[0] = sec as i32;
+    tm[1] = min as i32;
+    tm[2] = hour as i32;
+    tm[3] = day as i32;
+    tm[4] = (month - 1) as i32;
+    tm[5] = (year - 1900) as i32;
+    let rc = unsafe { sys3(SYS_IOCTL, fd as usize, 0x4024_700a, tm.as_mut_ptr() as usize) };
+    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    rc == 0
+}
+
 /// Parse up to `out.len()` integers that follow `tag`.
 fn ints_after(hay: &[u8], tag: &[u8], out: &mut [i32]) -> usize {
     let start = match find_bytes(hay, tag) {
@@ -28872,13 +29213,7 @@ pub unsafe extern "C" fn _start() -> ! {
             };
             let nap = if budget > nap_cap { nap_cap } else { budget };
             if nap > 1 {
-                // Leave the engine down when the UI is alive and the glass was
-                // dark. A lit panel, or a boot with no UI, still gets POWERON
-                // here so the resume is not waiting on a process that is gone.
-                let resume_display = unsafe { UI_PID } <= 0
-                    || exists(AWAKE_FILE)
-                    || call_live();
-                let slept = suspend_for(nap, out, log, resume_display);
+                let slept = suspend_for(nap, out, log);
                 write_str(WAKE_LOCK, "vx-init\n");
                 // The modem can rebuild ccmni across a suspend, and IMS has
                 // nowhere to bind until the address is back. data_keep is the

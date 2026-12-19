@@ -233,7 +233,7 @@ index 11286d824..3810c0b3e 100644
  		module = DISP_MODULE_UNKNOWN;
  		reg_val = 0;
 diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
-index 0ae09fcf6..3920fabb3 100644
+index 0ae09fcf6..df4a14a0e 100644
 --- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
 +++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_manager.h
 @@ -51,6 +51,14 @@ enum DDP_IRQ_BIT {
@@ -251,6 +251,14 @@ index 0ae09fcf6..3920fabb3 100644
  	DDP_IRQ_MUTEX0_SOF = MAKE_DDP_IRQ_BIT(DISP_MODULE_MUTEX, 0),
  	DDP_IRQ_MUTEX1_SOF = MAKE_DDP_IRQ_BIT(DISP_MODULE_MUTEX, 1),
  
+@@ -68,6 +76,7 @@ enum DDP_IRQ_BIT {
+  * lowpower...
+  */
+ void dpmgr_set_power_state(unsigned int state);
++unsigned int dpmgr_get_power_state(void);
+ 
+ /* Init ddp manager, now only register irq handler to ddp_irq.c
+  * return 0 if ok or -1 if fail.
 diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c
 index 06ca0dd60..9d40c4448 100644
 --- a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_mutex.c
@@ -322,7 +330,7 @@ index 8be34d686..d11abcce3 100644
  };
  
 diff --git a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
-index a7317cd0f..64a1d18b4 100644
+index a7317cd0f..8bb619859 100644
 --- a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
 +++ b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
 @@ -278,6 +278,74 @@ int mtkfb_set_backlight_level(unsigned int level)
@@ -400,7 +408,59 @@ index a7317cd0f..64a1d18b4 100644
  int mtkfb_set_backlight_mode(unsigned int mode)
  {
  	MTKFB_FUNC();
-@@ -1465,6 +1533,27 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
+@@ -1166,9 +1234,20 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
+ 		}
+ 
+ 		DISPDBG("[FB Driver] enter MTKFB_POWEROFF\n");
++		/*
++		 * Dark time still powers the panel down. Suspend sends the
++		 * panel sleep commands only when the power mode is FB_SUSPEND.
++		 * The blank path sets that mode; this ioctl used to call
++		 * suspend directly and leave the mode unchanged. Set it here
++		 * so sleep-in runs, TE stops, and the later resume is allowed
++		 * to wake the panel again.
++		 */
++		primary_display_set_power_mode(FB_SUSPEND);
+ 		ret = primary_display_suspend();
+-		if (ret < 0)
++		if (ret < 0) {
+ 			DISPERR("primary display suspend failed\n");
++			return ret;
++		}
+ 		DISPDBG("[FB Driver] leave MTKFB_POWEROFF\n");
+ 
+ 		is_early_suspended = TRUE; /* no care */
+@@ -1178,12 +1257,27 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
+ 	case MTKFB_POWERON:
+ 	{
+ 		MTKFB_FUNC();
+-		if (primary_display_is_alive()) {
++		if (primary_display_is_alive() &&
++		    primary_display_get_lcm_power_state() == LCM_ON) {
+ 			DISPERR("[FB Driver] is still in MTKFB_POWERON!!!\n");
+ 			return r;
+ 		}
+ 		DISPDBG("[FB Driver] enter MTKFB_POWERON\n");
+-		primary_display_resume();
++		/*
++		 * POWEROFF leaves the panel in sleep-in and the mode at
++		 * FB_SUSPEND. Resume wakes the panel from its power state,
++		 * and this assignment records FB_RESUME before that wake so
++		 * the mode matches a lit panel. The wake itself is sleep-out,
++		 * the init table, TEON, display-on and RAMWR. Without it TE
++		 * stays low, the frame wait times out, and the glass stays
++		 * black with the backlight held down.
++		 */
++		primary_display_set_power_mode(FB_RESUME);
++		ret = primary_display_resume();
++		if (ret) {
++			DISPERR("primary display resume failed\n");
++			return ret < 0 ? ret : -EIO;
++		}
+ 		DISPDBG("[FB Driver] leave MTKFB_POWERON\n");
+ 		is_early_suspended = FALSE; /* no care */
+ 		return r;
+@@ -1465,12 +1559,36 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
  		return r;
  	}
  
@@ -428,11 +488,46 @@ index a7317cd0f..64a1d18b4 100644
  	case MTKFB_TRIG_OVERLAY_OUT:
  	{
  		DISPMSG("%s():MTKFB_TRIG_OVERLAY_OUT\n",
+ 				__func__);
+-		primary_display_trigger(1, NULL, 0);
+-		return 0;
++		/* Return the trigger result. The UI raises the backlight only
++		 * when this ioctl succeeds, so a frame that never left the
++		 * DBI engine cannot be treated as committed.
++		 */
++		return primary_display_trigger(1, NULL, 0);
+ 	}
+ 
+ 	case MTKFB_META_RESTORE_SCREEN:
+@@ -2607,6 +2725,11 @@ static void mtkfb_shutdown(struct device *pdev)
+ 		MTKFB_LOG("mtkfb has been power off\n");
+ 		return;
+ 	}
++	/* Suspend sleeps the panel only in FB_SUSPEND. Boot leaves the
++	 * mode at FB_RESUME, so shutdown has to set the mode or the panel
++	 * stays out of sleep while the display clocks go off.
++	 */
++	primary_display_set_power_mode(FB_SUSPEND);
+ 	primary_display_suspend();
+ 	MTKFB_LOG("[FB Driver] leave mtkfb_shutdown\n");
+ }
 diff --git a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
-index ebe079d25..1201d7215 100644
+index ebe079d25..aa3523839 100644
 --- a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
 +++ b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
-@@ -953,6 +953,8 @@ enum DISP_MODULE_ENUM _get_dst_module_by_lcm(struct disp_lcm_handle *plcm)
+@@ -68,6 +68,11 @@
+ #include "ddp_reg.h"
+ #include "mtk_disp_mgr.h"
+ #include "ddp_dsi.h"
++/* Frame-done wait. Declared here so this file does not pull in the
++ * DBI header's UINT macros.
++ */
++extern void ddp_dbi_arm_frame_done(void);
++extern int ddp_dbi_wait_frame_done(unsigned int timeout_ms);
+ #include "m4u.h"
+ #include "mtkfb_console.h"
+ #if defined(CONFIG_MTK_LEGACY)
+@@ -953,6 +958,8 @@ enum DISP_MODULE_ENUM _get_dst_module_by_lcm(struct disp_lcm_handle *plcm)
  
  	} else if (plcm->params->type == LCM_TYPE_DPI) {
  		return DISP_MODULE_DPI;
@@ -441,7 +536,7 @@ index ebe079d25..1201d7215 100644
  	}
  	DISPERR("can't find primary path dst module\n");
  	return DISP_MODULE_UNKNOWN;
-@@ -1345,9 +1347,11 @@ static void _cmdq_build_trigger_loop(void)
+@@ -1345,9 +1352,11 @@ static void _cmdq_build_trigger_loop(void)
  
  		ret = cmdqRecWait(pgc->cmdq_handle_trigger,
  				  CMDQ_EVENT_DISP_RDMA0_EOF);
@@ -456,7 +551,39 @@ index ebe079d25..1201d7215 100644
  
  		/*
  		 * DSI is not idle right after RDMA frame done,
-@@ -2398,6 +2402,11 @@ static int _build_path_direct_link(void)
+@@ -1524,13 +1533,20 @@ static void _cmdq_reset_config_handle(void)
+ 	dprec_event_op(DPREC_EVENT_CMDQ_RESET);
+ }
+ 
+-static void _cmdq_flush_config_handle(int blocking, CmdqAsyncFlushCB callback,
++static int _cmdq_flush_config_handle(int blocking, CmdqAsyncFlushCB callback,
+ 				      unsigned int userdata)
+ {
++	int ret = 0;
++
+ 	dprec_logger_start(DPREC_LOGGER_PRIMARY_CMDQ_FLUSH, blocking,
+ 			   (unsigned long)callback);
+ 	if (blocking) {
+-		cmdqRecFlush(pgc->cmdq_handle_config);
++		/*
++		 * A timed-out flush means the frame did not finish. Callers
++		 * that present a wake frame have to see that error, or the
++		 * UI lights a panel whose memory is still the sleep-out white.
++		 */
++		ret = cmdqRecFlush(pgc->cmdq_handle_config);
+ 	} else {
+ 		if (callback)
+ 			cmdqRecFlushAsyncCallback(pgc->cmdq_handle_config,
+@@ -1544,6 +1560,8 @@ static void _cmdq_flush_config_handle(int blocking, CmdqAsyncFlushCB callback,
+ 
+ 	if (dprec_option_enabled())
+ 		cmdqRecDumpCommand(pgc->cmdq_handle_config);
++
++	return ret;
+ }
+ 
+ static void _cmdq_flush_config_handle_mira(void *handle, int blocking)
+@@ -2398,6 +2416,11 @@ static int _build_path_direct_link(void)
  	}
  	dpmgr_set_lcm_utils(pgc->dpmgr_handle, pgc->plcm->drv);
  
@@ -468,7 +595,60 @@ index ebe079d25..1201d7215 100644
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE);
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_START);
-@@ -3473,6 +3482,8 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+@@ -2487,7 +2510,8 @@ static int _convert_disp_input_to_ovl(struct OVL_CONFIG_STRUCT *dst,
+ int _trigger_display_interface(int blocking, void *callback,
+ 			       unsigned int userdata)
+ {
+-	int ret;
++	int ret = 0;
++	int dbi_frame = 0;
+ 
+ 	if (_should_wait_path_idle()) {
+ 		ret = dpmgr_wait_event_timeout(pgc->dpmgr_handle,
+@@ -2529,8 +2553,19 @@ int _trigger_display_interface(int blocking, void *callback,
+ 	if (_should_set_cmdq_dirty())
+ 		_cmdq_set_config_handle_dirty();
+ 
+-	if (_should_flush_cmdq_config_handle())
+-		_cmdq_flush_config_handle(blocking, callback, userdata);
++	if (_should_flush_cmdq_config_handle()) {
++		/*
++		 * Arm before the flush. The frame can finish while the
++		 * config packet is still returning, and a wait armed after
++		 * that would miss the COMPLETED pulse.
++		 */
++		if (blocking &&
++		    _get_dst_module_by_lcm(pgc->plcm) == DISP_MODULE_DBI) {
++			ddp_dbi_arm_frame_done();
++			dbi_frame = 1;
++		}
++		ret = _cmdq_flush_config_handle(blocking, callback, userdata);
++	}
+ 
+ 	if (_should_reset_cmdq_config_handle())
+ 		_cmdq_reset_config_handle();
+@@ -2548,7 +2583,19 @@ int _trigger_display_interface(int blocking, void *callback,
+ 				      pgc->cmdq_handle_config,
+ 				      CMDQ_DSI_LFR_MODE, 0);
+ 
+-	return 0;
++	/*
++	 * The flush returns when the config packet is accepted. STREAM_EOF
++	 * is still set from the trigger-loop start, and the wait above only
++	 * checks that token. The loop clears the token after the TE wait, so
++	 * a frame that never starts still looks finished and the UI raises
++	 * the backlight onto the white sleep-out page. Wait until this DBI
++	 * transfer has actually finished. A timeout is returned to the
++	 * ioctl, the light stays down, and the next pass retries.
++	 */
++	if (dbi_frame && ret == 0)
++		ret = ddp_dbi_wait_frame_done(1000);
++
++	return ret;
+ }
+ 
+ int _trigger_ovl_to_memory(disp_path_handle disp_handle,
+@@ -3473,6 +3520,8 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
  				  primary_display_is_video_mode());
  	dpmgr_path_ioctl(pgc->dpmgr_handle, pgc->cmdq_handle_config,
  			 DDP_DSI_SW_INIT, &(pgc->plcm->params->dsi));
@@ -477,7 +657,7 @@ index ebe079d25..1201d7215 100644
  
  	primary_display_power_control(1);
  	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL)
-@@ -3537,6 +3548,15 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+@@ -3537,6 +3586,15 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
  			data_config->lcm_bpp = 16;
  		if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
  			data_config->lcm_bpp = 18;
@@ -493,7 +673,90 @@ index ebe079d25..1201d7215 100644
  	}
  
  	data_config->fps = lcm_fps;
-@@ -4459,6 +4479,16 @@ int primary_display_resume(void)
+@@ -3568,8 +3626,14 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+ 
+ 		ret = disp_lcm_init(pgc->plcm, 1);
+ 	}
+-	if (!ret)
++	if (!ret) {
+ 		primary_display_set_lcm_power_state_nolock(LCM_ON);
++		/* The panel is on after boot. Record that, so the first
++		 * POWEROFF is the transition into FB_SUSPEND rather than a
++		 * mode that was never updated from its zero value.
++		 */
++		primary_display_set_power_mode_nolock(FB_RESUME);
++	}
+ 	DISPMSG("state 6\n");
+ 	DISPCHECK("%s: dpmgr_path_start\n", __func__);
+ 	/*
+@@ -4359,7 +4423,49 @@ int primary_display_resume(void)
+ 
+ 	_primary_path_lock(__func__);
+ 	if (pgc->state == DISP_ALIVE) {
+-		DISPCHECK("primary display path is already resume, skip\n");
++		/*
++		 * A resume that rebuilt the DBI path and then skipped the
++		 * panel wake still marks the display alive. The panel stays
++		 * in sleep-in, TE stays low, and the next POWERON used to
++		 * return here without waking it. If the panel is off, finish
++		 * that wake instead of treating the path as already resumed.
++		 */
++		if (primary_display_get_lcm_power_state_nolock() != LCM_ON &&
++		    pgc->plcm != NULL) {
++			DISPCHECK("[POWER]alive but panel off, waking lcm\n");
++			/*
++			 * Panel commands need the DBI clocks. The normal wake
++			 * powers the path before resume. This recovery can run
++			 * while the display is marked alive, and the clocks
++			 * may already be off. Power the path only when it is
++			 * off: a second enable asserts, and the matching
++			 * power-down would then leave the clocks on.
++			 */
++			if (!dpmgr_get_power_state()) {
++				struct disp_ddp_path_config *data_config;
++
++				primary_display_power_control(1);
++				dpmgr_path_reset(pgc->dpmgr_handle,
++						 CMDQ_DISABLE);
++				data_config = dpmgr_path_get_last_config(
++					pgc->dpmgr_handle);
++				if (data_config) {
++					data_config->dst_dirty = 1;
++					dpmgr_path_config(pgc->dpmgr_handle,
++							  data_config, NULL);
++					data_config->dst_dirty = 0;
++				}
++			}
++			if (primary_display_get_lcm_power_state_nolock() !=
++			    LCM_ON_LOW_POWER)
++				disp_lcm_resume(pgc->plcm);
++			else
++				disp_lcm_aod(pgc->plcm, 0);
++			primary_display_set_lcm_power_state_nolock(LCM_ON);
++			primary_display_set_power_mode_nolock(FB_RESUME);
++		} else {
++			DISPCHECK("primary display path is already resume, skip\n");
++		}
+ 		goto done;
+ 	}
+ 	mmprofile_log_ex(ddp_mmp_get_events()->primary_resume,
+@@ -4394,6 +4500,15 @@ int primary_display_resume(void)
+ 
+ 	DISPCHECK("dpmanager path power on[end]\n");
+ 
++	/*
++	 * Dark time already powered this path off, which is the battery
++	 * saving. Resume turns the clocks back on, then this reset clears
++	 * the DBI registers, including SIF_PIX_CON. The config that follows
++	 * has to write the full stock pixel word 0x81A. The old masked
++	 * update kept bits 3 and 11 only when the reset had left them set.
++	 * Boot never takes this reset, which is why the first bring-up
++	 * showed the UI and the wake stayed on the sleep-out white page.
++	 */
+ 	DISPINFO("dpmanager path reset[begin]\n");
+ 	dpmgr_path_reset(pgc->dpmgr_handle, CMDQ_DISABLE);
+ 	DISPINFO("dpmanager path reset[end]\n");
+@@ -4459,6 +4574,16 @@ int primary_display_resume(void)
  				data_config->lcm_bpp = 16;
  			if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
  				data_config->lcm_bpp = 18;
@@ -510,7 +773,48 @@ index ebe079d25..1201d7215 100644
  		}
  
  		data_config->fps = pgc->lcm_fps;
-@@ -4627,6 +4657,10 @@ int primary_display_resume(void)
+@@ -4519,19 +4644,28 @@ int primary_display_resume(void)
+ 			primary_display_set_lcm_power_state_nolock(
+ 				LCM_ON_LOW_POWER);
+ 		}
+-	} else if (primary_display_get_power_mode_nolock() == FB_RESUME) {
+-		if (primary_display_get_lcm_power_state_nolock() != LCM_ON) {
+-			DISPDBG("[POWER]lcm resume[begin]\n");
+-			if (primary_display_get_lcm_power_state_nolock() !=
+-			    LCM_ON_LOW_POWER) {
+-				disp_lcm_resume(pgc->plcm);
+-			} else {
+-				disp_lcm_aod(pgc->plcm, 0);
+-				skip_update = 1;
+-			}
+-			DISPCHECK("[POWER]lcm resume[end]\n");
+-			primary_display_set_lcm_power_state_nolock(LCM_ON);
++	} else if (primary_display_get_lcm_power_state_nolock() != LCM_ON) {
++		/*
++		 * Suspend sleeps the panel and records LCM_OFF. Resume has to
++		 * wake that panel. The old gate also required FB_RESUME, and
++		 * POWERON used to leave the mode at FB_SUSPEND, so sleep-out,
++		 * the init table, TEON, display-on and RAMWR never ran. TE
++		 * stayed low and the frame never landed. The panel power state
++		 * is the fact that matters: if the panel is off, wake it, then
++		 * record FB_RESUME so the black frame below is allowed to run.
++		 * DOZE is handled above and keeps its low-power path.
++		 */
++		DISPDBG("[POWER]lcm resume[begin]\n");
++		if (primary_display_get_lcm_power_state_nolock() !=
++		    LCM_ON_LOW_POWER) {
++			disp_lcm_resume(pgc->plcm);
++		} else {
++			disp_lcm_aod(pgc->plcm, 0);
++			skip_update = 1;
+ 		}
++		DISPCHECK("[POWER]lcm resume[end]\n");
++		primary_display_set_lcm_power_state_nolock(LCM_ON);
++		primary_display_set_power_mode_nolock(FB_RESUME);
+ 	}
+ 
+ 	mmprofile_log_ex(ddp_mmp_get_events()->primary_resume,
+@@ -4627,6 +4761,10 @@ int primary_display_resume(void)
  		dpmgr_map_event_to_irq(pgc->dpmgr_handle,
  				       DISP_PATH_EVENT_IF_VSYNC,
  				       DDP_IRQ_DSI0_EXT_TE);
@@ -521,12 +825,21 @@ index ebe079d25..1201d7215 100644
  		dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
  
  		if (primary_display_get_power_mode_nolock() == FB_RESUME &&
+@@ -4831,7 +4969,7 @@ static int primary_display_trigger_nolock(int blocking, void *callback,
+ 
+ 	if (pgc->session_mode == DISP_SESSION_DIRECT_LINK_MODE ||
+ 	    pgc->session_mode == DISP_SESSION_RDMA_MODE) {
+-		_trigger_display_interface(blocking,
++		ret = _trigger_display_interface(blocking,
+ 					   _ovl_fence_release_callback,
+ 					   DISP_SESSION_DIRECT_LINK_MODE);
+ 	} else if (pgc->session_mode == DISP_SESSION_DIRECT_LINK_MIRROR_MODE) {
 diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c
 new file mode 100644
-index 000000000..ef21ada57
+index 000000000..c16183bfa
 --- /dev/null
 +++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,845 @@
 +/*
 + * Copyright (C) 2015 MediaTek Inc.
 + *
@@ -543,6 +856,8 @@ index 000000000..ef21ada57
 +#define LOG_TAG "DBI"
 +
 +#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/jiffies.h>
 +#include <linux/time.h>
 +#include <linux/string.h>
 +#include <linux/mutex.h>
@@ -561,6 +876,8 @@ index 000000000..ef21ada57
 +#include "ddp_dump.h"
 +#include "ddp_irq.h"
 +#include "ddp_dbi.h"
++#include "cmdq_record.h"
++#include "cmdq_helper_ext.h"
 +#include "ddp_log.h"
 +#include "ddp_mmp.h"
 +#include "disp_helper.h"
@@ -669,8 +986,19 @@ index 000000000..ef21ada57
 +	struct DBI_REG_INTERRUPT status;	/* = DBI_REG->INT_STATUS; */
 +
 +	status = *(struct DBI_REG_INTERRUPT *) (&param);
-+	if (status.COMPLETED)
++	if (status.COMPLETED) {
 +		_set_condition_and_wake_up(&(_dbi_context._lcd_wait_queue));
++	}
++
++	/*
++	 * This panel has no GCE TE event of its own. DSI waits on the
++	 * hardware dsi0_te_event; the DBI pulse arrives only as this
++	 * interrupt. The trigger loop waits on USER_1, so each TE pulse
++	 * has to set that token. Sleep-in holds the TE pin low, which is
++	 * why resume turns TEON back on before the first frame.
++	 */
++	if (status.TE)
++		cmdqCoreSetEvent(CMDQ_SYNC_TOKEN_USER_1);
 +
 +}
 +
@@ -1028,10 +1356,32 @@ index 000000000..ef21ada57
 +			break;
 +		}
 +		/*
-+		 * Only the two fields set above. The shipped kernel leaves
-+		 * 0x81A here; bits 3 and 11 are undocumented, so keep them.
++		 * Stock leaves SIF_PIX_CON at 0x81A. This panel programs
++		 * SIF0_2PIN_SIZE = 2 and SIF0_PIX_2PIN = 1, which is 0x012.
++		 * The shipped word also sets the reserved bits rsv_3 and
++		 * rsv_11, so 0x808 | 0x012 = 0x81A.
++		 *
++		 * The previous update used mask 0x17. That mask writes the
++		 * two named fields and leaves bits 3 and 11 unchanged, so
++		 * they survive only when the register already holds them.
++		 * Boot is that case: LK stored 0x81A, and a masked write
++		 * keeps it. Dark time still powers the panel down for
++		 * battery life. POWERON turns the DBI clocks back on and
++		 * resume calls dpmgr_path_reset, which pulses DBI RESET and
++		 * clears this register to 0. The masked write then lands
++		 * 0x012. Panel commands still reach the glass, so sleep-out
++		 * turns the panel white, and the pixel stream does not land
++		 * in GRAM.
++		 *
++		 * Resume config runs with dst_dirty set, after the reset and
++		 * after the clocks are on, and that config is a CPU write.
++		 * Write the whole stock word so the wake path matches boot.
++		 * The write is one register per config. Dark time still
++		 * powers the panel and the DBI clocks down.
 +		 */
-+		DBI_MASKREG32(cmdq, &(DBI_REG->DBI_SIF_PIX_CON), 0x17,
++		_sif_pix_con.rsv_3 = 1;
++		_sif_pix_con.rsv_11 = 1;
++		DBI_OUTREG32(cmdq, &(DBI_REG->DBI_SIF_PIX_CON),
 +				AS_UINT32(&_sif_pix_con));
 +
 +	}
@@ -1153,6 +1503,54 @@ index 000000000..ef21ada57
 +
 +}
 +
++/*
++ * A blocking trigger used to return when the config packet was accepted.
++ * _cmdq_start_trigger_loop sets CMDQ_SYNC_TOKEN_STREAM_EOF at the start,
++ * and the wait inserted after the flush only waits for that token. The
++ * loop clears the token after the TE wait, so a frame that never starts
++ * still leaves the token set and the ioctl returns success. The UI then
++ * raises the backlight onto the sleep-out white page.
++ *
++ * Arm the COMPLETED flag before the flush. The wait returns when that IRQ
++ * arrives, or when DBI_STA.BUSY rises and then falls, which is the serial
++ * transfer finishing. One second matches the DBI stop wait. A timeout is
++ * an error, so the light stays down and the next pass retries. The panel
++ * stays powered only while the screen is lit.
++ */
++void ddp_dbi_arm_frame_done(void)
++{
++	atomic_set(&(_dbi_context._lcd_wait_queue.condition), 0);
++}
++
++int ddp_dbi_wait_frame_done(unsigned int timeout_ms)
++{
++	unsigned long end;
++	int saw_busy = 0;
++
++	if (DBI_REG == NULL || !_is_power_on_status(DISP_MODULE_DBI))
++		return -ENODEV;
++
++	end = jiffies + msecs_to_jiffies(timeout_ms ? timeout_ms : 1);
++	do {
++		if (atomic_read(&(_dbi_context._lcd_wait_queue.condition)))
++			return 0;
++		if ((DBI_REG->DBI_STA).BUSY) {
++			saw_busy = 1;
++		} else if (saw_busy) {
++			return 0;
++		}
++		usleep_range(100, 200);
++	} while (time_before(jiffies, end));
++
++	if (atomic_read(&(_dbi_context._lcd_wait_queue.condition)))
++		return 0;
++	if (saw_busy && !((DBI_REG->DBI_STA).BUSY))
++		return 0;
++
++	DISPERR("dbi frame did not finish within %u ms\n", timeout_ms);
++	return -ETIMEDOUT;
++}
++
 +int ddp_dbi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle)
 +{
 +	DISPFUNC();
@@ -1240,6 +1638,25 @@ index 000000000..ef21ada57
 +		       enum CMDQ_STATE state)
 +{
 +	/*
++	 * The trigger loop asks every destination to wait for TE before the
++	 * frame. DSI does that with CMDQ_EVENT_DSI_TE. DBI used to ignore
++	 * the request, and the hardware TE hold was the only gate. After a
++	 * sleep-in that pin sits low, and a frame started into a panel that
++	 * is not pulsing never reaches GRAM. Wait for the next TE pulse,
++	 * which the DBI IRQ publishes on USER_1, before the mutex starts
++	 * the transfer. The hardware TECON hold stays on as well.
++	 */
++	if (state == CMDQ_WAIT_LCM_TE) {
++		if (_dbi_context.dbi_params.te_mode != LCM_DBI_TE_MODE_DISABLED) {
++			cmdqRecClearEventToken(cmdq_trigger_handle,
++					       CMDQ_SYNC_TOKEN_USER_1);
++			cmdqRecWait(cmdq_trigger_handle,
++				    CMDQ_SYNC_TOKEN_USER_1);
++		}
++		return 0;
++	}
++
++	/*
 +	 * RDMA0 EOF only means the last pixel entered the DBI FIFO. Hold the
 +	 * loop until the serial transfer has drained (DBI_STA.BUSY, bit 4),
 +	 * so the next frame's RAMWR cannot land mid-transfer.
@@ -1270,10 +1687,10 @@ index 000000000..ef21ada57
 +};
 diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h
 new file mode 100644
-index 000000000..177855a9e
+index 000000000..ec8565fdb
 --- /dev/null
 +++ b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.h
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,260 @@
 +/*
 + * Copyright (C) 2015 MediaTek Inc.
 + *
@@ -1525,6 +1942,8 @@ index 000000000..177855a9e
 +	int dbi_enable_irq(enum DISP_MODULE_ENUM module, void *handle,
 +			unsigned int enable);
 +	int ddp_dbi_power_on(enum DISP_MODULE_ENUM module, void *cmdq_handle);
++	void ddp_dbi_arm_frame_done(void);
++	int ddp_dbi_wait_frame_done(unsigned int timeout_ms);
 +
 +
 +
