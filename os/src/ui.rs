@@ -273,9 +273,9 @@ impl Screen {
                 for y in 0..self.h {
                     let src = base.add(y * self.w);
                     let dst = self.fb.add(y * self.stride) as *mut u32;
-                    for x in 0..self.w {
-                        *dst.add(x) = *src.add(x);
-                    }
+                    // One row copy, not a pixel loop. The backdrop is the
+                    // whole frame, and a scalar copy here showed up as hitching.
+                    core::ptr::copy_nonoverlapping(src, dst, self.w);
                 }
                 return;
             }
@@ -293,9 +293,7 @@ impl Screen {
             for y in 0..self.h {
                 let src = base.add(y * self.w);
                 let dst = self.fb.add(y * self.stride) as *mut u32;
-                for x in 0..self.w {
-                    *dst.add(x) = *src.add(x);
-                }
+                core::ptr::copy_nonoverlapping(src, dst, self.w);
             }
         }
     }

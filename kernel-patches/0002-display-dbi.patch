@@ -330,7 +330,7 @@ index 8be34d686..d11abcce3 100644
  };
  
 diff --git a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
-index a7317cd0f..8bb619859 100644
+index a7317cd0f..61c3b50fb 100644
 --- a/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
 +++ b/drivers/misc/mediatek/video/mt6739/videox/mtkfb.c
 @@ -278,6 +278,74 @@ int mtkfb_set_backlight_level(unsigned int level)
@@ -460,7 +460,7 @@ index a7317cd0f..8bb619859 100644
  		DISPDBG("[FB Driver] leave MTKFB_POWERON\n");
  		is_early_suspended = FALSE; /* no care */
  		return r;
-@@ -1465,12 +1559,36 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
+@@ -1465,12 +1559,49 @@ static int mtkfb_ioctl(struct fb_info *info, unsigned int cmd,
  		return r;
  	}
  
@@ -482,7 +482,20 @@ index a7317cd0f..8bb619859 100644
 +			return -EINVAL;
 +		}
 +		info->var.yoffset = yoffset;
-+		return mtkfb_pan_display_impl(&info->var, info);
++		/* The animated backdrop used to sit in this ioctl until the
++		 * DBI transfer finished. Paint and the serial send then ran
++		 * one after the other, and the home orbs missed their frame
++		 * period. This flip waits for the previous transfer, starts
++		 * this one, and returns so the next frame can be painted
++		 * while the panel is still receiving. The following flip, or
++		 * the wake overlay trigger, waits until these pixels land.
++		 */
++		primary_display_set_vortex_flip_async(1);
++		{
++			int flip_ret = mtkfb_pan_display_impl(&info->var, info);
++			primary_display_set_vortex_flip_async(0);
++			return flip_ret;
++		}
 +	}
 +
  	case MTKFB_TRIG_OVERLAY_OUT:
@@ -499,7 +512,7 @@ index a7317cd0f..8bb619859 100644
  	}
  
  	case MTKFB_META_RESTORE_SCREEN:
-@@ -2607,6 +2725,11 @@ static void mtkfb_shutdown(struct device *pdev)
+@@ -2607,6 +2738,11 @@ static void mtkfb_shutdown(struct device *pdev)
  		MTKFB_LOG("mtkfb has been power off\n");
  		return;
  	}
@@ -512,7 +525,7 @@ index a7317cd0f..8bb619859 100644
  	MTKFB_LOG("[FB Driver] leave mtkfb_shutdown\n");
  }
 diff --git a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
-index ebe079d25..aa3523839 100644
+index ebe079d25..ea24d3e67 100644
 --- a/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
 +++ b/drivers/misc/mediatek/video/mt6739/videox/primary_display.c
 @@ -68,6 +68,11 @@
@@ -595,7 +608,33 @@ index ebe079d25..aa3523839 100644
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_DONE);
  	dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_FRAME_START);
-@@ -2487,7 +2510,8 @@ static int _convert_disp_input_to_ovl(struct OVL_CONFIG_STRUCT *dst,
+@@ -2484,10 +2507,34 @@ static int _convert_disp_input_to_ovl(struct OVL_CONFIG_STRUCT *dst,
+ 	return ret;
+ }
+ 
++/* Vortex flip: 1 while MTKFB_VORTEX_FLIP is presenting a page. The trigger
++ * then returns once the DBI transfer has started. dbi_frame_pending stays
++ * set until a later wait sees that transfer finish.
++ */
++static int vortex_flip_async;
++static int dbi_frame_pending;
++
++void primary_display_set_vortex_flip_async(int on)
++{
++	vortex_flip_async = on;
++}
++
++static int vortex_dbi_wait_pending(void)
++{
++	int ret;
++
++	if (!dbi_frame_pending)
++		return 0;
++	ret = ddp_dbi_wait_frame_done(1000);
++	dbi_frame_pending = 0;
++	return ret;
++}
++
  int _trigger_display_interface(int blocking, void *callback,
  			       unsigned int userdata)
  {
@@ -605,7 +644,7 @@ index ebe079d25..aa3523839 100644
  
  	if (_should_wait_path_idle()) {
  		ret = dpmgr_wait_event_timeout(pgc->dpmgr_handle,
-@@ -2529,8 +2553,19 @@ int _trigger_display_interface(int blocking, void *callback,
+@@ -2529,8 +2576,25 @@ int _trigger_display_interface(int blocking, void *callback,
  	if (_should_set_cmdq_dirty())
  		_cmdq_set_config_handle_dirty();
  
@@ -619,6 +658,12 @@ index ebe079d25..aa3523839 100644
 +		 */
 +		if (blocking &&
 +		    _get_dst_module_by_lcm(pgc->plcm) == DISP_MODULE_DBI) {
++			/* A previous async flip may still be on the wire.
++			 * Starting another transfer over it tears the page.
++			 */
++			ret = vortex_dbi_wait_pending();
++			if (ret)
++				return ret;
 +			ddp_dbi_arm_frame_done();
 +			dbi_frame = 1;
 +		}
@@ -627,7 +672,7 @@ index ebe079d25..aa3523839 100644
  
  	if (_should_reset_cmdq_config_handle())
  		_cmdq_reset_config_handle();
-@@ -2548,7 +2583,19 @@ int _trigger_display_interface(int blocking, void *callback,
+@@ -2548,7 +2612,26 @@ int _trigger_display_interface(int blocking, void *callback,
  				      pgc->cmdq_handle_config,
  				      CMDQ_DSI_LFR_MODE, 0);
  
@@ -641,14 +686,21 @@ index ebe079d25..aa3523839 100644
 +	 * transfer has actually finished. A timeout is returned to the
 +	 * ioctl, the light stays down, and the next pass retries.
 +	 */
-+	if (dbi_frame && ret == 0)
-+		ret = ddp_dbi_wait_frame_done(1000);
++	if (dbi_frame && ret == 0) {
++		dbi_frame_pending = 1;
++		/* Steady flips return here. The UI paints the next frame
++		 * while this transfer runs. Wake, overlay trigger, and any
++		 * other blocking present still wait until the pixels land.
++		 */
++		if (!vortex_flip_async)
++			ret = vortex_dbi_wait_pending();
++	}
 +
 +	return ret;
  }
  
  int _trigger_ovl_to_memory(disp_path_handle disp_handle,
-@@ -3473,6 +3520,8 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+@@ -3473,6 +3556,8 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
  				  primary_display_is_video_mode());
  	dpmgr_path_ioctl(pgc->dpmgr_handle, pgc->cmdq_handle_config,
  			 DDP_DSI_SW_INIT, &(pgc->plcm->params->dsi));
@@ -657,7 +709,7 @@ index ebe079d25..aa3523839 100644
  
  	primary_display_power_control(1);
  	if (disp_helper_get_stage() == DISP_HELPER_STAGE_NORMAL)
-@@ -3537,6 +3586,15 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+@@ -3537,6 +3622,15 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
  			data_config->lcm_bpp = 16;
  		if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
  			data_config->lcm_bpp = 18;
@@ -673,7 +725,7 @@ index ebe079d25..aa3523839 100644
  	}
  
  	data_config->fps = lcm_fps;
-@@ -3568,8 +3626,14 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
+@@ -3568,8 +3662,14 @@ int primary_display_init(char *lcm_name, unsigned int lcm_fps,
  
  		ret = disp_lcm_init(pgc->plcm, 1);
  	}
@@ -689,7 +741,19 @@ index ebe079d25..aa3523839 100644
  	DISPMSG("state 6\n");
  	DISPCHECK("%s: dpmgr_path_start\n", __func__);
  	/*
-@@ -4359,7 +4423,49 @@ int primary_display_resume(void)
+@@ -4163,6 +4263,11 @@ int primary_display_suspend(void)
+ 		DISPWARN("primary display path is already sleep, skip\n");
+ 		goto done;
+ 	}
++	/* An async flip returns while the panel is still receiving. Sleep
++	 * waits for that transfer so POWEROFF does not cut the frame.
++	 */
++	if (dbi_frame_pending)
++		vortex_dbi_wait_pending();
+ 	primary_display_idlemgr_kick(__func__, 0);
+ 
+ 	if (pgc->session_mode == DISP_SESSION_RDMA_MODE ||
+@@ -4359,7 +4464,49 @@ int primary_display_resume(void)
  
  	_primary_path_lock(__func__);
  	if (pgc->state == DISP_ALIVE) {
@@ -740,7 +804,7 @@ index ebe079d25..aa3523839 100644
  		goto done;
  	}
  	mmprofile_log_ex(ddp_mmp_get_events()->primary_resume,
-@@ -4394,6 +4500,15 @@ int primary_display_resume(void)
+@@ -4394,6 +4541,15 @@ int primary_display_resume(void)
  
  	DISPCHECK("dpmanager path power on[end]\n");
  
@@ -756,7 +820,7 @@ index ebe079d25..aa3523839 100644
  	DISPINFO("dpmanager path reset[begin]\n");
  	dpmgr_path_reset(pgc->dpmgr_handle, CMDQ_DISABLE);
  	DISPINFO("dpmanager path reset[end]\n");
-@@ -4459,6 +4574,16 @@ int primary_display_resume(void)
+@@ -4459,6 +4615,16 @@ int primary_display_resume(void)
  				data_config->lcm_bpp = 16;
  			if (lcm_param->dpi.format == LCM_DPI_FORMAT_RGB666)
  				data_config->lcm_bpp = 18;
@@ -773,7 +837,7 @@ index ebe079d25..aa3523839 100644
  		}
  
  		data_config->fps = pgc->lcm_fps;
-@@ -4519,19 +4644,28 @@ int primary_display_resume(void)
+@@ -4519,19 +4685,28 @@ int primary_display_resume(void)
  			primary_display_set_lcm_power_state_nolock(
  				LCM_ON_LOW_POWER);
  		}
@@ -814,7 +878,7 @@ index ebe079d25..aa3523839 100644
  	}
  
  	mmprofile_log_ex(ddp_mmp_get_events()->primary_resume,
-@@ -4627,6 +4761,10 @@ int primary_display_resume(void)
+@@ -4627,6 +4802,10 @@ int primary_display_resume(void)
  		dpmgr_map_event_to_irq(pgc->dpmgr_handle,
  				       DISP_PATH_EVENT_IF_VSYNC,
  				       DDP_IRQ_DSI0_EXT_TE);
@@ -825,7 +889,7 @@ index ebe079d25..aa3523839 100644
  		dpmgr_enable_event(pgc->dpmgr_handle, DISP_PATH_EVENT_IF_VSYNC);
  
  		if (primary_display_get_power_mode_nolock() == FB_RESUME &&
-@@ -4831,7 +4969,7 @@ static int primary_display_trigger_nolock(int blocking, void *callback,
+@@ -4831,7 +5010,7 @@ static int primary_display_trigger_nolock(int blocking, void *callback,
  
  	if (pgc->session_mode == DISP_SESSION_DIRECT_LINK_MODE ||
  	    pgc->session_mode == DISP_SESSION_RDMA_MODE) {
@@ -834,6 +898,18 @@ index ebe079d25..aa3523839 100644
  					   _ovl_fence_release_callback,
  					   DISP_SESSION_DIRECT_LINK_MODE);
  	} else if (pgc->session_mode == DISP_SESSION_DIRECT_LINK_MIRROR_MODE) {
+diff --git a/drivers/misc/mediatek/video/mt6739/videox/primary_display.h b/drivers/misc/mediatek/video/mt6739/videox/primary_display.h
+index f82054ee7..6826b0942 100644
+--- a/drivers/misc/mediatek/video/mt6739/videox/primary_display.h
++++ b/drivers/misc/mediatek/video/mt6739/videox/primary_display.h
+@@ -314,6 +314,7 @@ int primary_display_wait_for_vsync(void *config);
+ unsigned int primary_display_get_ticket(void);
+ int primary_display_user_cmd(unsigned int cmd, unsigned long arg);
+ int primary_display_trigger(int blocking, void *callback, int need_merge);
++void primary_display_set_vortex_flip_async(int on);
+ int primary_display_switch_mode(int sess_mode, unsigned int session, int force);
+ int primary_display_diagnose(void);
+ 
 diff --git a/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c b/drivers/misc/mediatek/video/mt6739/dispsys/ddp_dbi.c
 new file mode 100644
 index 000000000..c16183bfa

@@ -2880,15 +2880,18 @@ pub unsafe extern "C" fn _start() -> ! {
                               &mut ty as *mut u32 as usize);
                 if fr == 0 {
                     front = back;
-                    // The flip ioctl pans and then waits until the DBI frame
-                    // finishes. After the wake frame, that wait is the commit.
+                    // The flip waits for the previous transfer, starts this
+                    // one, and returns. The next paint runs while the panel
+                    // is still receiving, which is what keeps the slow orb
+                    // drift on its frame period. The wake trigger below is
+                    // the wait that proves these pixels landed.
                     frame_committed = true;
                 }
                 // The wake frame still sends the overlay trigger. Sleep-out can
                 // leave the flip returning before the glass has the new page,
                 // and the backlight stays down until this trigger returns 0.
-                // Later frames do not send it again: the flip already waited,
-                // and a second waited trigger paints the same page twice.
+                // Later frames do not send it again: a second waited trigger
+                // paints the same page twice.
                 if hold_light {
                     let tr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
                     frame_committed = tr == 0;
