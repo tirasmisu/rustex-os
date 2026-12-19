@@ -16289,6 +16289,54 @@ fn pdn_keeper(fd: isize, log: isize) -> bool {
     keep
 }
 
+const AIRPLANE_FILE: &[u8] = b"/mnt/vendor/nvdata/vortex/airplane\0";
+const CELL_OFF_FILE: &[u8] = b"/mnt/vendor/nvdata/vortex/celloff\0";
+const RADIO_REQ: &[u8] = b"/tmp/vx-radio-req\0";
+
+/// Park or restore the radio to match the saved switches.
+///
+/// Runs on the keeper's channel. atci1 belongs to rild, and a second reader on
+/// that queue steals its replies.
+fn radio_follow(fd: isize, log: isize) {
+    let air = exists(AIRPLANE_FILE);
+    let cell_off = exists(CELL_OFF_FILE);
+    let asked = exists(RADIO_REQ);
+    if !asked && !air {
+        return;
+    }
+    if asked {
+        unsafe {
+            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_REQ) as usize, 0);
+        }
+    }
+    unsafe {
+        let mut rc = [0u8; 96];
+        let mut cfun = -1i32;
+        if let Some(n) = at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000) {
+            let mut v = [0i32; 1];
+            if ints_after(&rc[..n], b"+CFUN:", &mut v) > 0 {
+                cfun = v[0];
+            }
+        }
+        if air {
+            if cfun != 4 {
+                let mut rr = [0u8; 96];
+                let _ = at_exchange_budget(fd, -1, log, b"AT+CFUN=4", &mut rr, false, 8_000);
+                keeper_note(b"airplane on\n");
+            }
+            return;
+        }
+        if cell_off && asked {
+            let mut c = [0u8; 16];
+            c[..11].copy_from_slice(b"AT+CGACT=0,");
+            c[11] = b'0';
+            let mut rr = [0u8; 96];
+            let _ = at_exchange_budget(fd, -1, log, &c[..12], &mut rr, false, 12_000);
+            keeper_note(b"cellular off\n");
+        }
+    }
+}
+
 fn pdn_keeper_round(fd: isize, log: isize) -> bool {
     // The default PDN on this firmware is cid 0 (the `+CGDCONT: 0,"IPV4V6"` line
     // EAPNSET writes). `ims` keeps its own cid and is activated separately.
@@ -16317,6 +16365,20 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             return true;
         }
         round += 1;
+        radio_follow(fd, log);
+        if exists(AIRPLANE_FILE) {
+            // The radio stays parked. The usual repair would turn it back on,
+            // which is exactly what the switch is asking not to happen.
+            let mut left = 15_000i64;
+            while left > 0 {
+                sleep_ms(1_000);
+                left -= 1_000;
+                if exists(RADIO_REQ) || !exists(AIRPLANE_FILE) || call_live() {
+                    break;
+                }
+            }
+            continue;
+        }
         // Order inside a round, and why it is this way.
         //
         // `ims_keep` used to be LAST, after `CGATT?`, `CGACT?`, `CGACT=1`, `EPDN`,
@@ -16584,7 +16646,17 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         //    is the one measured to hold (75 s, then still 1): the vendor
         //    `EAPNACT` returned OK and its PDN was the one that vanished.
         let mut reactivated = false;
-        if !up && IMS_PIN_CID {
+        if exists(CELL_OFF_FILE) {
+            if up {
+                let mut c = [0u8; 16];
+                c[..11].copy_from_slice(b"AT+CGACT=0,");
+                c[11] = b'0' + (cid as u8);
+                let _ = unsafe {
+                    at_exchange_budget(fd, -1, log, &c[..12], &mut rep, false, 12_000)
+                };
+                up = false;
+            }
+        } else if !up && IMS_PIN_CID {
             let mut c = [0u8; 32];
             let mut cn = 0usize;
             c[..11].copy_from_slice(b"AT+CGACT=1,");
@@ -16626,7 +16698,9 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         }
         // 4. Let the V6 side repair itself: address, prefix route and, if it is
         //    missing, a default route learned from a fresh advertisement.
-        data_keep();
+        if !exists(CELL_OFF_FILE) {
+            data_keep();
+        }
         // 4b. The IMS bearer is serviced at the TOP of this round, not here.
         //     See the comment there: it used to be this line, and a blocking
         //     descriptor meant the round never reached it.
@@ -16671,7 +16745,12 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // console process, so this keeper's own CALL_PID is always -1.
         let lit = exists(AWAKE_FILE);
         let call = call_live();
-        let clean = cfun_seen && cfun == 1 && seen && attached && up && !reactivated;
+        let clean = cfun_seen
+            && cfun == 1
+            && seen
+            && attached
+            && (up || exists(CELL_OFF_FILE))
+            && !reactivated;
         if call || !clean {
             clean_rounds = 0;
         } else {
@@ -16689,9 +16768,13 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // next round, which this returns to as soon as either marker appears.
         let mut left = wait;
         while left > 0 {
-            let slice = if left > 15_000 { 15_000 } else { left };
+            let slice = if left > 1_000 { 1_000 } else { left };
             sleep_ms(slice);
             left -= slice;
+            if exists(RADIO_REQ) {
+                clean_rounds = 0;
+                break;
+            }
             if exists(RADIO_KICK) {
                 unsafe {
                     sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_KICK) as usize, 0);
@@ -27107,6 +27190,29 @@ fn req_serve(out: isize, log: isize) {
                 // Over-long numbers are refused by dial_start, so "+" plus 19
                 // digits is the widest thing that can be in flight.
                 let _ = write_fd(cfd, b"ok\n");
+            } else if req == b"air 1" || req == b"air 0" || req == b"cell 1" || req == b"cell 0" {
+                // The keeper applies this on its own channel. This process must
+                // not open atci1 or a second reader while rild owns the radio.
+                if call_live() {
+                    let _ = write_fd(cfd, b"err call\n");
+                } else {
+                    mkdir(b"/mnt/vendor/nvdata/vortex\0");
+                    let on = req[req.len() - 1] == b'1';
+                    if req[0] == b'a' {
+                        if on {
+                            write_file_create(AIRPLANE_FILE, b"1\n");
+                        } else {
+                            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(AIRPLANE_FILE) as usize, 0);
+                        }
+                    } else if on {
+                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CELL_OFF_FILE) as usize, 0);
+                    } else {
+                        write_file_create(CELL_OFF_FILE, b"1\n");
+                    }
+                    write_file_create(RADIO_REQ, b"1\n");
+                    say(out, log, "init: ui requested a radio switch\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                }
             } else {
                 let _ = write_fd(cfd, b"err unknown\n");
             }
@@ -28598,6 +28704,48 @@ fn reboot_to(reason: &[u8]) -> ! {
     }
 }
 
+/// Put the saved user settings back onto the boot-time tmpfs.
+///
+/// The player, the ringer and the UI read `/data/local/tmp`. That directory is
+/// empty after every reboot, so the copies on nvdata are the ones that last.
+fn restore_settings(out: isize, log: isize) {
+    mkdir(b"/data/local\0");
+    mkdir(b"/data/local/tmp\0");
+    mkdir(b"/mnt/vendor/nvdata/vortex\0");
+    let pairs: [(&[u8], &[u8]); 5] = [
+        (b"/mnt/vendor/nvdata/vortex/skin\0", b"/data/local/tmp/vx-skin\0"),
+        (b"/mnt/vendor/nvdata/vortex/look\0", b"/data/local/tmp/vx-look\0"),
+        (b"/mnt/vendor/nvdata/vortex/ringer\0", b"/data/local/tmp/vx-ringer\0"),
+        (b"/mnt/vendor/nvdata/vortex/volume\0", b"/data/local/tmp/vx-volume\0"),
+        (b"/mnt/vendor/nvdata/vortex/ringtone\0", b"/data/local/tmp/vx-ringtone\0"),
+    ];
+    let mut n = 0i32;
+    for (src, dst) in pairs {
+        if exists(src) {
+            let mut copied = 0i64;
+            if copy_file(src, dst, &mut copied) == 0 {
+                n += 1;
+            }
+        }
+    }
+    if exists(b"/mnt/vendor/nvdata/vortex/silent\0") {
+        let mut copied = 0i64;
+        if copy_file(
+            b"/mnt/vendor/nvdata/vortex/silent\0",
+            b"/data/local/tmp/vx-silent\0",
+            &mut copied,
+        ) == 0
+        {
+            n += 1;
+        }
+    }
+    unsafe {
+        say(out, log, "vortex-init: restored ");
+        put_dec(out, n);
+        say(out, log, " saved settings\n");
+    }
+}
+
 const UI_PATH: &[u8] = b"/vortex\0";
 const UI_MAX_TRIES: u32 = 3;
 
@@ -29035,6 +29183,11 @@ pub unsafe extern "C" fn _start() -> ! {
     // Erase LK's frame. The pixels have to change: dimming alone still reads
     // as the boot logo.
     let mut painted = unsafe { paint_over_orange(out, log) };
+
+    // /data is empty on every boot. The settings the user already chose live
+    // on nvdata, and the player still reads the /data copies, so those copies
+    // are put back before the UI or a chime can read them.
+    restore_settings(out, log);
 
     let mut ui_tries: u32 = 0;
     if pid1 && !charging {

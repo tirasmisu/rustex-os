@@ -143,6 +143,32 @@ pub fn set_volume(v: i32) -> bool {
     request(&line[..k + 1])
 }
 
+/// Airplane mode is a saved switch. Init's keeper is what actually parks the
+/// radio, on the channel rild does not read, so this process only asks.
+pub fn airplane() -> bool {
+    marked(b"/mnt/vendor/nvdata/vortex/airplane\0")
+}
+
+/// Packet data. Off means the default bearer is held down; calls and texts stay
+/// on the radio. Airplane mode also reads as cellular off.
+pub fn cellular_on() -> bool {
+    !airplane() && !marked(b"/mnt/vendor/nvdata/vortex/celloff\0")
+}
+
+pub fn set_airplane(on: bool) -> bool {
+    request(if on { b"air 1\n" } else { b"air 0\n" })
+}
+
+pub fn set_cellular(on: bool) -> bool {
+    request(if on { b"cell 1\n" } else { b"cell 0\n" })
+}
+
+fn marked(path: &[u8]) -> bool {
+    let mut b = [0u8; 4];
+    let n = crate::read_file(path, &mut b);
+    n > 0 && b[0] == b'1'
+}
+
 /// One keypad tone.
 pub fn dtmf(c: u8) -> bool {
     if !(c.is_ascii_digit() || c == b'*' || c == b'#') {

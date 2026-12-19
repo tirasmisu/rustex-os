@@ -12,6 +12,9 @@ pub const VIBRATE: u8 = 1;
 pub const SOUND: u8 = 2;
 
 const PATH: &[u8] = b"/data/local/tmp/vx-ringer\0";
+/// The copy that survives a reboot. `/data` is wiped every boot; init restores
+/// this file onto `/data` before the UI starts.
+const KEEP: &[u8] = b"/mnt/vendor/nvdata/vortex/ringer\0";
 
 pub fn mode() -> u8 {
     let mut buf = [0u8; 16];
@@ -32,7 +35,9 @@ pub fn set_mode(m: u8) -> bool {
         VIBRATE => b"vibrate\n",
         _ => b"sound\n",
     };
-    crate::write_file(PATH, word)
+    let live = crate::write_file(PATH, word);
+    let _ = crate::write_file(KEEP, word);
+    live
 }
 
 pub fn name(m: u8) -> &'static [u8] {

@@ -25,6 +25,7 @@
 const OPEN: &[u8] = b"/chime/flip_open.wav\0";
 const CLOSE: &[u8] = b"/chime/flip_close.wav\0";
 const SILENT: &[u8] = b"/data/local/tmp/vx-silent\0";
+const SILENT_KEEP: &[u8] = b"/mnt/vendor/nvdata/vortex/silent\0";
 
 /// Players to try, in order. `/chime/vxplay` is our own: a static ARM binary
 /// that sets PCM hw params and writes the samples straight to
@@ -77,6 +78,7 @@ pub fn muted() -> bool {
 // quiet", because the ear is logarithmic. Squaring puts the audible steps where
 // the hand expects them.
 const VOLUME: &[u8] = b"/data/local/tmp/vx-volume\0";
+const VOLUME_KEEP: &[u8] = b"/mnt/vendor/nvdata/vortex/volume\0";
 
 // ------------------------------------------------------------ teardown delay
 //
@@ -175,7 +177,9 @@ pub fn set_volume(v: i64) -> bool {
     let mut b = [0u8; 8];
     let n = crate::fmt_i32(v as i32, &mut b);
     b[n] = b'\n';
-    crate::write_file(VOLUME, &b[..n + 1])
+    let live = crate::write_file(VOLUME, &b[..n + 1]);
+    let _ = crate::write_file(VOLUME_KEEP, &b[..n + 1]);
+    live
 }
 
 pub fn set_muted(on: bool) -> bool {
@@ -190,9 +194,19 @@ pub fn set_muted(on: bool) -> bool {
             }
             crate::write_fd(fd, b"1\n");
             crate::close(fd);
+            let keep = crate::open(
+                SILENT_KEEP,
+                crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
+            );
+            if keep >= 0 {
+                crate::write_fd(keep, b"1\n");
+                crate::close(keep);
+            }
             true
         } else {
             // Truncating is not enough: presence is the flag.
+            let _ = crate::sys3(crate::SYS_UNLINKAT, (-100isize) as usize,
+                                SILENT_KEEP.as_ptr() as usize, 0);
             crate::sys3(crate::SYS_UNLINKAT, (-100isize) as usize,
                         SILENT.as_ptr() as usize, 0) == 0
         }
@@ -623,6 +637,7 @@ const RING_DIRS: [&[u8]; 2] = [
     b"/data/local/tmp/ringtones\0",
 ];
 const RING_SEL: &[u8] = b"/data/local/tmp/vx-ringtone\0";
+const RING_KEEP: &[u8] = b"/mnt/vendor/nvdata/vortex/ringtone\0";
 
 pub const RING_MAX: usize = 16;
 pub const RING_NAME: usize = 20;
@@ -793,7 +808,10 @@ pub fn ring_scan() {
         }
         // Restore the remembered pick.
         let mut sel = [0u8; RING_PATH_MAX];
-        let n = crate::read_file(RING_SEL, &mut sel);
+        let mut n = crate::read_file(RING_SEL, &mut sel);
+        if n == 0 {
+            n = crate::read_file(RING_KEEP, &mut sel);
+        }
         RING_SEL_I = 0;
         if n > 0 {
             for i in 0..RING_N {
@@ -891,6 +909,7 @@ pub fn ring_select(i: usize) {
         RING_SEL_I = i;
         let p = &RING_HERE[i][..RING_HLEN[i] - 1];
         crate::write_file(RING_SEL, p);
+        crate::write_file(RING_KEEP, p);
     }
 }
 

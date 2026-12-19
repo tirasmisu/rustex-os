@@ -1127,6 +1127,11 @@ const BRIGHT_MIN: i64 = 1;
 /// "the panel was off", not as a brightness to restore.
 const BRIGHT_USABLE: i64 = 32;
 const BRIGHT_MAX: i64 = 255;
+/// The level a phone comes up at when nothing has been saved. 120 was the old
+/// default and sat well above a comfortable indoor level; 72 is still above the
+/// first usable step, and a saved level replaces it on the next boot.
+const BRIGHT_DEFAULT: i64 = 72;
+const BRIGHT_FILE: &[u8] = b"/mnt/vendor/nvdata/vortex/bright\0";
 
 /// One arrow press. The chip's driver maps 1..255 onto a small number of real
 /// backlight steps, so a step that is too small changes nothing on the glass and
@@ -1483,6 +1488,7 @@ fn read_status() -> Status {
         bright: read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0),
         mnt: mount_bits(),
         ringer: ringer::mode(),
+        airplane: modem::airplane(),
     }
 }
 
@@ -1700,13 +1706,16 @@ pub unsafe extern "C" fn _start() -> ! {
     // screen: the phone would come up "not waking" even with the logic fixed.
     // Below the first usable step, start at the default instead.
     let mut bright = {
-        let raw = read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 120);
-        if raw < BRIGHT_USABLE {
-            120
+        let saved = read_int(BRIGHT_FILE, -1);
+        if saved >= BRIGHT_USABLE {
+            saved.clamp(BRIGHT_MIN, BRIGHT_MAX)
         } else {
-            raw.clamp(BRIGHT_MIN, BRIGHT_MAX)
+            // No saved level yet, or the panel was dark. Either way the boot
+            // level is the default, not whatever the LED happened to hold.
+            BRIGHT_DEFAULT
         }
     };
+    let mut bright_saved = bright;
     let mut panel_on = true;
     // The speaker level the volume keys step: 0..VOLUME_MAX, mirrored to
     // `/data/local/tmp/vx-volume` so the player sees it. Read once at startup so
@@ -1908,6 +1917,15 @@ pub unsafe extern "C" fn _start() -> ! {
     // Which SETTINGS row the keys act on. Separate from `sel` because the two
     // lists are different lengths.
     let mut set_row: usize = 0;
+    // Quick access drops out of the status bar. `quick_to` is where the drop is
+    // heading, `quick_anim` is where it is now, both in 256ths.
+    let mut quick_open = false;
+    let mut quick_sel = 0usize;
+    let mut quick_adj = 0u8;
+    let mut quick_anim = 0i32;
+    let mut quick_from = 0i32;
+    let mut quick_to = 0i32;
+    let mut quick_ms: i64 = 0;
     // The ringtone being auditioned from the SETTINGS page, so picking a tone
     // can be heard instead of guessed.
     let mut preview_pid: isize = 0;
@@ -2690,7 +2708,28 @@ pub unsafe extern "C" fn _start() -> ! {
         // of that edge. The *speed* is unchanged between the modes: the drift
         // accumulator carries the remainder, so a 20 fps pass steps once or twice
         // and still advances 30 steps a second.
-        let anim_period: i64 = if anim_slow && !slide_active { 50 } else { 33 };
+        if quick_ms != 0 {
+            let t = ((now_ms() - quick_ms) * 256 / 220).clamp(0, 256);
+            let e = 256 - ((256 - t) * (256 - t) / 256);
+            quick_anim = quick_from + (quick_to - quick_from) * (e as i32) / 256;
+            if t >= 256 {
+                quick_anim = quick_to;
+                quick_ms = 0;
+                if quick_to == 0 {
+                    quick_open = false;
+                    quick_adj = 0;
+                }
+            }
+        }
+        let quick_moving = quick_ms != 0;
+        if bright != bright_saved {
+            let mut b = [0u8; 8];
+            let n = fmt_i32(bright as i32, &mut b);
+            b[n] = b'\n';
+            let _ = write_file(BRIGHT_FILE, &b[..n + 1]);
+            bright_saved = bright;
+        }
+        let anim_period: i64 = if anim_slow && !slide_active && !quick_moving { 50 } else { 33 };
 
         // Charging is excluded from the throttle above. A phone on a cable is not
         // paying for those frames out of a 2946 mAh pack, so there is nothing to
@@ -2723,14 +2762,14 @@ pub unsafe extern "C" fn _start() -> ! {
         // the phone repaint once per displayed second forever.
         let vol_active = vol_until != 0 && now_ms() < vol_until;
         let vol_edge = vol_active != vol_drawn;
-        let frame = if animating || slide_active || vol_edge {
+        let frame = if animating || slide_active || vol_edge || quick_moving {
             now_ms() / anim_period
         } else if screen == ScreenId::Log || call_live || idle_for < IDLE_FAST_MS {
             now
         } else {
             now / 60
         };
-        if lit && (animating || slide_active || vol_edge || frame != shown_sec) {
+        if lit && (animating || slide_active || vol_edge || quick_moving || frame != shown_sec) {
             shown_sec = frame;
             vol_drawn = vol_active;
             last_paint_ms = pt;
@@ -2811,6 +2850,13 @@ pub unsafe extern "C" fn _start() -> ! {
                 bright,
                 vol,
                 vol_active,
+                &ui::Quick {
+                    anim: quick_anim,
+                    sel: quick_sel,
+                    adj: quick_adj,
+                },
+                modem::cellular_on(),
+                modem::airplane(),
                 &number[..nlen],
                 shown_note,
                 skin,
@@ -3379,7 +3425,30 @@ pub unsafe extern "C" fn _start() -> ! {
                             // Up / down move the menu selection, and running off
                             // either end of the home list is the page change.
                             103 => {
-                                if screen == ScreenId::Home {
+                                if quick_open {
+                                    if quick_adj == 1 {
+                                        vol = (vol + 1).min(chime::VOLUME_MAX);
+                                        let _ = chime::set_volume(vol);
+                                    } else if quick_adj == 2 {
+                                        bright = (bright + BRIGHT_STEP).min(BRIGHT_MAX);
+                                        panel_dirty = true;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Home
+                                    && (hpage == 0 || sel == 0)
+                                {
+                                    // Up on the clock page, or at the top of the
+                                    // menu, drops the quick panel out of the
+                                    // status bar. Further up the menu still
+                                    // moves the list.
+                                    quick_open = true;
+                                    quick_sel = 0;
+                                    quick_adj = 0;
+                                    quick_from = quick_anim;
+                                    quick_to = 256;
+                                    quick_ms = now_ms();
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Home {
                                     // PAGE-UP-DOWN-DISABLED: up no longer opens
                                     // the menu page. That gesture was unwanted;
                                     // paging is left/right, in both directions,
@@ -3428,7 +3497,16 @@ pub unsafe extern "C" fn _start() -> ! {
                                 }
                             }
                             108 => {
-                                if screen == ScreenId::Home {
+                                if quick_open {
+                                    if quick_adj == 1 {
+                                        vol = (vol - 1).max(0);
+                                        let _ = chime::set_volume(vol);
+                                    } else if quick_adj == 2 {
+                                        bright = (bright - BRIGHT_STEP).max(BRIGHT_MIN);
+                                        panel_dirty = true;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Home {
                                     // PAGE-UP-DOWN-DISABLED: down likewise no
                                     // longer opens the menu page. The clock page
                                     // has no list, so there is nothing for down
@@ -3483,6 +3561,16 @@ pub unsafe extern "C" fn _start() -> ! {
                             // row, the way the DISPLAY rows work. This is a
                             // screen of its own now, so the guard names it
                             // rather than a home page index.
+                            105 | 106 if quick_open => {
+                                if quick_adj == 0 {
+                                    if ev.code == 105 {
+                                        quick_sel = quick_sel.saturating_sub(1);
+                                    } else if quick_sel + 1 < ui::QUICK_N {
+                                        quick_sel += 1;
+                                    }
+                                    shown_sec = -1;
+                                }
+                            }
                             105 | 106 if screen == ScreenId::Settings => {
                                 let dir: i64 = if ev.code == 105 { -1 } else { 1 };
                                 match set_row {
@@ -3492,13 +3580,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                         panel_dirty = true;
                                     }
                                     1 => {
+                                        vol = (vol + dir).clamp(0, chime::VOLUME_MAX);
+                                        let _ = chime::set_volume(vol);
+                                    }
+                                    2 => {
                                         if dir < 0 {
                                             set_ringer(&mut cached, ringer::quieter);
                                         } else {
                                             set_ringer(&mut cached, ringer::louder);
                                         }
                                     }
-                                    2 => {
+                                    3 => {
                                         // Audition the tone as it is picked:
                                         // a ringtone list you cannot hear is a
                                         // list of filenames.
@@ -3509,11 +3601,11 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                         preview_pid = chime::ring_preview();
                                     }
-                                    3 => {
+                                    4 => {
                                         sound_on = dir > 0;
                                         chime::set_muted(!sound_on);
                                     }
-                                    4 => {
+                                    5 => {
                                         let n = SKINS.len() as i64;
                                         let j = ((skin_index(skin) as i64 + dir)
                                             .rem_euclid(n)) as usize;
@@ -3528,13 +3620,21 @@ pub unsafe extern "C" fn _start() -> ! {
                                     // catch-all used to be the colour arm, so
                                     // left/right on SYSTEM would have changed
                                     // the colour instead of doing nothing.
-                                    5 => {
+                                    6 => {
                                         let n = ui::LOOKS.len() as i64;
                                         look_preview = ((look_preview as i64 + dir)
                                             .rem_euclid(n)) as usize;
                                         if skin == Skin::Liquid {
                                             apply_look(look_preview);
                                         }
+                                    }
+                                    7 => {
+                                        if !modem::airplane() {
+                                            let _ = modem::set_cellular(dir > 0);
+                                        }
+                                    }
+                                    8 => {
+                                        let _ = modem::set_airplane(dir > 0);
                                     }
                                     _ => {}
                                 }
@@ -3653,6 +3753,24 @@ pub unsafe extern "C" fn _start() -> ! {
                             // KEY_ENTER (28) - worth knowing before wondering
                             // why "the center key does nothing".
                             352 | 353 | 28 | 232 => {
+                                if quick_open {
+                                    match quick_sel {
+                                        0 => quick_adj = 1,
+                                        1 => quick_adj = 2,
+                                        2 => {
+                                            if !modem::airplane() {
+                                                let _ = modem::set_cellular(!modem::cellular_on());
+                                            }
+                                        }
+                                        3 => {
+                                            let _ = modem::set_airplane(!modem::airplane());
+                                        }
+                                        _ => {
+                                            note = b"NO WIFI";
+                                        }
+                                    }
+                                    shown_sec = -1;
+                                } else {
                                 match screen {
                                     ScreenId::Home => {
                                         // The menu page opens the lit entry. The
@@ -3717,18 +3835,18 @@ pub unsafe extern "C" fn _start() -> ! {
                                         // for those it commits rather than
                                         // jumping.
                                         match set_row {
-                                            1 => set_ringer(&mut cached, ringer::next),
-                                            2 => {
+                                            2 => set_ringer(&mut cached, ringer::next),
+                                            3 => {
                                                 if preview_pid > 0 {
                                                     chime::ring_finish(preview_pid);
                                                 }
                                                 preview_pid = chime::ring_preview();
                                             }
-                                            3 => {
+                                            4 => {
                                                 chime::set_muted(sound_on);
                                                 sound_on = !sound_on;
                                             }
-                                            4 => {
+                                            5 => {
                                                 let n = SKINS.len();
                                                 let j = (skin_index(skin) + 1) % n;
                                                 skin = skin_from(j);
@@ -3737,28 +3855,39 @@ pub unsafe extern "C" fn _start() -> ! {
                                                     apply_look(look_preview);
                                                 }
                                             }
-                                            5 => {
+                                            6 => {
                                                 look = look_preview;
                                                 save_look(look);
                                                 apply_look(look);
+                                            }
+                                            7 => {
+                                                if !modem::airplane() {
+                                                    let _ = modem::set_cellular(!modem::cellular_on());
+                                                }
+                                            }
+                                            8 => {
+                                                let _ = modem::set_airplane(!modem::airplane());
+                                            }
+                                            9 => {
+                                                note = b"NO WIFI";
                                             }
                                             // The three screens that used to be
                                             // menu peers. `back_screen` sends
                                             // BACK here rather than home, so the
                                             // way out is the way in.
-                                            6 => {
+                                            10 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::System;
                                                 sys_row = 0;
                                                 note = b"";
                                                 look_preview = look;
                                             }
-                                            7 => {
+                                            11 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::Display;
                                                 disp_row = 0;
                                             }
-                                            8 => {
+                                            12 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::Log;
                                                 log_scroll = 0;
@@ -3985,6 +4114,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                         shown_sec = -1;
                                     }
                                 }
+                                }
                                 shown_sec = -1;
                             }
                             // KEY_1 is code 2. On home, the number keys open the
@@ -4168,7 +4298,17 @@ pub unsafe extern "C" fn _start() -> ! {
                             // same key on a PC keyboard, which has no red key.
                             // From a call they hang up first. From home they do nothing.
                             1 | 158 | 122 | 107 | 61 | 62 => {
-                                if screen == ScreenId::Phone {
+                                if quick_open || quick_anim > 0 {
+                                    if quick_adj != 0 {
+                                        quick_adj = 0;
+                                    } else {
+                                        quick_from = quick_anim;
+                                        quick_to = 0;
+                                        quick_ms = now_ms();
+                                        quick_open = false;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Phone {
                                     let _ = modem::hangup();
                                     nlen = 0;
                                     note = b"";

@@ -1131,7 +1131,9 @@ fn write_setting(_path: &[u8], _bytes: &[u8]) {}
 
 pub fn load_look() -> usize {
     let mut buf = [0u8; 4];
-    if read_setting(b"/data/local/tmp/vx-look\0", &mut buf) == 0 {
+    if read_setting(b"/mnt/vendor/nvdata/vortex/look\0", &mut buf) == 0
+        && read_setting(b"/data/local/tmp/vx-look\0", &mut buf) == 0
+    {
         return 0;
     }
     match buf[0] {
@@ -1146,6 +1148,7 @@ pub fn load_look() -> usize {
 pub fn save_look(idx: usize) {
     let byte = [b'0' + (idx % LOOKS.len()) as u8];
     write_setting(b"/data/local/tmp/vx-look\0", &byte);
+    write_setting(b"/mnt/vendor/nvdata/vortex/look\0", &byte);
 }
 
 /// Indexed straight by `net`. 1..=5 is the feather, 6..=11 is the wet rim,
@@ -1666,6 +1669,9 @@ pub struct Status {
     pub mnt: u8,
     /// `ringer::SILENT`, `VIBRATE` or `SOUND`.
     pub ringer: u8,
+    /// The saved airplane switch. The bar says AIR while it is on, because a
+    /// radio that was just parked has not yet published NOSIG.
+    pub airplane: bool,
 }
 
 // ----------------------------------------------------------------------
@@ -1707,7 +1713,9 @@ pub fn skin_from(n: usize) -> Skin {
 
 pub fn load_skin() -> Skin {
     let mut buf = [0u8; 4];
-    if read_setting(b"/data/local/tmp/vx-skin\0", &mut buf) == 0 {
+    if read_setting(b"/mnt/vendor/nvdata/vortex/skin\0", &mut buf) == 0
+        && read_setting(b"/data/local/tmp/vx-skin\0", &mut buf) == 0
+    {
         return Skin::Liquid;
     }
     match buf[0] {
@@ -1724,6 +1732,7 @@ pub fn save_skin(skin: Skin) {
         Skin::Razr => b'2',
     }];
     write_setting(b"/data/local/tmp/vx-skin\0", &byte);
+    write_setting(b"/mnt/vendor/nvdata/vortex/skin\0", &byte);
 }
 
 pub fn say(sc: &Screen, skin: Skin, x: usize, y: usize, s: &[u8], scale: usize, color: u32) {
@@ -1951,6 +1960,216 @@ pub fn draw_signal(sc: &Screen, x: usize, y_base: usize, csq: i32, on: u32, off:
     }
 }
 
+/// A 16-row glyph. `#` is a lit pixel. Drawn as runs, so one icon is a few
+/// dozen rects rather than a blit the panel does not have.
+fn draw_glyph(sc: &Screen, x: usize, y: usize, rows: [&[u8]; 16], color: u32) {
+    for (ry, row) in rows.iter().enumerate() {
+        let mut cx = 0usize;
+        while cx < row.len() {
+            if row[cx] != b'#' {
+                cx += 1;
+                continue;
+            }
+            let mut w = 1usize;
+            while cx + w < row.len() && row[cx + w] == b'#' {
+                w += 1;
+            }
+            sc.rect(x + cx, y + ry, w, 1, color);
+            cx += w;
+        }
+    }
+}
+
+const GLYPH_PHONE: [&[u8]; 16] = [
+    b"................",
+    b"......####......",
+    b".....######.....",
+    b"....###..###....",
+    b"....##....##....",
+    b"....##..........",
+    b".....##.........",
+    b"......###.......",
+    b".......###......",
+    b"........###.....",
+    b"..........##....",
+    b"....##....##....",
+    b"....###..###....",
+    b".....######.....",
+    b"......####......",
+    b"................",
+];
+
+const GLYPH_HANG: [&[u8]; 16] = [
+    b"................",
+    b"................",
+    b"...##......##...",
+    b"..####....####..",
+    b"..###......###..",
+    b"..##........##..",
+    b"...##......##...",
+    b"....########....",
+    b"....########....",
+    b"...##......##...",
+    b"..##........##..",
+    b"..###......###..",
+    b"..####....####..",
+    b"...##......##...",
+    b"................",
+    b"................",
+];
+
+const GLYPH_PERSON: [&[u8]; 16] = [
+    b"................",
+    b"......####......",
+    b".....######.....",
+    b".....######.....",
+    b"......####......",
+    b"................",
+    b".....######.....",
+    b"....########....",
+    b"...##########...",
+    b"...##########...",
+    b"...##########...",
+    b"....########....",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_MSG: [&[u8]; 16] = [
+    b"................",
+    b"..############..",
+    b".##############.",
+    b".##..........##.",
+    b".##..........##.",
+    b".##..........##.",
+    b".##..........##.",
+    b".##############.",
+    b"..############..",
+    b".....###........",
+    b"....##..........",
+    b"...##...........",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_GEAR: [&[u8]; 16] = [
+    b"................",
+    b"......####......",
+    b"...##.####.##...",
+    b"...##########...",
+    b"..####....####..",
+    b".###........###.",
+    b"..##...##...##..",
+    b".###..####..###.",
+    b".###..####..###.",
+    b"..##...##...##..",
+    b".###........###.",
+    b"..####....####..",
+    b"...##########...",
+    b"...##.####.##...",
+    b"......####......",
+    b"................",
+];
+
+const GLYPH_SPK: [&[u8]; 16] = [
+    b"................",
+    b"........##......",
+    b".......###..#...",
+    b"..#######....#..",
+    b"..#######.#..#..",
+    b"..#######..#.#..",
+    b"..#######..#.#..",
+    b"..#######.#..#..",
+    b"..#######....#..",
+    b".......###..#...",
+    b"........##......",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_SUN: [&[u8]; 16] = [
+    b"................",
+    b".......##.......",
+    b"..#....##....#..",
+    b"...#........#...",
+    b".....######.....",
+    b"....##....##....",
+    b".##.#......#.##.",
+    b".##.#......#.##.",
+    b"....##....##....",
+    b".....######.....",
+    b"...#........#...",
+    b"..#....##....#..",
+    b".......##.......",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_PLANE: [&[u8]; 16] = [
+    b"................",
+    b".......##.......",
+    b".......##.......",
+    b".......##.......",
+    b"..############..",
+    b".##############.",
+    b".......##.......",
+    b".......##.......",
+    b"......####......",
+    b".....##..##.....",
+    b"....##....##....",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_WIFI: [&[u8]; 16] = [
+    b"................",
+    b"................",
+    b"....########....",
+    b"..##........##..",
+    b".#............#.",
+    b"....########....",
+    b"...##......##...",
+    b"................",
+    b"......####......",
+    b"................",
+    b".......##.......",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_CELL: [&[u8]; 16] = [
+    b"................",
+    b".............##.",
+    b".............##.",
+    b"..........##.##.",
+    b"..........##.##.",
+    b".......##.##.##.",
+    b".......##.##.##.",
+    b"....##.##.##.##.",
+    b"....##.##.##.##.",
+    b".##.##.##.##.##.",
+    b".##.##.##.##.##.",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
 /// Map `AT+CSQ`'s rssi index onto 0..=5 bars, by signal strength.
 ///
 /// CSQ is not a percentage: 3GPP 27.007 defines it as an index where
@@ -1987,16 +2206,22 @@ pub fn csq_bars(csq: i32) -> usize {
 }
 
 pub fn draw_status_bar(sc: &Screen, st: &Status, skin: Skin) {
-    let (on, off, shell, hole, _word) = match skin {
-        Skin::Og => (GOOD, OG_DIM, OG_FG, OG_BG, OG_FG),
-        Skin::Liquid => (GOOD, 0x00607080, FG, INK, FG),
-        Skin::Razr => (RAZR_TEXT, 0x003A6898, RAZR_TEXT, 0x000A2048, RAZR_TEXT),
-    };
     if skin == Skin::Liquid {
         // The bar is a pane of the same glass as the menu rows, not a wash.
         // It has to be laid down before the icons so they sit on top of it.
         sc.glass(6, 4, sc.w - 12, 36, 18, true);
     }
+    draw_status_icons(sc, st, skin);
+}
+
+/// Signal, LTE, ringer and battery. Separated from the glass so the quick panel
+/// can grow that same pane downward and put the icons back on top.
+fn draw_status_icons(sc: &Screen, st: &Status, skin: Skin) {
+    let (on, off, shell, hole, _word) = match skin {
+        Skin::Og => (GOOD, OG_DIM, OG_FG, OG_BG, OG_FG),
+        Skin::Liquid => (GOOD, 0x00607080, FG, INK, FG),
+        Skin::Razr => (RAZR_TEXT, 0x003A6898, RAZR_TEXT, 0x000A2048, RAZR_TEXT),
+    };
     let y_base = if skin == Skin::Liquid { 32 } else { 28 };
     let ty = if skin == Skin::Liquid { 14 } else { 10 };
     draw_signal(sc, 16, y_base, st.csq, on, off);
@@ -2008,6 +2233,10 @@ pub fn draw_status_bar(sc: &Screen, st: &Status, skin: Skin) {
     // reading is missing the honest label is "--", in the muted colour: the phone
     // is saying it does not know, which is different from knowing there is no
     // service.
+    if st.airplane {
+        draw_glyph(sc, 62, ty, GLYPH_PLANE, off);
+        return;
+    }
     let (net, net_c): (&[u8], u32) = if st.registered {
         (b"LTE", on)
     } else if !st.reg_known || st.csq < 0 {
@@ -2171,7 +2400,16 @@ fn scroll_track(
 fn list_row(sc: &Screen, skin: Skin, y: usize, rh: usize, label: &[u8], lit: bool) {
     row_panel(sc, skin, 10, y, sc.w - 20, rh, lit);
     let th = if skin == Skin::Og { 21 } else { 20 };
-    say(sc, skin, 26, y + rh.saturating_sub(th) / 2, label, 2, ink(skin, lit));
+    say(sc, skin, 46, y + rh.saturating_sub(th) / 2, label, 2, ink(skin, lit));
+}
+
+fn menu_glyph(i: usize) -> [&'static [u8]; 16] {
+    match i {
+        0 => GLYPH_PHONE,
+        1 => GLYPH_PERSON,
+        2 => GLYPH_MSG,
+        _ => GLYPH_GEAR,
+    }
 }
 
 /// The menu page: what the left/right page arrows lead to from the clock.
@@ -2197,7 +2435,10 @@ pub fn draw_menu(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
 
     // The apps, in order.
     for i in 0..MENU_SETTINGS {
-        list_row(sc, skin, y0 + i * step, rh, MENU[i], i == sel);
+        let y = y0 + i * step;
+        list_row(sc, skin, y, rh, MENU[i], i == sel);
+        let ic = if i == 0 { GOOD } else { ink(skin, i == sel) };
+        draw_glyph(sc, 22, y + 12, menu_glyph(i), ic);
     }
 
     // SETTINGS sits apart. The gap is a full row plus a breath -- two rows of
@@ -2213,6 +2454,7 @@ pub fn draw_menu(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
     sc.rect(28, sep_y, sc.w - 56, 1, rule);
     let set_y = sep_y + 20;
     list_row(sc, skin, set_y, rh, MENU[MENU_SETTINGS], sel == MENU_SETTINGS);
+    draw_glyph(sc, 22, set_y + 12, GLYPH_GEAR, ink(skin, sel == MENU_SETTINGS));
 
     if skin != Skin::Razr {
         let hint = match skin {
@@ -2246,13 +2488,17 @@ pub struct SettingDef {
     pub kind: SettingKind,
 }
 
-pub const SETTINGS: [SettingDef; 9] = [
+pub const SETTINGS: [SettingDef; 13] = [
     SettingDef { label: b"BRIGHTNESS", kind: SettingKind::Slider },
+    SettingDef { label: b"VOLUME", kind: SettingKind::Slider },
     SettingDef { label: b"RINGER", kind: SettingKind::Cycle },
     SettingDef { label: b"RINGTONE", kind: SettingKind::Cycle },
     SettingDef { label: b"FLIP SOUND", kind: SettingKind::Cycle },
     SettingDef { label: b"SKIN", kind: SettingKind::Cycle },
     SettingDef { label: b"COLOR", kind: SettingKind::Cycle },
+    SettingDef { label: b"CELLULAR", kind: SettingKind::Cycle },
+    SettingDef { label: b"AIRPLANE", kind: SettingKind::Cycle },
+    SettingDef { label: b"WI-FI", kind: SettingKind::Action },
     // The screens that used to be menu peers. They are configuration, not
     // apps, so they live here; the menu keeps only what you use.
     SettingDef { label: b"SYSTEM", kind: SettingKind::Action },
@@ -2261,7 +2507,7 @@ pub const SETTINGS: [SettingDef; 9] = [
 ];
 
 /// First row that opens a screen rather than changing a value.
-pub const SET_FIRST_LINK: usize = 6;
+pub const SET_FIRST_LINK: usize = 10;
 
 pub const SET_N: usize = SETTINGS.len();
 pub const SET_VIEW: usize = LIST_VIEW;
@@ -2274,10 +2520,13 @@ pub fn draw_settings(
     sc: &Screen,
     st: &Status,
     bright: i64,
+    vol: i64,
     sound: bool,
     skin: Skin,
     look_i: usize,
     sel: usize,
+    cell_on: bool,
+    airplane: bool,
 ) {
     draw_status_bar(sc, st, skin);
     let title = match skin {
@@ -2292,29 +2541,34 @@ pub fn draw_settings(
     let mut vlen = [0usize; SET_N];
 
     vlen[0] = fmt_u64(bright.max(0) as u64, &mut vbuf[0]);
+    vlen[1] = fmt_u64(vol.max(0) as u64, &mut vbuf[1]);
 
     let r = crate::ringer::name(st.ringer);
-    vlen[1] = copy(r, &mut vbuf[1]);
+    vlen[2] = copy(r, &mut vbuf[2]);
 
     let tone = crate::chime::ring_name(crate::chime::ring_selected());
     let n_tone = crate::chime::ring_count();
-    let mut k = copy(tone, &mut vbuf[2]);
+    let mut k = copy(tone, &mut vbuf[3]);
     if n_tone > 1 {
         // "MARIMBA 3/6". The count is the point: a picker that shows only a name
         // reads as "there are no options", which is how the shipped set was
         // reported.
-        k += copy(b" ", &mut vbuf[2][k..]);
-        k += fmt_u64(crate::chime::ring_selected() as u64 + 1, &mut vbuf[2][k..]);
-        k += copy(b"/", &mut vbuf[2][k..]);
-        k += fmt_u64(n_tone as u64, &mut vbuf[2][k..]);
+        k += copy(b" ", &mut vbuf[3][k..]);
+        k += fmt_u64(crate::chime::ring_selected() as u64 + 1, &mut vbuf[3][k..]);
+        k += copy(b"/", &mut vbuf[3][k..]);
+        k += fmt_u64(n_tone as u64, &mut vbuf[3][k..]);
     }
-    vlen[2] = k;
+    vlen[3] = k;
 
-    vlen[3] = copy(if sound { b"ON" } else { b"OFF" }, &mut vbuf[3]);
+    vlen[4] = copy(if sound { b"ON" } else { b"OFF" }, &mut vbuf[4]);
 
-    vlen[4] = copy(SKIN_NAME[skin_index(skin)], &mut vbuf[4]);
+    vlen[5] = copy(SKIN_NAME[skin_index(skin)], &mut vbuf[5]);
 
-    vlen[5] = copy(LOOKS[look_i % LOOKS.len()].name, &mut vbuf[5]);
+    vlen[6] = copy(LOOKS[look_i % LOOKS.len()].name, &mut vbuf[6]);
+
+    vlen[7] = copy(if cell_on { b"ON" } else { b"OFF" }, &mut vbuf[7]);
+    vlen[8] = copy(if airplane { b"ON" } else { b"OFF" }, &mut vbuf[8]);
+    vlen[9] = copy(b"--", &mut vbuf[9]);
 
     let y0 = 78usize;
     let rh = 40usize;
@@ -2658,6 +2912,8 @@ pub fn draw_phone(sc: &Screen, st: &Status, number: &[u8], note: &[u8], skin: Sk
         say_c(sc, skin, 126, number, 2, body(skin));
     }
     say_c(sc, skin, 188, note, 2, ink(skin, false));
+    // The green key dials. The handset is the cue for that key.
+    draw_glyph(sc, sc.w / 2 - 8, 230, GLYPH_PHONE, GOOD);
 }
 
 /// Everything the four contact/message screens need to draw themselves. Passed as
@@ -2728,6 +2984,11 @@ pub fn draw_app(
     // UI loop already owns the number the player is about to read.
     vol: i64,
     vol_show: bool,
+    // Quick access. `anim` is 0 closed and 256 fully dropped from the status
+    // bar; the painter draws whatever fraction the loop has reached.
+    quick: &Quick,
+    cell_on: bool,
+    airplane: bool,
     number: &[u8],
     note: &[u8],
     skin: Skin,
@@ -2802,7 +3063,9 @@ pub fn draw_app(
             }
             // SETTINGS is its own screen now, not a second home page: the menu
             // opens it and BACK returns to the menu.
-            ScreenId::Settings => draw_settings(sc, st, bright, sound, skin, look_i, set_row),
+            ScreenId::Settings => draw_settings(
+                sc, st, bright, vol, sound, skin, look_i, set_row, cell_on, airplane,
+            ),
             ScreenId::System => draw_system(sc, st, note, skin, sys_row, look_i),
             ScreenId::Display => draw_display(sc, st, bright, skin, sound, disp_row),
             ScreenId::Phone => draw_phone(sc, st, number, note, skin),
@@ -2862,9 +3125,108 @@ pub fn draw_app(
     // on whichever screen the key was pressed on. A call is the one case that
     // matters most, and draw_call above does not know about the level, so the
     // OSD lands on top of the call screen instead of behind it.
-    if vol_show {
+    if vol_show && quick.adj == 0 {
         draw_vol_osd(sc, skin, vol);
     }
+    if quick.anim > 0 {
+        draw_quick(sc, st, skin, quick, cell_on, airplane, bright, vol);
+    }
+}
+
+/// What the quick panel is showing this frame.
+pub struct Quick {
+    pub anim: i32,
+    pub sel: usize,
+    /// 0 none, 1 volume, 2 brightness.
+    pub adj: u8,
+}
+
+pub const QUICK_N: usize = 5;
+
+/// The second row that grows out of the status bar, and the center adjuster.
+///
+/// The bar itself gets taller: the same glass, the same top edge, so the row
+/// reads as the LTE pane coming down rather than as a card laid on the clock.
+fn draw_quick(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    q: &Quick,
+    cell_on: bool,
+    airplane: bool,
+    bright: i64,
+    vol: i64,
+) {
+    let extra = (50 * q.anim.clamp(0, 256) / 256) as usize;
+    if extra > 0 {
+        match skin {
+            Skin::Liquid => sc.glass(6, 4, sc.w - 12, 36 + extra, 18, true),
+            _ => sc.rect(6, 40, sc.w - 12, extra, 0x00101820),
+        }
+        // The taller pane covered the icons. They go back on without the short
+        // glass, which would round off the join and hide the row coming down.
+        draw_status_icons(sc, st, skin);
+    }
+    if extra >= 28 {
+        let glyphs = [GLYPH_SPK, GLYPH_SUN, GLYPH_CELL, GLYPH_PLANE, GLYPH_WIFI];
+        let on = [true, true, cell_on, airplane, false];
+        let gap = 4usize;
+        let x0 = 12usize;
+        let bw = (sc.w - 24 - gap * (QUICK_N - 1)) / QUICK_N;
+        let y = 44usize;
+        let h = 28usize;
+        for i in 0..QUICK_N {
+            let x = x0 + i * (bw + gap);
+            let lit = i == q.sel;
+            row_panel(sc, skin, x, y, bw, h, lit || on[i] && (i == 2 || i == 3));
+            let c = if i == 4 {
+                DIM
+            } else if lit {
+                FG
+            } else if on[i] && (i == 2 || i == 3) {
+                GOOD
+            } else {
+                DIM
+            };
+            draw_glyph(sc, x + bw.saturating_sub(16) / 2, y + 6, glyphs[i], c);
+        }
+    }
+    if q.adj != 0 {
+        draw_adjust(sc, skin, q.adj, if q.adj == 1 { vol } else { bright });
+    }
+}
+
+fn draw_adjust(sc: &Screen, skin: Skin, adj: u8, level: i64) {
+    let w = sc.w.saturating_sub(48);
+    let x = (sc.w - w) / 2;
+    let y = 128usize;
+    let h = 64usize;
+    row_panel(sc, skin, x, y, w, h, true);
+    let label = if adj == 1 { b"VOLUME" as &[u8] } else { b"BRIGHT" };
+    let ink = match skin {
+        Skin::Og => OG_ACCENT,
+        Skin::Razr => RAZR_TEXT,
+        Skin::Liquid => FG,
+    };
+    say(sc, skin, x + 12, y + 8, label, 1, ink);
+    let max = if adj == 1 {
+        crate::chime::VOLUME_MAX
+    } else {
+        255
+    };
+    let mut buf = [0u8; 8];
+    let n = fmt_u64(level.max(0) as u64, &mut buf);
+    say(sc, skin, x + w - 12 - n * 6, y + 8, &buf[..n], 1, ink);
+    let tx = x + 12;
+    let ty = y + 28;
+    let tw = w - 24;
+    let th = 14usize;
+    sc.round_rect(tx, ty, tw, th, th / 2, INK);
+    let fill = (tw as i64 * level.clamp(0, max) / max.max(1)) as usize;
+    if fill > 0 {
+        sc.round_rect(tx, ty, fill.max(th), th, th / 2, ink);
+    }
+    say_c(sc, skin, y + 48, b"UP  DOWN", 1, DIM);
 }
 
 /// The bar the volume keys put on the glass.
@@ -3032,7 +3394,20 @@ pub fn draw_call(sc: &Screen, st: &Status, c: &crate::modem::CallState, sel: usi
     for (i, (label, color)) in rows.iter().enumerate().take(count) {
         let y = 178 + i * 36;
         row_panel(sc, skin, 24, y, sc.w - 48, 32, i == sel.min(count - 1));
-        say_c(sc, skin, y + 10, label, 2, *color);
+        let handset = if incoming {
+            i == 0
+        } else {
+            i == 2
+        };
+        let hang = if incoming { i == 1 } else { i == 2 };
+        if handset || hang {
+            let g = if hang { GLYPH_HANG } else { GLYPH_PHONE };
+            let c = if hang { BAD } else { GOOD };
+            draw_glyph(sc, sc.w / 2 - 8, y + 8, g, c);
+        } else {
+            draw_glyph(sc, 36, y + 8, GLYPH_SPK, *color);
+            say(sc, skin, 58, y + 10, label, 2, *color);
+        }
     }
 
     // Volume, as a bar: the only feedback the volume keys give while on a call.
@@ -3399,7 +3774,15 @@ pub fn draw_contact(sc: &Screen, st: &Status, skin: Skin, idx: usize, row: usize
     for (i, (label, color)) in rows.iter().enumerate() {
         let y = 160 + i * 32;
         panel_row(sc, skin, y, i == row);
-        say_c(sc, skin, y + 10, label, 1, *color);
+        if i == 0 {
+            draw_glyph(sc, 28, y + 9, GLYPH_PHONE, GOOD);
+            say(sc, skin, 50, y + 10, label, 1, *color);
+        } else if i == 1 {
+            draw_glyph(sc, 28, y + 9, GLYPH_MSG, *color);
+            say(sc, skin, 50, y + 10, label, 1, *color);
+        } else {
+            say_c(sc, skin, y + 10, label, 1, *color);
+        }
     }
     let _ = head;
 }
