@@ -20,36 +20,98 @@ mod sub;
 mod ui;
 mod contacts;
 mod messaging;
+mod cam_ui;
+mod video_rec;
+mod video_play;
+mod motion;
+mod recents;
+mod compose_ime;
+mod photos_ui;
 
 use ui::*;
 
+#[cfg(target_arch = "arm")]
 use core::arch::asm;
 
 // ---------------------------------------------------------------- syscalls
 // ARM EABI: number in r7, arguments in r0-r6, result in r0, `svc 0`.
 
 pub unsafe fn sys3(n: usize, a: usize, b: usize, c: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c);
+        -1
+    }
 }
 
 pub unsafe fn sys4(n: usize, a: usize, b: usize, c: usize, d: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r3") d, in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r3") d, in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c, d);
+        -1
+    }
+}
+
+pub unsafe fn sys6(
+    n: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+    f: usize,
+) -> isize {
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!(
+            "svc 0",
+            inlateout("r0") a as isize => r,
+            in("r1") b,
+            in("r2") c,
+            in("r3") d,
+            in("r4") e,
+            in("r5") f,
+            in("r7") n,
+            options(nostack)
+        );
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c, d, e, f);
+        -1
+    }
 }
 
 const SYS_WRITE: usize = 4;
 const SYS_READ: usize = 3;
-const SYS_CLOSE: usize = 6;
-const SYS_LSEEK: usize = 19;
-const SYS_IOCTL: usize = 54;
+pub const SYS_CLOSE: usize = 6;
+const SYS_FSYNC: usize = 118;
+const SYS_FTRUNCATE: usize = 93;
+pub const SYS_LSEEK: usize = 19;
+pub const SYS_SYNC: usize = 36;
+pub const SYS_IOCTL: usize = 54;
+pub const SYS_MUNMAP: usize = 91;
 const SYS_POLL: usize = 168;
+pub const SYS_MMAP2: usize = 192;
 const SYS_OPENAT: usize = 322;
-const SYS_NANOSLEEP: usize = 162;
+pub const SYS_MKDIRAT: usize = 323;
+pub const SYS_NANOSLEEP: usize = 162;
 const SYS_CLOCK_GETTIME: usize = 263;
 /// clock_settime(CLOCK_REALTIME, struct timespec) is **262** on ARM EABI.
 ///
@@ -85,6 +147,7 @@ const LINUX_REBOOT_MAGIC1: usize = 0xfee1_dead;
 const LINUX_REBOOT_MAGIC2: usize = 672_274_793;
 const LINUX_REBOOT_CMD_RESTART: usize = 0x0123_4567;
 const LINUX_REBOOT_CMD_RESTART2: usize = 0xa1b2_c3d4;
+const LINUX_REBOOT_CMD_POWER_OFF: usize = 0x4321_fedc;
 
 pub const O_RDWR: usize = 2;
 pub const O_WRONLY: usize = 1;
@@ -117,9 +180,9 @@ const MTKFB_POWEROFF: usize = 0x4F0D;
 
 /// Power the display engine. Both ioctls are idempotent in the driver, so a
 /// repeat is a no-op rather than a second resume.
-unsafe fn panel_engine(fb_fd: isize, on: bool) -> bool {
+fn panel_engine(fb_fd: isize, on: bool) -> bool {
     let cmd = if on { MTKFB_POWERON } else { MTKFB_POWEROFF };
-    sys3(SYS_IOCTL, fb_fd as usize, cmd, 0) >= 0
+    ioctl_noarg(fb_fd, cmd) >= 0
 }
 
 /// Read PID 1's nap-resume marker.
@@ -154,47 +217,58 @@ fn read_panel_mark() -> (u32, bool) {
 /// It has to run after every POWERON, flip ioctl or not, or the panel comes
 /// back lit, grey, and frozen. The restore clears the page it aims, so the
 /// frame has to be drawn after it.
-unsafe fn aim_scanout(fb_fd: isize, var: &mut FbVarScreenInfo, page: u32, h: usize) -> bool {
+fn aim_scanout(fb_fd: isize, var: &mut FbVarScreenInfo, page: u32, h: usize) -> bool {
     // POWERON rebuilds the panel. Read the geometry again before the restore,
     // because the pan copies this struct and rejects a zero size or depth.
-    let rv = sys3(
-        SYS_IOCTL,
-        fb_fd as usize,
-        FBIOGET_VSCREENINFO,
-        var as *mut FbVarScreenInfo as usize,
-    );
+    let rv = ioctl_ref(fb_fd, FBIOGET_VSCREENINFO, var);
     if rv < 0 || var.xres == 0 || var.yres == 0 || var.bits_per_pixel == 0 {
         return false;
     }
     let rows = if var.yres != 0 { var.yres as usize } else { h };
     var.activate = 0;
     var.yoffset = page * rows as u32;
-    sys3(
-        SYS_IOCTL,
-        fb_fd as usize,
-        MTKFB_META_RESTORE_SCREEN,
-        var as *mut FbVarScreenInfo as usize,
-    ) == 0
+    ioctl_ref(fb_fd, MTKFB_META_RESTORE_SCREEN, var) == 0
 }
 
 fn cstr(s: &[u8]) -> *const u8 {
     s.as_ptr()
 }
 
-pub unsafe fn open(path: &[u8], flags: usize) -> isize {
-    // 0o644, not 0: the mode argument applies when O_CREAT actually creates the
-    // file, and a created-as-0000 file is only reachable by root. The UI and
-    // init both run as root so nothing is broken today, but a settings file
-    // that nothing else can read is a trap for whatever reads it next.
-    sys4(SYS_OPENAT, (-100isize) as usize, cstr(path) as usize, flags, 0o644)
+fn is_cstr(s: &[u8]) -> bool {
+    s.contains(&0)
 }
 
-pub unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
+pub fn open(path: &[u8], flags: usize) -> isize {
+    if !is_cstr(path) {
+        return -22; // -EINVAL
+    }
+    // 0o644, not 0: the mode argument applies when O_CREAT actually creates the
+    // file, and a created-as-0000 file is only reachable by root.
+    unsafe { sys4(SYS_OPENAT, (-100isize) as usize, cstr(path) as usize, flags, 0o644) }
+}
+
+pub fn mkdir_p_one(path: &[u8], mode: usize) -> isize {
+    if !is_cstr(path) {
+        return -22;
+    }
+    unsafe { sys3(SYS_MKDIRAT, (-100isize) as usize, cstr(path) as usize, mode) }
+}
+
+pub fn lseek(fd: isize, off: isize, whence: usize) -> isize {
+    unsafe { sys3(SYS_LSEEK, fd as usize, off as usize, whence) }
+}
+
+pub fn write_fd(fd: isize, buf: &[u8]) -> isize {
     let mut done = 0isize;
     while (done as usize) < buf.len() {
-        let n = sys3(SYS_WRITE, fd as usize,
-                     buf.as_ptr() as usize + done as usize,
-                     buf.len() - done as usize);
+        let n = unsafe {
+            sys3(
+                SYS_WRITE,
+                fd as usize,
+                buf.as_ptr() as usize + done as usize,
+                buf.len() - done as usize,
+            )
+        };
         if n <= 0 {
             break;
         }
@@ -203,12 +277,340 @@ pub unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
     done
 }
 
-pub unsafe fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
-    sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len())
+pub fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
+    unsafe { sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) }
 }
 
-pub unsafe fn close(fd: isize) {
-    let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
+pub fn close(fd: isize) {
+    let _ = unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+}
+
+// ------------------------------------------------ audited safe boundary (BSS + syscalls)
+//
+// All UI/app modules compile with `#![forbid(unsafe_code)]`. Large static BSS
+// buffers live inside `BssCell<T>`, which enforces Rust aliasing rules at
+// runtime (RefCell-style atomic borrow state) instead of raw `static mut`.
+
+pub struct BssCell<T> {
+    state: core::sync::atomic::AtomicI32,
+    val: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for BssCell<T> {}
+
+pub struct BssRef<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRef<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRef<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.fetch_sub(1, core::sync::atomic::Ordering::Release);
+    }
+}
+
+pub struct BssRefMut<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRefMut<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.store(0, core::sync::atomic::Ordering::Release);
+    }
+}
+
+impl<T> BssCell<T> {
+    pub const fn new(val: T) -> Self {
+        Self {
+            state: core::sync::atomic::AtomicI32::new(0),
+            val: core::cell::UnsafeCell::new(val),
+        }
+    }
+
+    #[inline(always)]
+    pub fn borrow(&self) -> BssRef<'_, T> {
+        let mut cur = self.state.load(core::sync::atomic::Ordering::Relaxed);
+        loop {
+            if cur < 0 {
+                panic!("BssCell already mutably borrowed");
+            }
+            match self.state.compare_exchange_weak(
+                cur,
+                cur + 1,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => return BssRef { cell: self },
+                Err(next) => cur = next,
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn borrow_mut(&self) -> BssRefMut<'_, T> {
+        if self
+            .state
+            .compare_exchange(
+                0,
+                -1,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            panic!("BssCell borrow_mut conflict");
+        }
+        BssRefMut { cell: self }
+    }
+}
+
+pub fn unlink(path: &[u8]) -> isize {
+    if !is_cstr(path) {
+        return -22;
+    }
+    unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, cstr(path) as usize, 0) }
+}
+
+pub fn getdents64(fd: isize, buf: &mut [u8]) -> isize {
+    unsafe { sys3(SYS_GETDENTS64, fd as usize, buf.as_mut_ptr() as usize, buf.len()) }
+}
+
+pub fn stat64_meta(path: &[u8]) -> (u32, u32) {
+    if !is_cstr(path) {
+        return (0, 0);
+    }
+    let mut st = [0u8; 128];
+    let r = unsafe { sys3(SYS_STAT64, cstr(path) as usize, st.as_mut_ptr() as usize, 0) };
+    if r != 0 {
+        return (0, 0);
+    }
+    let lo = u32::from_le_bytes([st[48], st[49], st[50], st[51]]);
+    let hi = u32::from_le_bytes([st[52], st[53], st[54], st[55]]);
+    let mtime = u32::from_le_bytes([st[80], st[81], st[82], st[83]]);
+    (if hi > 0 { u32::MAX } else { lo }, mtime)
+}
+
+pub fn kill_pid(pid: isize, sig: usize) -> isize {
+    unsafe { sys3(SYS_KILL, pid as usize, sig, 0) }
+}
+
+pub fn wait4_pid(pid: isize, status: Option<&mut i32>, options: usize) -> isize {
+    let sp = match status {
+        Some(s) => s as *mut i32 as usize,
+        None => 0,
+    };
+    unsafe { sys4(SYS_WAIT4, pid as usize, sp, options, 0) }
+}
+
+pub fn ioctl_noarg(fd: isize, req: usize) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, 0) }
+}
+
+pub fn ioctl_ref<T>(fd: isize, req: usize, val: &mut T) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, val as *mut T as usize) }
+}
+
+pub fn ioctl_const<T>(fd: isize, req: usize, val: &T) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, val as *const T as usize) }
+}
+
+pub fn sync_fs() {
+    unsafe {
+        let _ = sys3(SYS_SYNC, 0, 0, 0);
+    }
+}
+
+pub fn sleep_ns(sec: i32, nsec: i32) {
+    let ts: [i32; 2] = [sec, nsec];
+    unsafe {
+        let _ = sys3(SYS_NANOSLEEP, ts.as_ptr() as usize, 0, 0);
+    }
+}
+
+pub fn munmap_raw(addr: isize, len: usize) -> isize {
+    if addr == 0 || (addr as usize) >= (-4095isize) as usize {
+        return 0;
+    }
+    unsafe { sys3(SYS_MUNMAP, addr as usize, len, 0) }
+}
+
+#[repr(C)]
+struct I2cMsgRaw {
+    addr: u16,
+    flags: u16,
+    len: u16,
+    buf: *mut u8,
+}
+
+#[repr(C)]
+struct I2cRdwrRaw {
+    msgs: *mut I2cMsgRaw,
+    nmsgs: u32,
+}
+
+pub fn i2c_rdwr_read(fd: isize, addr: u16, reg: u8, out: &mut [u8]) -> isize {
+    if out.len() > u16::MAX as usize {
+        return -22;
+    }
+    let mut r = reg;
+    let mut msgs = [
+        I2cMsgRaw {
+            addr,
+            flags: 0,
+            len: 1,
+            buf: &mut r,
+        },
+        I2cMsgRaw {
+            addr,
+            flags: 0x0001, // I2C_M_RD
+            len: out.len() as u16,
+            buf: out.as_mut_ptr(),
+        },
+    ];
+    let mut data = I2cRdwrRaw {
+        msgs: msgs.as_mut_ptr(),
+        nmsgs: 2,
+    };
+    unsafe { sys3(SYS_IOCTL, fd as usize, 0x0707 /* I2C_RDWR */, &mut data as *mut _ as usize) }
+}
+
+pub fn i2c_rdwr_write(fd: isize, addr: u16, bytes: &[u8]) -> isize {
+    if bytes.is_empty() || bytes.len() > 64 {
+        return -22;
+    }
+    let mut buf = [0u8; 64];
+    buf[..bytes.len()].copy_from_slice(bytes);
+    let mut msg = I2cMsgRaw {
+        addr,
+        flags: 0,
+        len: bytes.len() as u16,
+        buf: buf.as_mut_ptr(),
+    };
+    let mut data = I2cRdwrRaw {
+        msgs: &mut msg,
+        nmsgs: 1,
+    };
+    unsafe { sys3(SYS_IOCTL, fd as usize, 0x0707 /* I2C_RDWR */, &mut data as *mut _ as usize) }
+}
+
+#[repr(C)]
+struct SndXferiRaw {
+    result: i32,
+    buf: *mut u8,
+    frames: u32,
+}
+
+pub fn pcm_set_hw_params(fd: isize, req: usize, hw: &mut [u32; 151]) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, hw.as_mut_ptr() as usize) }
+}
+
+pub fn pcm_writei_frames(fd: isize, req: usize, buf: &[u8], frames: u32) -> (isize, i32) {
+    let mut xf = SndXferiRaw {
+        result: 0,
+        buf: buf.as_ptr() as *mut u8,
+        frames,
+    };
+    let rc = unsafe { sys3(SYS_IOCTL, fd as usize, req, &mut xf as *mut _ as usize) };
+    (rc, xf.result)
+}
+
+pub fn spawn_exec_wait(prog: &[u8], args: &[&[u8]]) -> isize {
+    if !is_cstr(prog) || args.len() > 14 {
+        return -22;
+    }
+    for a in args {
+        if !is_cstr(a) {
+            return -22;
+        }
+    }
+    let mut argv: [*const u8; 16] = [core::ptr::null(); 16];
+    argv[0] = prog.as_ptr();
+    let mut i = 0usize;
+    while i < args.len() {
+        argv[i + 1] = args[i].as_ptr();
+        i += 1;
+    }
+    argv[args.len() + 1] = core::ptr::null();
+    unsafe {
+        let pid = sys3(SYS_FORK, 0, 0, 0);
+        if pid == 0 {
+            let mut envp: [*const u8; 1] = [core::ptr::null()];
+            let _ = sys3(
+                SYS_EXECVE,
+                prog.as_ptr() as usize,
+                argv.as_mut_ptr() as usize,
+                envp.as_mut_ptr() as usize,
+            );
+            let _ = sys3(SYS_EXIT, 127, 0, 0);
+        } else if pid > 0 {
+            let mut st = 0i32;
+            let _ = sys4(SYS_WAIT4, pid as usize, &mut st as *mut i32 as usize, 0, 0);
+            return pid;
+        }
+        pid
+    }
+}
+
+pub fn spawn_bg_with_setup(prog: &[u8], arg1: &[u8], setup: impl FnOnce()) -> isize {
+    if !is_cstr(prog) || !is_cstr(arg1) {
+        return -22;
+    }
+    unsafe {
+        let pid = sys3(SYS_FORK, 0, 0, 0);
+        if pid == 0 {
+            setup();
+            let mut argv: [*const u8; 3] = [prog.as_ptr(), arg1.as_ptr(), core::ptr::null()];
+            let mut envp: [*const u8; 1] = [core::ptr::null()];
+            let _ = sys3(
+                SYS_EXECVE,
+                prog.as_ptr() as usize,
+                argv.as_mut_ptr() as usize,
+                envp.as_mut_ptr() as usize,
+            );
+            let _ = sys3(SYS_EXIT, 127, 0, 0);
+        }
+        pid
+    }
+}
+
+pub fn spawn_detached(work: impl FnOnce()) {
+    unsafe {
+        let pid = sys3(SYS_FORK, 0, 0, 0);
+        if pid == 0 {
+            let grand = sys3(SYS_FORK, 0, 0, 0);
+            if grand == 0 {
+                work();
+                let _ = sys3(SYS_EXIT, 0, 0, 0);
+            }
+            let _ = sys3(SYS_EXIT, 0, 0, 0);
+        } else if pid > 0 {
+            let _ = sys4(SYS_WAIT4, pid as usize, 0, 0, 0);
+        }
+    }
 }
 
 #[repr(C)]
@@ -220,9 +622,9 @@ struct PollFd {
 }
 
 /// Wait up to `ms` for the descriptor to become readable.
-pub unsafe fn poll_in(fd: isize, ms: i32) -> bool {
+pub fn poll_in(fd: isize, ms: i32) -> bool {
     let mut p = PollFd { fd: fd as i32, events: 1 /* POLLIN */, revents: 0 };
-    let r = sys3(SYS_POLL, &mut p as *mut PollFd as usize, 1, ms.max(0) as usize);
+    let r = unsafe { sys3(SYS_POLL, &mut p as *mut PollFd as usize, 1, ms.max(0) as usize) };
     r > 0 && (p.revents & 1) != 0
 }
 
@@ -237,8 +639,17 @@ pub unsafe fn poll_in(fd: isize, ms: i32) -> bool {
 /// never -- and this is the painter's thread. Non-blocking, a full queue is an
 /// immediate -EAGAIN, and a UNIX connect that is accepted completes at once, so
 /// nothing else changes. Callers poll before they read.
-pub unsafe fn socket_unix_connect(path: &[u8]) -> isize {
-    let fd = sys3(SYS_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */ | 0o4000 /* SOCK_NONBLOCK */, 0);
+pub fn socket_unix_connect(path: &[u8]) -> isize {
+    let mut n = 0usize;
+    while n < path.len() && n < 107 && path[n] != 0 {
+        n += 1;
+    }
+    if n == 0 {
+        return -22;
+    }
+    let fd = unsafe {
+        sys3(SYS_SOCKET, 1 /* AF_UNIX */, 1 /* SOCK_STREAM */ | 0o4000 /* SOCK_NONBLOCK */, 0)
+    };
     if fd < 0 {
         return fd;
     }
@@ -246,10 +657,9 @@ pub unsafe fn socket_unix_connect(path: &[u8]) -> isize {
     let mut addr = [0u8; 110];
     addr[0] = 1; // AF_UNIX little-endian
     addr[1] = 0;
-    let n = path.len().min(107);
     addr[2..2 + n].copy_from_slice(&path[..n]);
     let len = 2 + n + 1;
-    let r = sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, len);
+    let r = unsafe { sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, len) };
     if r < 0 {
         close(fd);
         return r;
@@ -258,7 +668,7 @@ pub unsafe fn socket_unix_connect(path: &[u8]) -> isize {
 }
 
 fn put(fd: isize, s: &str) {
-    unsafe {
+    {
         write_fd(fd, s.as_bytes());
     }
 }
@@ -283,7 +693,7 @@ fn put_num(fd: isize, mut v: i64) {
         i -= 1;
         buf[i] = b'-';
     }
-    unsafe {
+    {
         write_fd(fd, &buf[i..]);
     }
 }
@@ -392,35 +802,37 @@ const EV_KEY: u16 = 1;
 const WORD: usize = core::mem::size_of::<usize>();
 
 #[no_mangle]
-pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
-    unsafe {
-        let mut d = dst;
-        let mut s = src;
-        let mut left = n;
-        // Head: single bytes until a word store at `d` is aligned.
-        while left > 0 && (d as usize) & (WORD - 1) != 0 {
-            *d = *s;
-            d = d.add(1);
-            s = s.add(1);
-            left -= 1;
-        }
-        // Body: whole words. `d` is aligned here; `s` need not be.
-        while left >= WORD {
-            core::ptr::write_unaligned(
-                d as *mut usize,
-                core::ptr::read_unaligned(s as *const usize),
-            );
-            d = d.add(WORD);
-            s = s.add(WORD);
-            left -= WORD;
-        }
-        // Tail: fewer than WORD bytes remain.
-        while left > 0 {
-            *d = *s;
-            d = d.add(1);
-            s = s.add(1);
-            left -= 1;
-        }
+pub unsafe extern "C" fn memcpy(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let mut d = dst as *mut u8;
+    let mut s = src as *const u8;
+    let mut left = n;
+    // Head: single bytes until a word store at `d` is aligned.
+    while left > 0 && (d as usize) & (WORD - 1) != 0 {
+        *d = *s;
+        d = d.add(1);
+        s = s.add(1);
+        left -= 1;
+    }
+    // Body: whole words. `d` is aligned here; `s` need not be.
+    while left >= WORD {
+        core::ptr::write_unaligned(
+            d as *mut usize,
+            core::ptr::read_unaligned(s as *const usize),
+        );
+        d = d.add(WORD);
+        s = s.add(WORD);
+        left -= WORD;
+    }
+    // Tail: fewer than WORD bytes remain.
+    while left > 0 {
+        *d = *s;
+        d = d.add(1);
+        s = s.add(1);
+        left -= 1;
     }
     dst
 }
@@ -430,49 +842,56 @@ pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
 /// the normal case there (source and destination are neighbouring entries), so
 /// this cannot just be `memcpy`.
 #[no_mangle]
-pub extern "C" fn memmove(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memmove(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
     let d = dst as usize;
     let s = src as usize;
     if d <= s || d >= s + n {
         return memcpy(dst, src, n);
     }
-    unsafe {
-        let mut i = n;
-        while i > 0 {
-            i -= 1;
-            *dst.add(i) = *src.add(i);
-        }
+    let db = dst as *mut u8;
+    let sb = src as *const u8;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        *db.add(i) = *sb.add(i);
     }
     dst
 }
 
 #[no_mangle]
-pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {    unsafe {
-        let mut d = dst;
-        let mut left = n;
-        let byte = c as u8;
-        // Head to a word boundary, exactly as memcpy does.
-        while left > 0 && (d as usize) & (WORD - 1) != 0 {
-            *d = byte;
-            d = d.add(1);
-            left -= 1;
+pub unsafe extern "C" fn memset(
+    dst: *mut core::ffi::c_void,
+    c: i32,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let mut d = dst as *mut u8;
+    let mut left = n;
+    let byte = c as u8;
+    // Head to a word boundary, exactly as memcpy does.
+    while left > 0 && (d as usize) & (WORD - 1) != 0 {
+        *d = byte;
+        d = d.add(1);
+        left -= 1;
+    }
+    if left >= WORD {
+        // Splat the byte once. usize::MAX / 255 is 0x01010101 on arm32, so
+        // the multiply replicates it into every byte of the word; building
+        // that in the loop would cost four shifts and ors per word.
+        let word = (byte as usize).wrapping_mul(usize::MAX / 255);
+        while left >= WORD {
+            core::ptr::write_unaligned(d as *mut usize, word);
+            d = d.add(WORD);
+            left -= WORD;
         }
-        if left >= WORD {
-            // Splat the byte once. usize::MAX / 255 is 0x01010101 on arm32, so
-            // the multiply replicates it into every byte of the word; building
-            // that in the loop would cost four shifts and ors per word.
-            let word = (byte as usize).wrapping_mul(usize::MAX / 255);
-            while left >= WORD {
-                core::ptr::write_unaligned(d as *mut usize, word);
-                d = d.add(WORD);
-                left -= WORD;
-            }
-        }
-        while left > 0 {
-            *d = byte;
-            d = d.add(1);
-            left -= 1;
-        }
+    }
+    while left > 0 {
+        *d = byte;
+        d = d.add(1);
+        left -= 1;
     }
     dst
 }
@@ -490,38 +909,39 @@ pub extern "C" fn __aeabi_unwind_cpp_pr2() {}
 pub extern "C" fn rust_eh_personality() {}
 
 #[no_mangle]
-pub extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    unsafe {
-        let mut i = 0usize;
-        // Words first. Neither side needs a head: both loads are unaligned, and
-        // the only requirement is that a word read fits inside `n`.
-        while n - i >= WORD {
-            let x = core::ptr::read_unaligned(a.add(i) as *const usize);
-            let y = core::ptr::read_unaligned(b.add(i) as *const usize);
-            if x != y {
-                // Narrow to the first differing byte inside this word. Equality
-                // only needs the sign, but the old byte loop returned the byte
-                // difference and callers are allowed to have been relying on it.
-                let mut k = i;
-                while k < i + WORD {
-                    let (p, q) = (*a.add(k), *b.add(k));
-                    if p != q {
-                        return p as i32 - q as i32;
-                    }
-                    k += 1;
+pub unsafe extern "C" fn bcmp(
+    a: *const core::ffi::c_void,
+    b: *const core::ffi::c_void,
+    n: usize,
+) -> i32 {
+    let ab = a as *const u8;
+    let bb = b as *const u8;
+    let mut i = 0usize;
+    // Words first. Neither side needs a head: both loads are unaligned, and
+    // the only requirement is that a word read fits inside `n`.
+    while n - i >= WORD {
+        let x = core::ptr::read_unaligned(ab.add(i) as *const usize);
+        let y = core::ptr::read_unaligned(bb.add(i) as *const usize);
+        if x != y {
+            let mut k = i;
+            while k < i + WORD {
+                let (p, q) = (*ab.add(k), *bb.add(k));
+                if p != q {
+                    return p as i32 - q as i32;
                 }
+                k += 1;
             }
-            i += WORD;
         }
-        while i < n {
-            let (x, y) = (*a.add(i), *b.add(i));
-            if x != y {
-                return x as i32 - y as i32;
-            }
-            i += 1;
-        }
-        0
+        i += WORD;
     }
+    while i < n {
+        let (x, y) = (*ab.add(i), *bb.add(i));
+        if x != y {
+            return x as i32 - y as i32;
+        }
+        i += 1;
+    }
+    0
 }
 
 
@@ -530,7 +950,7 @@ pub extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
 
 /// Read a sysfs file into `buf`, returning the bytes read.
 pub fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY | O_CLOEXEC);
         if fd < 0 {
             return 0;
@@ -548,23 +968,24 @@ pub fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
 /// Replace a small file's contents. Used for cross-process handoff (the modem
 /// supervisor publishing to the UI), so it creates and truncates.
 pub fn write_file(path: &[u8], data: &[u8]) -> bool {
-    unsafe {
-        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
-        if fd < 0 {
-            return false;
-        }
-        let n = write_fd(fd, data);
-        close(fd);
-        n == data.len() as isize
+    let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
+    if fd < 0 {
+        return false;
     }
+    let n = write_fd(fd, data);
+    fsync_fd(fd);
+    close(fd);
+    n == data.len() as isize
 }
 
 /// Remove a marker file, ignoring "it was not there". Used for the flags whose
 /// presence is the value (the silent chime, the awake marker).
+pub fn fsync_fd(fd: isize) {
+    let _ = unsafe { sys3(SYS_FSYNC, fd as usize, 0, 0) };
+}
+
 pub fn unlink_file(path: &[u8]) -> bool {
-    unsafe {
-        sys3(SYS_UNLINKAT, (-100isize) as usize, cstr(path) as usize, 0) == 0
-    }
+    unlink(path) == 0
 }
 
 /// Decimal i32 with a leading minus when negative. Returns the bytes written.
@@ -613,6 +1034,7 @@ const PANEL_MARK: &[u8] = b"/tmp/vx-panel\0";
 const SMS_NEW: &[u8] = b"/tmp/vx-sms-new\0";
 
 const LID_LIT_SECS: i64 = 10;
+const PICKUP_WINDOW_SECS: i64 = 20;
 
 /// One pass of the ringtone, then a gap. `ring.wav` is a 1.6 s two-tone burst,
 /// so this leaves about a second of silence between passes — a phone's cadence
@@ -684,7 +1106,7 @@ const IDLE_STALL_MS: i64 = 250;
 /// Nothing has been touched for this long: drop the panel to DIM_LEVEL. The
 /// backlight is the largest power consumer we control, so dimming it after a
 /// short idle is worth far more battery than any amount of CPU tuning.
-const IDLE_DIM_MS: i64 = 20_000;
+const IDLE_DIM_MS: i64 = 12_000;
 
 /// Nothing has been touched for this long: turn the display off.
 ///
@@ -696,22 +1118,23 @@ const IDLE_DIM_MS: i64 = 20_000;
 /// cheaper: the backlight is the biggest thing on this device that we control.
 /// Dim comes first at `IDLE_DIM_MS`, so the last ten seconds are a warning
 /// rather than a sudden black screen.
-const SCREEN_OFF_MS: i64 = 30_000;
+const SCREEN_OFF_MS: i64 = 22_000;
+const CAM_IDLE_OFF_MS: i64 = 180_000;
 
 /// What to leak the backlight down to when idling. Not 0: the screen is still
 /// readable and the phone does not look dead, but it is several times cheaper.
-const DIM_LEVEL: i64 = 24;
+const DIM_LEVEL: i64 = 16;
 
 /// Buffer for the init log when the Log screen is open.
 ///
 /// The log lives in /tmp, which init mounts as tmpfs in the namespace the UI
 /// inherits, so the UI can read the same file PID 1 is writing. No IPC, no
 /// state file to go stale.
-static mut LOG_BUF: [u8; 4096] = [0; 4096];
+static LOG_BUF: BssCell<[u8; 4096]> = BssCell::new([0; 4096]);
 
 /// Read /tmp/vortex-init.log and return the bytes read.
 fn read_log(buf: &mut [u8]) -> &[u8] {
-    let fd = unsafe { open(b"/tmp/vortex-init.log\0", O_RDONLY | O_CLOEXEC) };
+    let fd = open(b"/tmp/vortex-init.log\0", O_RDONLY | O_CLOEXEC);
     if fd < 0 {
         return b"no log: /tmp/vortex-init.log missing";
     }
@@ -721,22 +1144,15 @@ fn read_log(buf: &mut [u8]) -> &[u8] {
     // meant a 5 KB log displayed its first 4 KB and hid every conclusion. This
     // cost several boot cycles: the interesting diagnostics were present on the
     // device and simply never on screen.
-    let end = unsafe { sys3(SYS_LSEEK, fd as usize, 0, 2) }; // SEEK_END
+    let end = lseek(fd, 0, 2); // SEEK_END
     if end > buf.len() as isize {
-        unsafe {
-            sys3(
-                SYS_LSEEK,
-                fd as usize,
-                (end - buf.len() as isize) as usize,
-                0,
-            )
-        };
+        let _ = lseek(fd, end - buf.len() as isize, 0);
     } else {
-        unsafe { sys3(SYS_LSEEK, fd as usize, 0, 0) };
+        let _ = lseek(fd, 0, 0);
     }
 
-    let n = unsafe { read_fd(fd, buf) };
-    unsafe { close(fd) };
+    let n = read_fd(fd, buf);
+    close(fd);
     if n <= 0 {
         return b"no log: empty";
     }
@@ -852,16 +1268,13 @@ fn lid_gpio() -> Option<bool> {
         };
     }
 
-    let fd = unsafe { open(b"/dev/mem\0", O_RDONLY | O_CLOEXEC) };
+    let fd = { open(b"/dev/mem\0", O_RDONLY | O_CLOEXEC) };
     if fd < 0 {
         return None;
     }
     let mut word = [0u8; 4];
-    let ok = unsafe {
-        sys3(SYS_LSEEK, fd as usize, (GPIO_BASE + DI) as usize, 0) >= 0
-            && read_fd(fd, &mut word) == 4
-    };
-    unsafe { close(fd) };
+    let ok = lseek(fd, (GPIO_BASE + DI) as isize, 0) >= 0 && read_fd(fd, &mut word) == 4;
+    { close(fd) };
     if !ok {
         return None;
     }
@@ -911,18 +1324,7 @@ fn read_starts_with(path: &[u8], prefix: &[u8]) -> bool {
 
 
 pub fn sleep_ms(ms: i64) {
-    #[repr(C)]
-    struct Ts {
-        sec: i32,
-        nsec: i32,
-    }
-    let t = Ts {
-        sec: (ms / 1000) as i32,
-        nsec: ((ms % 1000) * 1_000_000) as i32,
-    };
-    unsafe {
-        let _ = sys3(SYS_NANOSLEEP, &t as *const Ts as usize, 0, 0);
-    }
+    sleep_ns((ms / 1000) as i32, ((ms % 1000) * 1_000_000) as i32);
 }
 
 
@@ -1130,7 +1532,41 @@ const BRIGHT_MAX: i64 = 255;
 /// The level a phone comes up at when nothing has been saved. 120 was the old
 /// default and sat well above a comfortable indoor level; 72 is still above the
 /// first usable step, and a saved level replaces it on the next boot.
-const BRIGHT_DEFAULT: i64 = 72;
+const BRIGHT_DEFAULT: i64 = 48;
+const MOTION_FILE: &[u8] = b"/mnt/vendor/nvdata/vortex/motion\0";
+
+/// Adaptive CPU frequency/voltage and core hotplugging profiles.
+///
+/// The MT6739 `schedutil` governor scales Vcore voltage automatically along
+/// the OPP table as frequency changes. Capping `scaling_max_freq` and taking
+/// idle cores offline only writes sysfs when the profile transitions (zero
+/// syscalls in steady state).
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum CpuProfile {
+    Unset,
+    Dark,
+    Dim,
+    Active,
+    Boost,
+}
+
+fn apply_cpu_profile(cur: &mut CpuProfile, want: CpuProfile) {
+    if *cur == want {
+        return;
+    }
+    let (max_khz, c1, c2, c3) = match want {
+        CpuProfile::Unset => return,
+        CpuProfile::Dark => (299_000, 0, 0, 0),
+        CpuProfile::Dim => (416_000, 0, 0, 0),
+        CpuProfile::Active => (845_000, 0, 0, 0),
+        CpuProfile::Boost => (1_495_000, 1, 1, 1),
+    };
+    let _ = write_int(b"/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq\0", max_khz);
+    let _ = write_int(b"/sys/devices/system/cpu/cpu1/online\0", c1);
+    let _ = write_int(b"/sys/devices/system/cpu/cpu2/online\0", c2);
+    let _ = write_int(b"/sys/devices/system/cpu/cpu3/online\0", c3);
+    *cur = want;
+}
 const BRIGHT_FILE: &[u8] = b"/mnt/vendor/nvdata/vortex/bright\0";
 
 /// One arrow press. The chip's driver maps 1..255 onto a small number of real
@@ -1161,7 +1597,7 @@ fn write_int(path: &[u8], v: i64) -> bool {
     let mut buf = [0u8; 24];
     let n = fmt_u64(v.max(0) as u64, &mut buf);
     buf[n] = b'\n';
-    unsafe {
+    {
         let fd = open(path, O_WRONLY | O_CLOEXEC);
         if fd < 0 {
             return false;
@@ -1186,6 +1622,72 @@ fn write_int(path: &[u8], v: i64) -> bool {
 /// misc partition at all (46 partitions, none named misc); stock's own
 /// `bootonce-bootloader` in para has sat there through dozens of boots for the
 /// same reason.
+fn reboot_system(power_off: bool) -> ! {
+    sync_fs();
+    let cmd = if power_off {
+        LINUX_REBOOT_CMD_POWER_OFF
+    } else {
+        LINUX_REBOOT_CMD_RESTART
+    };
+    unsafe {
+        let _ = sys4(SYS_REBOOT, LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, cmd, 0);
+    }
+    loop {
+        sleep_ms(1000);
+    }
+}
+
+fn days_from_civil_p10(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn set_system_and_rtc_time(year: i64, month: i64, day: i64, hour: i64, min: i64) -> bool {
+    let local_epoch = days_from_civil_p10(year, month, day) * 86400 + hour * 3600 + min * 60;
+    let utc_epoch = local_epoch - tz_offset_minutes() * 60;
+    let set_ts = [utc_epoch as i32, 0i32];
+    unsafe {
+        let _ = sys3(SYS_CLOCK_SETTIME, 0, set_ts.as_ptr() as usize, 0);
+    }
+    save_epoch(utc_epoch);
+    // Decompose UTC epoch into civil Y/M/D H:M:S for /dev/rtc0.
+    let (uy, um, ud, uh, umin) = civil_from_epoch(utc_epoch);
+    let fd = { open(b"/dev/rtc0\0", O_RDWR) };
+    if fd < 0 {
+        return false;
+    }
+    let mut tm = [0i32; 9];
+    tm[0] = 0;
+    tm[1] = umin as i32;
+    tm[2] = uh as i32;
+    tm[3] = ud as i32;
+    tm[4] = (um - 1) as i32;
+    tm[5] = (uy - 1900) as i32;
+    let rc = ioctl_ref(fd, 0x4024_700a, &mut tm);
+    { close(fd) };
+    rc == 0
+}
+
+fn civil_from_epoch(epoch: i64) -> (i64, i64, i64, i64, i64) {
+    let z = epoch.div_euclid(86400) + 719468;
+    let sod = epoch.rem_euclid(86400);
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y, m, d, sod / 3600, (sod % 3600) / 60)
+}
+
 fn reboot_to_fastboot() -> ! {
     put(1, "vortex: rebooting to fastboot\n");
     unsafe {
@@ -1210,49 +1712,64 @@ fn save_frame(path: &[u8], buf: *const u8, w: usize, h: usize, stride: usize) ->
     if w == 0 || h == 0 || w > 256 {
         return false;
     }
-    unsafe {
-        let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
-        if fd < 0 {
-            return false;
-        }
-        let row = w * 3;
-        let pad = (4 - row % 4) % 4;
-        let size = 54 + (row + pad) * h;
-        let mut hdr = [0u8; 54];
-        hdr[0] = b'B';
-        hdr[1] = b'M';
-        hdr[2..6].copy_from_slice(&(size as u32).to_le_bytes());
-        hdr[10..14].copy_from_slice(&54u32.to_le_bytes());
-        hdr[14..18].copy_from_slice(&40u32.to_le_bytes());
-        hdr[18..22].copy_from_slice(&(w as i32).to_le_bytes());
-        hdr[22..26].copy_from_slice(&(h as i32).to_le_bytes());
-        hdr[26..28].copy_from_slice(&1u16.to_le_bytes());
-        hdr[28..30].copy_from_slice(&24u16.to_le_bytes());
-        write_fd(fd, &hdr);
-
-        static mut ROW: [u8; 256 * 3 + 4] = [0; 256 * 3 + 4];
-        let out = core::ptr::addr_of_mut!(ROW) as *mut u8;
-        for y in (0..h).rev() {
-            let src = buf.add(y * stride) as *const u32;
-            for x in 0..w {
-                let c = *src.add(x);
-                *out.add(x * 3) = (c >> 16) as u8;
-                *out.add(x * 3 + 1) = (c >> 8) as u8;
-                *out.add(x * 3 + 2) = c as u8;
-            }
-            for p in 0..pad {
-                *out.add(row + p) = 0;
-            }
-            write_fd(fd, core::slice::from_raw_parts(out, row + pad));
-        }
-        close(fd);
+    let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
+    if fd < 0 {
+        return false;
     }
+    let row = w * 3;
+    let pad = (4 - row % 4) % 4;
+    let size = 54 + (row + pad) * h;
+    let mut hdr = [0u8; 54];
+    hdr[0] = b'B';
+    hdr[1] = b'M';
+    hdr[2..6].copy_from_slice(&(size as u32).to_le_bytes());
+    hdr[10..14].copy_from_slice(&54u32.to_le_bytes());
+    hdr[14..18].copy_from_slice(&40u32.to_le_bytes());
+    hdr[18..22].copy_from_slice(&(w as i32).to_le_bytes());
+    hdr[22..26].copy_from_slice(&(h as i32).to_le_bytes());
+    hdr[26..28].copy_from_slice(&1u16.to_le_bytes());
+    hdr[28..30].copy_from_slice(&24u16.to_le_bytes());
+    write_fd(fd, &hdr);
+
+    static ROW: BssCell<[u8; 256 * 3 + 4]> = BssCell::new([0; 256 * 3 + 4]);
+    let mut out = ROW.borrow_mut();
+    let total_bytes = h * stride;
+    let raw = unsafe { core::slice::from_raw_parts(buf, total_bytes) };
+    for y in (0..h).rev() {
+        let line = &raw[y * stride..];
+        for x in 0..w {
+            let off = x * 4;
+            let c = u32::from_ne_bytes([line[off], line[off + 1], line[off + 2], line[off + 3]]);
+            out[x * 3] = (c >> 16) as u8;
+            out[x * 3 + 1] = (c >> 8) as u8;
+            out[x * 3 + 2] = c as u8;
+        }
+        for p in 0..pad {
+            out[row + p] = 0;
+        }
+        write_fd(fd, &out[..row + pad]);
+    }
+    close(fd);
     true
 }
 
 /// Append one line per event to a log, so behaviour can be observed without a
 /// debugger or a second console on the device.
+fn cap_log_fd(fd: isize, max_bytes: usize) {
+    let end = lseek(fd, 0, 2);
+    if end > max_bytes as isize {
+        unsafe {
+            let _ = sys3(SYS_FTRUNCATE, fd as usize, 0, 0);
+        }
+        let _ = lseek(fd, 0, 0);
+    }
+}
+
 fn log_event(type_: u16, code: u16, value: i32) {
+    // Log EV_KEY presses only (skip releases and auto-repeats); keep non-key events (EV_SW).
+    if type_ == 1 && value != 1 {
+        return;
+    }
     let mut buf = [0u8; 40];
     let mut n = 0;
     n += copy(b"t", &mut buf[n..]);
@@ -1263,11 +1780,16 @@ fn log_event(type_: u16, code: u16, value: i32) {
     n += fmt_u64(value.max(0) as u64, &mut buf[n..]);
     buf[n] = b'\n';
     n += 1;
-    unsafe {
+    {
+        static KEY_LOG_WRITES: core::sync::atomic::AtomicU32 =
+            core::sync::atomic::AtomicU32::new(0);
         let fd = open(b"/data/local/tmp/vx-keys.log\0",
                       O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
         if fd < 0 {
             return;
+        }
+        if (KEY_LOG_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) & 63) == 0 {
+            cap_log_fd(fd, 32 * 1024);
         }
         write_fd(fd, &buf[..n]);
         close(fd);
@@ -1287,10 +1809,15 @@ fn log_event(type_: u16, code: u16, value: i32) {
 /// become the thing that wears out the display loop. Overflow is handled by the
 /// file being truncated at startup, not by seeking to the end of a growing file.
 pub fn ui_log(s: &[u8]) {
-    unsafe {
+    {
+        static UI_LOG_WRITES: core::sync::atomic::AtomicU32 =
+            core::sync::atomic::AtomicU32::new(0);
         let fd = open(b"/tmp/vortex-ui.log\0", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC);
         if fd < 0 {
             return;
+        }
+        if (UI_LOG_WRITES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) & 31) == 0 {
+            cap_log_fd(fd, 64 * 1024);
         }
         write_fd(fd, s);
         close(fd);
@@ -1316,6 +1843,7 @@ pub fn ui_log_num(v: i64) {
     ui_log(&buf[..n]);
 }
 
+#[allow(dead_code)]
 fn key_name(code: u16) -> &'static str {
     match code {
         2..=10 => "0-9",
@@ -1428,24 +1956,20 @@ fn set_rtc_epoch(epoch: i64) {
     tm[3] = day as i32;
     tm[4] = (month - 1) as i32;
     tm[5] = (year - 1900) as i32;
-    unsafe {
-        let fd = open(b"/dev/rtc0\0", O_RDWR);
-        if fd < 0 {
-            return;
-        }
-        let _ = sys3(SYS_IOCTL, fd as usize, 0x4024_700a, tm.as_mut_ptr() as usize);
-        close(fd);
+    let fd = open(b"/dev/rtc0\0", O_RDWR);
+    if fd < 0 {
+        return;
     }
+    let _ = ioctl_ref(fd, 0x4024_700a, &mut tm);
+    close(fd);
 }
 
-fn read_status() -> Status {
+fn read_status(detailed: bool) -> Status {
     let epoch = now_secs() + tz_offset_minutes() * 60;
     let days = if epoch >= 0 { epoch / 86400 } else { (epoch - 86399) / 86400 };
     let sod = epoch - days * 86400;
     let (year, month, day) = civil_from_days(days);
 
-    let uv = read_int(b"/sys/class/power_supply/battery/voltage_now\0", -1);
-    let mv = if uv > 0 { uv / 1000 } else { -1 };
     let link = read_starts_with(b"/sys/class/net/ccmni0/operstate\0", b"up");
 
     // Modem fields come from the supervisor's last publish, never from a live
@@ -1457,9 +1981,32 @@ fn read_status() -> Status {
     // sample, which is why the screen used to say 0% on a full pack. Fall back
     // to the pack voltage rather than printing a zero that is not true.
     let mut batt = read_int(b"/sys/class/power_supply/battery/capacity\0", -1);
+    let mut mv = -1;
+    if detailed || !(0..=100).contains(&batt) {
+        let uv = read_int(b"/sys/class/power_supply/battery/voltage_now\0", -1);
+        mv = if uv > 0 { uv / 1000 } else { -1 };
+    }
     if !(0..=100).contains(&batt) {
         batt = capacity_from_mv(mv);
     }
+
+    let mut stb = [0u8; 16];
+    let stn = read_file(b"/sys/class/power_supply/battery/status\0", &mut stb);
+    let st = &stb[..stn.max(0) as usize];
+    let st_charging = st.starts_with(b"Charging");
+    let st_discharging = st.starts_with(b"Discharging");
+    let st_full = st.starts_with(b"Full");
+
+    let temp_dc = if detailed {
+        read_int(b"/sys/class/power_supply/battery/temp\0", i64::MIN)
+    } else {
+        i64::MIN
+    };
+    let cur_ua = if detailed {
+        read_int(b"/sys/class/power_supply/battery/current_now\0", 0)
+    } else {
+        0
+    };
 
     Status {
         hour: (sod / 3600) as u64,
@@ -1470,16 +2017,15 @@ fn read_status() -> Status {
         day,
         batt,
         mv,
-        temp_dc: read_int(b"/sys/class/power_supply/battery/temp\0", i64::MIN),
-        charging: read_starts_with(
-            b"/sys/class/power_supply/battery/status\0", b"Charging")
-            || read_starts_with(b"/sys/class/power_supply/usb/online\0", b"1"),
-        full: read_starts_with(
-            b"/sys/class/power_supply/battery/status\0", b"Full"),
+        temp_dc,
+        charging: st_charging
+            || (!st_discharging
+                && read_starts_with(b"/sys/class/power_supply/usb/online\0", b"1")),
+        full: st_full,
         // Positive = charging, negative = draining. This is the number that says
         // whether a "fast" charger is actually delivering anything, so SYSTEM
         // shows it rather than inferring charge state from the status string.
-        cur_ua: read_int(b"/sys/class/power_supply/battery/current_now\0", 0),
+        cur_ua,
         csq: modem_state.0,
         registered: modem_state.1 == 1 || link,
         reg_known: modem_state.1 >= 0 || link,
@@ -1512,7 +2058,13 @@ fn set_ringer(cached: &mut Status, step: fn(u8) -> u8) {
 /// namespace, so the answer is the truth at paint time. Choosing a file inside
 /// each filesystem rather than the mount point itself means an empty directory
 /// that failed to mount is not mistaken for a success.
+static MOUNT_BITS_CACHED: core::sync::atomic::AtomicU8 =
+    core::sync::atomic::AtomicU8::new(0);
+
 fn mount_bits() -> u8 {
+    if MOUNT_BITS_CACHED.load(core::sync::atomic::Ordering::Relaxed) == 0x0f {
+        return 0x0f;
+    }
     let mut bits = 0u8;
     for (path, bit) in [
         (&b"/system/bin\0"[..], 1u8),
@@ -1520,12 +2072,13 @@ fn mount_bits() -> u8 {
         (&b"/data/system\0"[..], 4),
         (&b"/vendor/bin/hw/mtkfusionrild\0"[..], 8),
     ] {
-        let fd = unsafe { open(path, O_RDONLY | O_CLOEXEC) };
+        let fd = { open(path, O_RDONLY | O_CLOEXEC) };
         if fd >= 0 {
-            unsafe { close(fd) };
+            { close(fd) };
             bits |= bit;
         }
     }
+    MOUNT_BITS_CACHED.store(bits, core::sync::atomic::Ordering::Relaxed);
     bits
 }
 
@@ -1640,10 +2193,11 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // We draw into our own buffer in RAM, then push it to the back page and
     // flip. Static because we have no allocator.
-    static mut FRAME: [u32; 256 * 320] = [0; 256 * 320];
-    let frame_ptr = &raw mut FRAME;
-    let buf = (*frame_ptr).as_mut_ptr() as *mut u8;
-    let sc = Screen { fb: buf, stride, w, h };
+    static FRAME: BssCell<[u32; 256 * 320]> = BssCell::new([0; 256 * 320]);
+    let mut frame_guard = FRAME.borrow_mut();
+    let frame_cells = core::cell::Cell::from_mut(&mut *frame_guard).as_array_of_cells();
+    let buf = frame_cells.as_ptr() as *const u8;
+    let sc = Screen { fb: frame_cells, stride_px: stride / 4, w, h };
 
     // Keypad, power and hall each register their own event node, and the
     // order is not fixed. Read every one that opened. The hinge state itself
@@ -1693,10 +2247,11 @@ pub unsafe extern "C" fn _start() -> ! {
     // Last time the mailbox file was re-read, in the same seconds clock as
     // `now` in the loop. Zero means "immediately".
     let mut last_msg_reload: i64 = 0;
+    let mut last_sms_fetch: i64 = 0;
     let mut lid_key = NO_LID_KEY;
     let mut last_meta: i64 = -1;
     let mut last_saved: i64 = -1;
-    let mut cached = read_status();
+    let mut cached = read_status(false);
     let mut ev = InputEvent::default();
     let mut frames: i64 = 0;
     // The starting brightness. A read of 0 means the panel was dark when this
@@ -1757,13 +2312,43 @@ pub unsafe extern "C" fn _start() -> ! {
     // Set when this pass powered the panel on. The ST7789 comes out of sleep
     // white until a frame is written, so the backlight stays down until that
     // frame has been flipped.
-    let mut frame_before_light = false;
+    let mut _frame_before_light = false;
     let mut light_after_frame: i64 = 0;
     // Sticky across passes. The sleep-out leaves the panel white, so the LED
     // stays down until a frame has actually been committed.
     let mut hold_light = true;
-    let mut frame_committed = false;
+    let mut frame_committed;
     let mut screen = ScreenId::Home;
+    let mut cam_status = [0u8; 32];
+    let mut cam_status_len: usize = 0;
+    let mut cam_grid: bool = false;
+    let mut cam_level: bool = false;
+    let mut usb_active: bool = false;
+    let mut c_query = [0u8; 16];
+    let mut c_qlen: usize = 0;
+    let mut r_sel: usize = 0;
+    let mut r_top: usize = 0;
+    let mut ts_vals: [i32; 5] = [2026, 1, 1, 12, 0];
+    let mut ts_row: usize = 0;
+    let mut sys_confirm: u8 = 0;
+    let mut prev_call_phase: Option<modem::Phase> = None;
+    recents::load();
+    let mut pickup_armed: bool = false;
+    let mut pocket_locked: bool = false;
+    let mut pickup_until: i64 = 0;
+    let mut prev_covered: bool = false;
+    let mut ph_sel: usize = 0;
+    let mut ph_top: usize = 0;
+    let mut ph_hud: bool = true;
+    let mut ph_loaded: bool = false;
+    let mut ime_overlay: u16 = 0;
+    let mut ime_hold_key: u16 = 0;
+    let mut ime_hold_ms: i64 = 0;
+    let mut ime_hold_fired: bool = false;
+    let mut ime_pred_sel: usize = 0;
+    let mut ime_focus_send: bool = false;
+    let mut ph_thumb_pending: bool = false;
+    let mut cam_status_until: i64 = 0;
     // Where BACK goes from SYSTEM / DISPLAY / LOG. They are opened either from
     // the menu (so BACK returns to the menu) or from SETTINGS (BACK returns to
     // SETTINGS) -- opening one from SETTINGS and being dropped at HOME loses the
@@ -1778,6 +2363,11 @@ pub unsafe extern "C" fn _start() -> ! {
     // Whether the panel is currently dimmed by the idle timer, so the level is
     // written once per transition instead of every second.
     let mut dimmed = false;
+    let mut cpu_profile = CpuProfile::Unset;
+    // Drop back to 299 MHz faster between frames and avoid boosting voltage on
+    // tiny 1 ms background wakeups.
+    let _ = write_int(b"/sys/devices/system/cpu/cpufreq/schedutil/down_rate_limit_us\0", 500);
+    let _ = write_int(b"/sys/devices/system/cpu/cpufreq/schedutil/up_rate_limit_us\0", 4_000);
     apply_look(look);
     // Seed the disc field before the first frame. BLOBS is statically zeroed, so
     // until step_blobs() runs every disc sits at (0,0) with no radius and the
@@ -1906,6 +2496,8 @@ pub unsafe extern "C" fn _start() -> ! {
     let mut slide_p_from: i32 = 0;
     let mut slide_p_to: i32 = 256;
     let mut sound_on = !chime::muted();
+    let mut calm_motion = read_int(MOTION_FILE, 0) != 0;
+    ui::set_calm_motion(calm_motion);
     // Which DISPLAY row the arrows act on: 0 brightness, 1 flip sound, 2 ringer.
     let mut disp_row = 0usize;
     // The home screen's page: 0 is the clock and the apps, 1 is SETTINGS. Paging
@@ -1954,7 +2546,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // Start the UI log fresh and record the state this process began in. A
     // stale log from a previous boot is worse than no log: it is the file someone
     // reads when the current one says nothing.
-    unsafe {
+    {
         let fd = open(b"/tmp/vortex-ui.log\0",
                       O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC);
         if fd >= 0 {
@@ -2011,7 +2603,7 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }
         last_pass_ms = pt;
-        frame_before_light = hold_light;
+        _frame_before_light = hold_light;
         frame_committed = false;
         // How long since the last key, and whether the panel should be lit.
         // LIT drives the animation, the repaint loop and the hinge rate; the
@@ -2024,20 +2616,20 @@ pub unsafe extern "C" fn _start() -> ! {
         // covered, and the thirty-second timer is what saves the battery.
         let covered = shut && lid_trusted;
         let lit = !covered && panel_on && !screen_off;
-
-        // Publish "somebody is looking at this phone" for PID 1's bearer keeper.
-        // That keeper is a repair loop, not a service: while the panel is dark
-        // and no call is up, nothing it does is useful, yet it polls the modem
-        // through a full AT round every 15 s -- all night, 240 rounds an hour,
-        // each one a baseband wakeup that keeps the modem out of its own idle
-        // state. It reads this marker to slow down instead. Written on the
-        // transition only, so this is two file operations per wake/sleep.
-        if lit != awake_published {
-            awake_published = lit;
-            if lit {
-                write_file(AWAKE, b"1\n");
+        if covered != prev_covered {
+            prev_covered = covered;
+            if covered {
+                pickup_armed = true;
+                pocket_locked = false;
+                pickup_until = now + PICKUP_WINDOW_SECS;
+                motion::reset_pickup();
+                cached = read_status(false);
+                last_meta = now;
             } else {
-                unlink_file(AWAKE);
+                pickup_armed = false;
+                pocket_locked = false;
+                pickup_until = 0;
+                motion::reset_pickup();
             }
         }
 
@@ -2055,6 +2647,289 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }
         let call_live = call.phase.is_some();
+        if call.phase != prev_call_phase {
+            if prev_call_phase == Some(modem::Phase::Incoming) {
+                if call.phase == Some(modem::Phase::Active) {
+                    recents::add(recents::KIND_IN, now, &call.number[..call.nlen]);
+                } else if call.phase == Some(modem::Phase::Missed)
+                    || call.phase == Some(modem::Phase::Ended)
+                {
+                    recents::add(recents::KIND_MISSED, now, &call.number[..call.nlen]);
+                }
+            }
+            prev_call_phase = call.phase;
+        }
+        if screen == ScreenId::Camera && (call_live || shut) {
+            cam_ui::close_stream();
+            screen = ScreenId::Home;
+            hpage = 1;
+            sel = 3;
+            cam_status_len = 0;
+            shown_sec = -1;
+            ui_log(b"cam_ui: auto-closed on call/lid\n");
+        }
+        if screen == ScreenId::VideoPlay && (call_live || shut) {
+            video_play::close();
+            screen = ScreenId::Photos;
+            shown_sec = -1;
+        }
+        // 1-shot test trigger for verifying Camera UI over the serial console.
+        {
+            let cfd = open(b"/tmp/vx-cam-cmd\0", O_RDONLY | O_CLOEXEC);
+            if cfd >= 0 {
+                let mut cb = [0u8; 16];
+                let cn = read_fd(cfd, &mut cb);
+                close(cfd);
+                let _ = unlink_file(b"/tmp/vx-cam-cmd\0");
+                let mut clen = if cn > 0 { cn as usize } else { 0 };
+                while clen > 0
+                    && (cb[clen - 1] == b'\n' || cb[clen - 1] == b'\r' || cb[clen - 1] == b' ')
+                {
+                    clen -= 1;
+                }
+                let cmd = &cb[..clen];
+                if cmd == b"open" {
+                    if !call_live && !shut {
+                        if usb_active {
+                            let _ = modem::usb_storage(false);
+                            usb_active = false;
+                        }
+                        let m = cam_ui::read_saved_mode();
+                        if cam_ui::set_mode(m) {
+                            screen = ScreenId::Camera;
+                            cam_status_len = 0;
+                            panel_on = true;
+                            screen_off = false;
+                            dimmed = false;
+                            last_key_ms = now_ms();
+                            panel_dirty = true;
+                            shown_sec = -1;
+                        }
+                    }
+                } else if cmd == b"mode" && screen == ScreenId::Camera {
+                    let next = match cam_ui::mode() {
+                        ui::CamMode::Photo => ui::CamMode::Video,
+                        ui::CamMode::Video => ui::CamMode::Smooth,
+                        ui::CamMode::Smooth => ui::CamMode::Photo,
+                    };
+                    let ok = cam_ui::set_mode(next);
+                    let msg: &[u8] = if !ok {
+                        b"MODE ERR"
+                    } else {
+                        match next {
+                            ui::CamMode::Photo => b"PHOTO 2MP",
+                            ui::CamMode::Video => b"VIDEO 2MP 30",
+                            ui::CamMode::Smooth => b"SMOOTH 720P 60",
+                        }
+                    };
+                    let n = msg.len().min(cam_status.len());
+                    cam_status[..n].copy_from_slice(&msg[..n]);
+                    cam_status_len = n;
+                    cam_status_until = now_ms() + 1500;
+                    shown_sec = -1;
+                } else if cmd == b"rec" && screen == ScreenId::Camera {
+                    if cam_ui::is_recording() {
+                        let mut name = [0u8; 32];
+                        let n = cam_ui::stop_recording(&mut name);
+                        let pref = b"SAVED ";
+                        let mut k = 0usize;
+                        while k < pref.len() && k < cam_status.len() {
+                            cam_status[k] = pref[k];
+                            k += 1;
+                        }
+                        let mut j = 0usize;
+                        while j < n && k + j < cam_status.len() {
+                            cam_status[k + j] = name[j];
+                            j += 1;
+                        }
+                        cam_status_len = k + j;
+                        cam_status_until = now_ms() + 2500;
+                    } else if cam_ui::mode() != ui::CamMode::Photo {
+                        if cam_ui::start_recording(motion::orient()) {
+                            let msg = b"REC";
+                            cam_status[..msg.len()].copy_from_slice(msg);
+                            cam_status_len = msg.len();
+                            cam_status_until = now_ms() + 1200;
+                        } else {
+                            let msg = b"REC ERR";
+                            cam_status[..msg.len()].copy_from_slice(msg);
+                            cam_status_len = msg.len();
+                            cam_status_until = now_ms() + 2000;
+                        }
+                    }
+                    shown_sec = -1;
+                } else if cmd == b"snap" && screen == ScreenId::Camera {
+                    let mut name = [0u8; 32];
+                    let n = cam_ui::capture_photo(&mut name, motion::orient());
+                    if n > 0 {
+                        let pref = b"SAVED ";
+                        let mut k = 0usize;
+                        while k < pref.len() && k < cam_status.len() {
+                            cam_status[k] = pref[k];
+                            k += 1;
+                        }
+                        let mut j = 0usize;
+                        while j < n && k + j < cam_status.len() {
+                            cam_status[k + j] = name[j];
+                            j += 1;
+                        }
+                        cam_status_len = k + j;
+                    } else {
+                        let msg = b"SAVE FAILED";
+                        cam_status[..msg.len()].copy_from_slice(msg);
+                        cam_status_len = msg.len();
+                    }
+                    cam_status_until = now_ms() + 2500;
+                    shown_sec = -1;
+                } else if cmd == b"grid" && screen == ScreenId::Camera {
+                    cam_grid = !cam_grid;
+                    let msg: &[u8] = if cam_grid { b"GRID ON" } else { b"GRID OFF" };
+                    cam_status[..msg.len()].copy_from_slice(msg);
+                    cam_status_len = msg.len();
+                    cam_status_until = now_ms() + 1200;
+                    shown_sec = -1;
+                } else if cmd == b"level" && screen == ScreenId::Camera {
+                    cam_level = !cam_level;
+                    let msg: &[u8] = if cam_level { b"LEVEL ON" } else { b"LEVEL OFF" };
+                    cam_status[..msg.len()].copy_from_slice(msg);
+                    cam_status_len = msg.len();
+                    cam_status_until = now_ms() + 1200;
+                    shown_sec = -1;
+                } else if cmd == b"orient" && screen == ScreenId::Camera {
+                    motion::poll(now_ms());
+                    let (gx, gy, gz) = motion::sample_mg();
+                    ui_log(b"motion: avail=");
+                    ui_log_num(if motion::available() { 1 } else { 0 });
+                    ui_log(b" mg=(");
+                    ui_log_num(gx as i64);
+                    ui_log(b",");
+                    ui_log_num(gy as i64);
+                    ui_log(b",");
+                    ui_log_num(gz as i64);
+                    ui_log(b") orient=");
+                    ui_log_num(motion::orient() as i64);
+                    ui_log(b" deg10=");
+                    match motion::level_deg_x10() {
+                        Some(d) => ui_log_num(d as i64),
+                        None => ui_log(b"none"),
+                    }
+                    ui_log(b"\n");
+                } else if cmd == b"pat" && screen == ScreenId::Camera {
+                    let on = cam_ui::toggle_pattern();
+                    let msg: &[u8] = if on { b"TEST PATTERN" } else { b"LIVE SENSOR" };
+                    let n = msg.len().min(cam_status.len());
+                    cam_status[..n].copy_from_slice(&msg[..n]);
+                    cam_status_len = n;
+                    cam_status_until = now_ms() + 1500;
+                    shown_sec = -1;
+                } else if cmd == b"view" {
+                    let t0 = now_ms();
+                    let n = photos_ui::scan();
+                    let (grid_ok, _) = if n > 0 { photos_ui::ensure_grid_thumbs(0, 9) } else { (0, false) };
+                    let ok = if n > 0 { photos_ui::load(0) } else { false };
+                    let (pw, ph) = photos_ui::loaded_dims();
+                    ui_log(b"photos: count=");
+                    ui_log_num(n as i64);
+                    ui_log(b" grid_ok=");
+                    ui_log_num(grid_ok as i64);
+                    ui_log(b" load[0]=");
+                    ui_log(if ok { b"true " } else { b"false " });
+                    if let Some((nm_buf, nm_len, sz)) = photos_ui::entry(0) {
+                        ui_log(&nm_buf[..nm_len]);
+                        ui_log(b" sz=");
+                        ui_log_num(sz as i64);
+                        ui_log(b" ");
+                    }
+                    ui_log_num(pw as i64);
+                    ui_log(b"x");
+                    ui_log_num(ph as i64);
+                    ui_log(b" ");
+                    ui_log_num(now_ms() - t0);
+                    ui_log(b"ms\n");
+                    if ok {
+                        ph_sel = 0;
+                        ph_top = 0;
+                        ph_hud = true;
+                        ph_loaded = true;
+                        screen = ScreenId::PhotoView;
+                        panel_on = true;
+                        screen_off = false;
+                        dimmed = false;
+                        last_key_ms = now_ms();
+                        panel_dirty = true;
+                        shown_sec = -1;
+                    }
+                } else if cmd == b"play" {
+                    let n = photos_ui::scan();
+                    let mut found = -1isize;
+                    let mut i = 0usize;
+                    while i < n {
+                        if photos_ui::entry_is_video(i) {
+                            found = i as isize;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    if found >= 0 {
+                        if let Some((nm_buf, nm_len, _)) = photos_ui::entry(found as usize) {
+                            if video_play::open_video(&nm_buf[..nm_len]) {
+                                screen = ScreenId::VideoPlay;
+                                panel_on = true;
+                                screen_off = false;
+                                dimmed = false;
+                                last_key_ms = now_ms();
+                                panel_dirty = true;
+                                shown_sec = -1;
+                            }
+                        }
+                    }
+                } else if cmd == b"play_close" && screen == ScreenId::VideoPlay {
+                    video_play::close();
+                    screen = ScreenId::Photos;
+                    shown_sec = -1;
+                } else if cmd == b"usb_on" {
+                    usb_active = modem::usb_storage(true);
+                    shown_sec = -1;
+                } else if cmd == b"power" {
+                    ui_log(b"power: motion_avail=");
+                    ui_log_num(if motion::available() { 1 } else { 0 });
+                    ui_log(b" rec=");
+                    ui_log_num(if cam_ui::is_recording() { 1 } else { 0 });
+                    ui_log(b" vplay=");
+                    ui_log_num(if video_play::is_open() { 1 } else { 0 });
+                    ui_log(b" pickup=");
+                    ui_log_num(if pickup_armed { 1 } else { 0 });
+                    ui_log(b" pocket=");
+                    ui_log_num(if pocket_locked { 1 } else { 0 });
+                    ui_log(b" sil=");
+                    ui_log_num(if ring_silenced { 1 } else { 0 });
+                    ui_log(b"\n");
+                } else if cmd == b"p10" {
+                    recents::add(recents::KIND_OUT, now, b"5551234567");
+                    let rc = recents::count();
+                    let fc = contacts::filtered_count(b"");
+                    ui_log(b"p10: recents=");
+                    ui_log_num(rc as i64);
+                    ui_log(b" contacts=");
+                    ui_log_num(fc as i64);
+                    ui_log(b" epoch=");
+                    ui_log_num(now);
+                    ui_log(b"\n");
+                } else if cmd == b"usb_off" {
+                    let _ = modem::usb_storage(false);
+                    usb_active = false;
+                    shown_sec = -1;
+                } else if cmd == b"close" && screen == ScreenId::Camera {
+                    cam_ui::close_stream();
+                    screen = ScreenId::Home;
+                    hpage = 1;
+                    sel = 3;
+                    cam_status_len = 0;
+                    last_key_ms = now_ms();
+                    shown_sec = -1;
+                }
+            }
+        }
         if call_live != was_in_call {
             was_in_call = call_live;
             // Every call starts with END CALL selected, not whatever the last
@@ -2090,17 +2965,37 @@ pub unsafe extern "C" fn _start() -> ! {
         // removed here so standby can resume once the screen times out again.
         let mut sms_mark = [0u8; 4];
         if read_file(SMS_NEW, &mut sms_mark) > 0 {
+            if !awake_published {
+                write_file(AWAKE, b"1\n");
+                awake_published = true;
+            }
             unlink_file(SMS_NEW);
+            if contacts::count() == 0 {
+                contacts::load();
+            }
             messaging::load();
             note = b"NEW MESSAGE";
             shown_sec = -1;
             panel_dirty = true;
             sms_peer_n = 0;
             sms_text_n = 0;
-            if messaging::count() > 0 {
-                if let Some(m) = messaging::get(messaging::count() - 1) {
-                    sms_peer_n = m.peer().len().min(sms_peer.len());
-                    sms_peer[..sms_peer_n].copy_from_slice(&m.peer()[..sms_peer_n]);
+            let mut pick_idx: Option<usize> = None;
+            let mut mi = messaging::count();
+            while mi > 0 {
+                mi -= 1;
+                if let Some(m) = messaging::get(mi) {
+                    if !m.out {
+                        pick_idx = Some(mi);
+                        break;
+                    }
+                }
+            }
+            if pick_idx.is_none() && messaging::count() > 0 {
+                pick_idx = Some(messaging::count() - 1);
+            }
+            if let Some(idx) = pick_idx {
+                if let Some(m) = messaging::get(idx) {
+                    sms_peer_n = contacts::label_copy(m.peer(), m.peer(), &mut sms_peer);
                     sms_text_n = m.text().len().min(sms_text.len());
                     sms_text[..sms_text_n].copy_from_slice(&m.text()[..sms_text_n]);
                 }
@@ -2109,6 +3004,10 @@ pub unsafe extern "C" fn _start() -> ! {
                 lit_until = now + LID_LIT_SECS;
                 sms_lid_until = now + LID_LIT_SECS;
                 sms_lid_shown = false;
+                pickup_armed = true;
+                pocket_locked = false;
+                pickup_until = now + PICKUP_WINDOW_SECS;
+                motion::reset_pickup();
             } else {
                 panel_on = true;
                 screen_off = false;
@@ -2119,8 +3018,8 @@ pub unsafe extern "C" fn _start() -> ! {
             // loudspeaker; the text still lights the screen.
             if !call_live && sms_ring_pid <= 0 {
                 if ringer::mode() == ringer::SOUND && !chime::muted() {
-                    sms_ring_pid = chime::ring_start();
-                    sms_ring_until = now_ms() + 3_000;
+                    sms_ring_pid = chime::sms_start();
+                    sms_ring_until = now_ms() + 1_800;
                     if sms_ring_pid <= 0 {
                         ringer::buzz(400);
                     }
@@ -2144,7 +3043,62 @@ pub unsafe extern "C" fn _start() -> ! {
                 // silenced with the volume key.
                 ring_silenced = false;
                 ring_next = 0;
+                motion::reset_face_down();
                 ui_log(b"call: incoming, ringing\n");
+            }
+        }
+        // Expire the post-close pickup window so SC7A20 powers down cleanly
+        // and PID 1 can enter deep sleep.
+        if covered && pickup_armed && now >= pickup_until && now >= lit_until {
+            pickup_armed = false;
+            ui_log(b"motion: pickup window expired, allowing sleep\n");
+        }
+        // Phase 7: central demand-gated accelerometer power control.
+        let want_motion = (screen == ScreenId::Camera && !call_live && !shut)
+            || (ringing && !ring_silenced && !shut)
+            || (covered && pickup_armed && !pocket_locked && !call_live);
+        motion::set_enabled(want_motion);
+        // Phase 9: open-lid face-down ring silence (Sound/Vibrate/Silent unchanged).
+        if ringing && !ring_silenced && !shut {
+            if motion::check_face_down(now_ms()) {
+                ring_silenced = true;
+                ui_log(b"call: silenced (face-down)\n");
+            }
+        }
+        // Phase 8: shut-lid pickup outer clock with set-down blank & pocket lock.
+        if covered && pickup_armed && !pocket_locked && !call_live {
+            match motion::poll_pickup(now_ms(), now < lit_until) {
+                motion::PickupEvent::Wake => {
+                    lit_until = now + LID_LIT_SECS;
+                    pickup_until = now + PICKUP_WINDOW_SECS;
+                    cached = read_status(false);
+                    last_meta = now;
+                    ui_log(b"motion: pickup wake\n");
+                }
+                motion::PickupEvent::SetDown => {
+                    lit_until = 0;
+                    ui_log(b"motion: set-down blank\n");
+                }
+                motion::PickupEvent::PocketLock => {
+                    pocket_locked = true;
+                    pickup_armed = false;
+                    ui_log(b"motion: pocket lock (disarmed)\n");
+                }
+                motion::PickupEvent::None => {}
+            }
+        }
+        // Publish "somebody is looking at this phone" (or inside the active
+        // pickup/outer-clock/SMS-chime window) so PID 1 does not enter deep
+        // sleep while the outer display is lit or pickup motion is still armed.
+        let lid_lit_now = covered && (LID_STAY_ON || now < lit_until || call_live);
+        let pickup_active = covered && pickup_armed && !pocket_locked && !call_live && now < pickup_until;
+        let want_awake = lit || lid_lit_now || pickup_active || sms_ring_pid > 0;
+        if want_awake != awake_published {
+            awake_published = want_awake;
+            if want_awake {
+                write_file(AWAKE, b"1\n");
+            } else {
+                unlink_file(AWAKE);
             }
         }
         if ringing && !ring_silenced && ringer::mode() != ringer::SILENT {
@@ -2302,6 +3256,12 @@ pub unsafe extern "C" fn _start() -> ! {
                         // for LID_LIT_SECS and then sleeps, which is also the
                         // timeout a key press while shut gets.
                         lit_until = now + LID_LIT_SECS;
+                        cached = read_status(false);
+                        last_meta = now;
+                        pickup_armed = true;
+                        pocket_locked = false;
+                        pickup_until = now + PICKUP_WINDOW_SECS;
+                        motion::reset_pickup();
                         lid_key = NO_LID_KEY;
                         panel_dirty = true;
                     } else {
@@ -2377,7 +3337,7 @@ pub unsafe extern "C" fn _start() -> ! {
             // this the thirty-second timer would blank the panel mid-sentence:
             // `idle` keeps growing for the whole call now. The call block above
             // clears the latch on the way in; this stops the timer re-arming it.
-            if !covered && !call_live {
+            if !covered && !call_live && screen != ScreenId::Camera {
                 if !screen_off && idle >= SCREEN_OFF_MS {
                     screen_off = true;
                     panel_dirty = true;
@@ -2397,6 +3357,14 @@ pub unsafe extern "C" fn _start() -> ! {
                 } else {
                     dimmed = false;
                 }
+            } else if !covered && !call_live && screen == ScreenId::Camera && !cam_ui::is_recording() {
+                if !screen_off && idle >= CAM_IDLE_OFF_MS {
+                    cam_ui::close_stream();
+                    screen = ScreenId::Home;
+                    screen_off = true;
+                    dimmed = false;
+                    panel_dirty = true;
+                }
             }
         }
 
@@ -2411,7 +3379,9 @@ pub unsafe extern "C" fn _start() -> ! {
         // The write itself is skipped when the value is unchanged and was
         // already applied (panel_applied), so this is not a write storm.
         {
-            let want = if !panel_on || covered || screen_off {
+            let want = if screen == ScreenId::Flashlight && !covered {
+                255
+            } else if !panel_on || covered || screen_off {
                 0
             } else if dimmed {
                 DIM_LEVEL.min(bright)
@@ -2517,7 +3487,7 @@ pub unsafe extern "C" fn _start() -> ! {
                         // white until the frame below lands, so hold the LED
                         // off until then.
                         hold_light = true;
-                        frame_before_light = true;
+                        _frame_before_light = true;
                         light_after_frame = want;
                         panel_applied = 0;
                         if aimed_ok {
@@ -2532,10 +3502,10 @@ pub unsafe extern "C" fn _start() -> ! {
                 // not come up until the first frame has been committed.
                 if want != panel_applied && panel_applied < 0 && !hold_light {
                     hold_light = true;
-                    frame_before_light = true;
+                    _frame_before_light = true;
                     light_after_frame = want;
                 } else if hold_light {
-                    frame_before_light = true;
+                    _frame_before_light = true;
                     light_after_frame = want;
                 }
 
@@ -2571,14 +3541,47 @@ pub unsafe extern "C" fn _start() -> ! {
         // and a minute is the coarsest interval that still leaves a correct
         // number on screen the moment either one comes back.
         let showing = lit || (shut && now < lit_until);
-        let meta_every = if showing { 15 } else { 60 };
-        if last_meta < 0 || now - last_meta >= meta_every {
-            cached = read_status();
+        let meta_every = if lit && screen == ScreenId::System {
+            2
+        } else if shut && now < lit_until {
+            10
+        } else if showing {
+            15
+        } else {
+            60
+        };
+        let epoch_every = if showing { 60 } else { 900 };
+        if last_meta < 0 || (showing && now - last_meta >= meta_every) {
+            let prev_key = (
+                cached.batt,
+                cached.charging,
+                cached.full,
+                cached.csq,
+                cached.registered,
+                cached.link_up,
+                cached.ringer,
+            );
+            cached = read_status(lit && screen == ScreenId::System);
             last_meta = now;
+            if contacts::count() == 0 {
+                contacts::load();
+            }
+            let cur_key = (
+                cached.batt,
+                cached.charging,
+                cached.full,
+                cached.csq,
+                cached.registered,
+                cached.link_up,
+                cached.ringer,
+            );
+            if lit && (screen == ScreenId::System || cur_key != prev_key) {
+                shown_sec = -1;
+            }
             // Keep a wall-clock copy outside the RTC, so a boot where neither
             // CLOCK_REALTIME nor rtc0 is usable still shows a real date. Once a
-            // minute is plenty and spares the flash.
-            if now - last_saved >= 60 {
+            // minute while lit (every 15 min dark) spares the flash.
+            if now - last_saved >= epoch_every {
                 save_epoch(now);
                 last_saved = now;
             }
@@ -2593,8 +3596,11 @@ pub unsafe extern "C" fn _start() -> ! {
             cached.year = year;
             cached.month = month;
             cached.day = day;
-            cached.bright =
-                read_int(b"/sys/class/leds/lcd-backlight/brightness\0", 0);
+            cached.bright = panel_applied.max(0);
+            if !showing && now - last_saved >= epoch_every {
+                save_epoch(now);
+                last_saved = now;
+            }
         }
 
         // The mailbox is written by init, not by this process: a send is
@@ -2602,11 +3608,19 @@ pub unsafe extern "C" fn _start() -> ! {
         // appended whenever it arrives. So a thread that is open has to re-read
         // the file, or it shows a conversation frozen at the moment it opened.
         // 1.2 s while a message screen is visible, nothing when it is not.
-        if screen == ScreenId::Threads
-            || screen == ScreenId::Thread
-            || screen == ScreenId::Compose
-            || screen == ScreenId::Text
+        if lit
+            && (screen == ScreenId::Threads
+                || screen == ScreenId::Thread
+                || screen == ScreenId::Compose
+                || screen == ScreenId::Text)
         {
+            if (screen == ScreenId::Threads || screen == ScreenId::Thread)
+                && note != b"SENDING..."
+                && (last_sms_fetch == 0 || now - last_sms_fetch >= 30)
+            {
+                last_sms_fetch = now;
+                let _ = modem::fetch_sms();
+            }
             if now - last_msg_reload >= 1 {
                 messaging::load();
                 last_msg_reload = now;
@@ -2616,14 +3630,18 @@ pub unsafe extern "C" fn _start() -> ! {
                 let sn = modem::sms_last(&mut sb);
                 if sn > 0 {
                     let s = &sb[..sn];
-                    note = if s == b"ok\n" {
-                        b"SENT"
-                    } else if s.starts_with(b"ok ") {
-                        b"CHECKED"
+                    if s.starts_with(b"ok ") && note == b"SENDING..." {
+                        modem::clear_sms_last();
                     } else {
-                        b"FAILED"
-                    };
-                    modem::clear_sms_last();
+                        note = if s == b"ok\n" {
+                            b"SENT"
+                        } else if s.starts_with(b"ok ") {
+                            b"CHECKED"
+                        } else {
+                            b"FAILED"
+                        };
+                        modem::clear_sms_last();
+                    }
                 }
                 shown_sec = -1;
             }
@@ -2670,7 +3688,7 @@ pub unsafe extern "C" fn _start() -> ! {
         // nobody is looking past. Freezing the backdrop also lets the cached
         // layer be reused (set_backdrop_static below), which is the same saving
         // the static screens get.
-        let animating = skin == Skin::Liquid && lit && screen == ScreenId::Home
+        let animating = skin == Skin::Liquid && lit && !dimmed && screen == ScreenId::Home
             && !call_live
             // A slide repaints on its own clock below. Leaving the orb animation
             // on as well would rebuild the backdrop between the two pages on
@@ -2722,6 +3740,19 @@ pub unsafe extern "C" fn _start() -> ! {
             }
         }
         let quick_moving = quick_ms != 0;
+        let want_cpu = if !lit && !call_live {
+            CpuProfile::Dark
+        } else if (lit && screen == ScreenId::Camera)
+            || slide_active
+            || quick_moving
+        {
+            CpuProfile::Boost
+        } else if lit && (dimmed || ((!animating || calm_motion) && idle_for >= 1_500)) {
+            CpuProfile::Dim
+        } else {
+            CpuProfile::Active
+        };
+        apply_cpu_profile(&mut cpu_profile, want_cpu);
         if bright != bright_saved {
             let mut b = [0u8; 8];
             let n = fmt_i32(bright as i32, &mut b);
@@ -2729,7 +3760,13 @@ pub unsafe extern "C" fn _start() -> ! {
             let _ = write_file(BRIGHT_FILE, &b[..n + 1]);
             bright_saved = bright;
         }
-        let anim_period: i64 = if anim_slow && !slide_active && !quick_moving { 50 } else { 33 };
+        let anim_period: i64 = if calm_motion && !slide_active && !quick_moving {
+            66
+        } else if anim_slow && !slide_active && !quick_moving {
+            50
+        } else {
+            33
+        };
 
         // Charging is excluded from the throttle above. A phone on a cable is not
         // paying for those frames out of a 2946 mAh pack, so there is nothing to
@@ -2764,17 +3801,30 @@ pub unsafe extern "C" fn _start() -> ! {
         let vol_edge = vol_active != vol_drawn;
         let frame = if animating || slide_active || vol_edge || quick_moving {
             now_ms() / anim_period
-        } else if screen == ScreenId::Log || call_live || idle_for < IDLE_FAST_MS {
+        } else if screen == ScreenId::Log || call_live {
             now
         } else {
             now / 60
         };
-        if lit && (animating || slide_active || vol_edge || quick_moving || frame != shown_sec) {
+        let cam_view = screen == ScreenId::Camera && lit && !call_live;
+        let cam_new = if cam_view {
+            motion::poll(now_ms());
+            cam_ui::poll_frame(120)
+        } else if screen == ScreenId::VideoPlay && lit && !call_live {
+            video_play::poll(now_ms())
+        } else {
+            false
+        };
+        if cam_status_len > 0 && now_ms() >= cam_status_until {
+            cam_status_len = 0;
+            shown_sec = -1;
+        }
+        if lit && (cam_new || (!cam_view && (animating || slide_active || vol_edge || quick_moving)) || frame != shown_sec) {
             shown_sec = frame;
             vol_drawn = vol_active;
             last_paint_ms = pt;
             if animating {
-                unsafe { WAVE = (now_ms() / 22 % 256) as i32; }
+                WAVE.store((now_ms() / 22 % 256) as i32, core::sync::atomic::Ordering::Relaxed);
                 // Advance the drift by however much time passed, not by one step
                 // per painted frame. The remainder is carried in `drift_acc`, so
                 // the orbit speed is exactly DRIFT_STEPS_PER_SEC whatever the
@@ -2786,7 +3836,12 @@ pub unsafe extern "C" fn _start() -> ! {
                 // converting the whole idle period into motion.
                 let elapsed = if drift_from_ms == 0 { 0 } else { (pt - drift_from_ms).clamp(0, 1000) };
                 drift_from_ms = pt;
-                drift_acc += elapsed * DRIFT_STEPS_PER_SEC;
+                let drift_rate = if calm_motion {
+                    DRIFT_STEPS_PER_SEC / 2
+                } else {
+                    DRIFT_STEPS_PER_SEC
+                };
+                drift_acc += elapsed * drift_rate;
                 let mut steps = drift_acc / 1000;
                 drift_acc -= steps * 1000;
                 if steps > DRIFT_MAX_STEPS {
@@ -2840,6 +3895,112 @@ pub unsafe extern "C" fn _start() -> ! {
             let wpx = w as i32;
             let clock_off = -(p * wpx / 256);
             let menu_off = wpx - (p * wpx / 256);
+            let mut cam_draw_ms = 0i64;
+            let mut cam_t_d0 = 0i64;
+            if screen == ScreenId::Camera && !call_live {
+                cam_t_d0 = now_ms();
+                cam_ui::with_preview(|pbuf| {
+                    ui::draw_camera(
+                        &sc,
+                        skin,
+                        pbuf,
+                        cam_ui::mode(),
+                        cam_ui::is_recording(),
+                        cam_ui::rec_secs() as i64,
+                        &cam_status[..cam_status_len],
+                        cam_grid,
+                        if cam_level { motion::level_deg_x10() } else { None },
+                    );
+                });
+                cam_draw_ms = now_ms() - cam_t_d0;
+            } else if screen == ScreenId::Photos && !call_live {
+                ui::paint_bg(&sc, skin);
+                let cnt = photos_ui::count();
+                let (_, pend) = photos_ui::ensure_grid_thumbs(ph_top, 0);
+                ph_thumb_pending = pend;
+                let mut is_vid: [bool; 9] = [false; 9];
+                let mut s = 0usize;
+                while s < 9 {
+                    is_vid[s] = photos_ui::entry_is_video(ph_top * 3 + s);
+                    s += 1;
+                }
+                photos_ui::with_grid_thumbs(|thumbs| {
+                    ui::draw_photos(&sc, &cached, &thumbs, &is_vid, cnt, ph_sel, ph_top, skin);
+                });
+            } else if screen == ScreenId::VideoPlay && !call_live {
+                let (nm_buf, nm_len, cur_s, tot_s, _, _) = video_play::status();
+                video_play::with_view(|vbuf| {
+                    ui::draw_video_play(
+                        &sc,
+                        skin,
+                        vbuf,
+                        &nm_buf[..nm_len],
+                        cur_s,
+                        tot_s,
+                        video_play::is_paused(),
+                        video_play::is_eof(),
+                    );
+                });
+            } else if screen == ScreenId::Compose && !call_live {
+                ui::paint_bg(&sc, skin);
+                compose_ime::with_suggestions(compose.as_slice(), |sugs, is_quick| {
+                    ui::draw_compose_ime(
+                        &sc,
+                        &cached,
+                        skin,
+                        &peer[..plen],
+                        compose.as_slice(),
+                        upper,
+                        shown_note,
+                        ime_overlay,
+                        sugs,
+                        ime_pred_sel,
+                        ime_focus_send,
+                        is_quick,
+                    );
+                });
+            } else if screen == ScreenId::ContactEdit && !call_live {
+                ui::paint_bg(&sc, skin);
+                ui::draw_contact_edit_ime(
+                    &sc,
+                    &cached,
+                    skin,
+                    e_title,
+                    e_name.as_slice(),
+                    e_number.as_slice(),
+                    e_field,
+                    upper,
+                    shown_note,
+                    if e_field == 0 { ime_overlay } else { 0 },
+                );
+            } else if screen == ScreenId::PhotoView && !call_live {
+                let cnt = photos_ui::count();
+                let (nm_buf, nm_len, sz) = photos_ui::entry(ph_sel).unwrap_or(([0u8; 32], 0, 0));
+                photos_ui::with_view(|vbuf| {
+                    ui::draw_photo_view(
+                        &sc,
+                        skin,
+                        vbuf,
+                        &nm_buf[..nm_len],
+                        ph_sel,
+                        cnt,
+                        sz,
+                        ph_hud,
+                        ph_loaded,
+                    );
+                });
+            } else {
+            let log_len = if screen == ScreenId::Log {
+                let mut lb = LOG_BUF.borrow_mut();
+                read_log(&mut *lb).len()
+            } else {
+                0
+            };
+            let log_guard = if screen == ScreenId::Log {
+                Some(LOG_BUF.borrow())
+            } else {
+                None
+            };
             draw_app(
                 &sc,
                 &cached,
@@ -2878,10 +4039,9 @@ pub unsafe extern "C" fn _start() -> ! {
                 // and a close for a buffer nobody looks at. Entering Log still
                 // forces a paint (`shown_sec = -1`), so the first Log frame reads
                 // a fresh tail.
-                if screen == ScreenId::Log {
-                    read_log(&mut LOG_BUF)
-                } else {
-                    b""
+                match log_guard.as_deref() {
+                    Some(b) => &b[..log_len],
+                    None => b"",
                 },
                 log_scroll,
                 &call,
@@ -2905,8 +4065,16 @@ pub unsafe extern "C" fn _start() -> ! {
                     upper,
                     e_note: note,
                     c_note: note,
+                    usb_drive: usb_active,
+                    c_query: &c_query[..c_qlen],
+                    r_sel,
+                    r_top,
+                    ts_vals,
+                    ts_row,
+                    sys_confirm,
                 },
             );
+            }
             let back = if flip_ok {
                 (front + 1) % pages
             } else if pages > 1 {
@@ -2918,12 +4086,16 @@ pub unsafe extern "C" fn _start() -> ! {
                 aimed = aim_scanout(fb_fd, &mut var, back, h);
             }
             if flip_ok {
+                let cam_t_f0 = if cam_t_d0 != 0 { now_ms() } else { 0 };
                 let _ = sys3(SYS_LSEEK, fb_fd as usize,
                              back as usize * page_bytes, 0);
                 write_fd(fb_fd, core::slice::from_raw_parts(buf, page_bytes));
                 let mut ty = back * h as u32;
                 let fr = sys3(SYS_IOCTL, fb_fd as usize, MTKFB_VORTEX_FLIP,
                               &mut ty as *mut u32 as usize);
+                if cam_t_d0 != 0 {
+                    cam_ui::record_draw_flip(cam_draw_ms, now_ms() - cam_t_f0);
+                }
                 if fr == 0 {
                     front = back;
                     // The flip waits for the previous transfer, starts this
@@ -2987,7 +4159,7 @@ pub unsafe extern "C" fn _start() -> ! {
                     ui_log(b"wake: frame not committed, light held\n");
                 }
             }
-            frame_before_light = false;
+            _frame_before_light = false;
         }
 
         // --------------------------------------------------------- the lid
@@ -3117,16 +4289,74 @@ pub unsafe extern "C" fn _start() -> ! {
         // the phone could sit dark after the modem had already woken it.
         // Suspend is what saves the night; this wait only runs while the AP is
         // already up.
-        let wait = if animating || slide_active {
+        // Incremental thumbnail decoding so opening Photos never freezes the OS.
+        if screen == ScreenId::Photos && ph_thumb_pending && lit && !call_live {
+            let (_, pend) = photos_ui::ensure_grid_thumbs(ph_top, 1);
+            ph_thumb_pending = pend;
+            shown_sec = -1;
+        }
+        // Press-and-hold (~300 ms) on 0..9 in SMS Compose or Contact Name inserts digit directly.
+        let ime_active_field = screen == ScreenId::Compose || (screen == ScreenId::ContactEdit && e_field == 0);
+        if ime_active_field && ime_hold_key != 0 && !ime_hold_fired {
+            if now_ms() - ime_hold_ms >= 300 {
+                if let Some(d) = key_digit(ime_hold_key) {
+                    if screen == ScreenId::Compose {
+                        compose.push(d);
+                        ime_pred_sel = 0;
+                        ime_focus_send = false;
+                    } else if e_name.len < contacts::NAME_MAX {
+                        e_name.push(d);
+                    }
+                }
+                ime_hold_fired = true;
+                ime_hold_key = 0;
+                shown_sec = -1;
+            }
+        }
+        let wait = if cam_view && cam_new {
+            0
+        } else if cam_view {
+            1
+        } else if screen == ScreenId::Photos && ph_thumb_pending && lit && !call_live {
+            10
+        } else if ime_active_field && ime_hold_key != 0 && !ime_hold_fired {
+            30
+        } else if animating || slide_active || quick_moving {
             let due = (pt / anim_period + 1) * anim_period;
             (due - now_ms()).clamp(1, anim_period)
+        } else if covered && pickup_armed && !pocket_locked && !call_live {
+            100
+        } else if dark_idle {
+            5_000
+        } else if lit && !call_live && screen != ScreenId::Log {
+            let now_m = now_ms();
+            let mut next_ms: i64 = ((60 - (now % 60)).max(1)) * 1_000;
+            if !covered && screen != ScreenId::Camera {
+                let idle_now = now_m - last_key_ms;
+                if !dimmed && !screen_off && idle_now < IDLE_DIM_MS {
+                    next_ms = next_ms.min(IDLE_DIM_MS - idle_now);
+                }
+                if !screen_off && idle_now < SCREEN_OFF_MS {
+                    next_ms = next_ms.min(SCREEN_OFF_MS - idle_now);
+                }
+            }
+            if vol_until > now_m {
+                next_ms = next_ms.min(vol_until - now_m);
+            }
+            if cam_status_len > 0 && cam_status_until > now_m {
+                next_ms = next_ms.min(cam_status_until - now_m);
+            }
+            if chime_settle_at > now_m {
+                next_ms = next_ms.min(chime_settle_at - now_m);
+            }
+            next_ms.clamp(50, 2_000)
         } else {
             1_000
         };
         let wait: usize = (wait as i64)
-            .min(lid_ms)
+            .min(if hall_events_ok { i64::MAX } else { lid_ms })
             .min(chime::flap_due_in(now_ms()))
-            .max(1) as usize;
+            .max(if cam_view && cam_new { 0 } else { 1 }) as usize;
         let ready = sys3(SYS_POLL, pfds.as_mut_ptr() as usize, nopen, wait);
         if ready > 0 {
             let mut slot = 0;
@@ -3189,6 +4419,12 @@ pub unsafe extern "C" fn _start() -> ! {
                                 dimmed = false;
                                 screen_off = false;
                                 lit_until = now + LID_LIT_SECS;
+                        cached = read_status(false);
+                        last_meta = now;
+                        pickup_armed = true;
+                        pocket_locked = false;
+                        pickup_until = now + PICKUP_WINDOW_SECS;
+                        motion::reset_pickup();
                                 panel_dirty = true;
                             } else {
                                 // Opening wakes the phone and restarts the idle
@@ -3231,7 +4467,7 @@ pub unsafe extern "C" fn _start() -> ! {
                         let incoming = call.phase == Some(modem::Phase::Incoming);
                         let mut used = true;
                         if incoming {
-                            match ev.code {
+                        match ev.code {
                                 // Green, OK, menu and the soft keys answer.
                                 231 | 139 | 28 | 232 | 352 | 353 => {
                                     let _ = modem::answer();
@@ -3253,7 +4489,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                 _ => used = false,
                             }
                         } else {
-                            match ev.code {
+                        match ev.code {
                                 // The red key is the hangup key. Back as well,
                                 // because Escape on a PC keyboard is code 1 and
                                 // there is no red key there.
@@ -3374,7 +4610,354 @@ pub unsafe extern "C" fn _start() -> ! {
                             continue;
                         }
                         lit_until = now + LID_LIT_SECS;
+                        cached = read_status(false);
+                        last_meta = now;
+                        pickup_armed = true;
+                        pocket_locked = false;
+                        pickup_until = now + PICKUP_WINDOW_SECS;
+                        motion::reset_pickup();
                     } else if ev.value == 1 {
+                        if screen == ScreenId::Camera && !matches!(ev.code, 114 | 115 | 256 | 116) {
+                        match ev.code {
+                                28 | 232 | 352 | 353 => {
+                                    if cam_ui::mode() == ui::CamMode::Photo {
+                                        let mut name = [0u8; 32];
+                                        let n = cam_ui::capture_photo(&mut name, motion::orient());
+                                        if n > 0 {
+                                            let pref = b"SAVED ";
+                                            let mut k = 0usize;
+                                            while k < pref.len() && k < cam_status.len() {
+                                                cam_status[k] = pref[k];
+                                                k += 1;
+                                            }
+                                            let mut j = 0usize;
+                                            while j < n && k + j < cam_status.len() {
+                                                cam_status[k + j] = name[j];
+                                                j += 1;
+                                            }
+                                            cam_status_len = k + j;
+                                        } else {
+                                            let msg = b"SAVE FAILED";
+                                            cam_status[..msg.len()].copy_from_slice(msg);
+                                            cam_status_len = msg.len();
+                                        }
+                                        cam_status_until = now_ms() + 2500;
+                                    } else if cam_ui::is_recording() {
+                                        let mut name = [0u8; 32];
+                                        let n = cam_ui::stop_recording(&mut name);
+                                        if n > 0 {
+                                            let pref = b"SAVED ";
+                                            let mut k = 0usize;
+                                            while k < pref.len() && k < cam_status.len() {
+                                                cam_status[k] = pref[k];
+                                                k += 1;
+                                            }
+                                            let mut j = 0usize;
+                                            while j < n && k + j < cam_status.len() {
+                                                cam_status[k + j] = name[j];
+                                                j += 1;
+                                            }
+                                            cam_status_len = k + j;
+                                        } else {
+                                            let msg = b"REC SAVED";
+                                            cam_status[..msg.len()].copy_from_slice(msg);
+                                            cam_status_len = msg.len();
+                                        }
+                                        cam_status_until = now_ms() + 2500;
+                                    } else {
+                                        if cam_ui::start_recording(motion::orient()) {
+                                            let msg = b"REC";
+                                            cam_status[..msg.len()].copy_from_slice(msg);
+                                            cam_status_len = msg.len();
+                                            cam_status_until = now_ms() + 1200;
+                                        } else {
+                                            let msg = b"REC ERR";
+                                            cam_status[..msg.len()].copy_from_slice(msg);
+                                            cam_status_len = msg.len();
+                                            cam_status_until = now_ms() + 2000;
+                                        }
+                                    }
+                                    shown_sec = -1;
+                                }
+                                227 | 55 | 14 => {
+                                    if cam_ui::is_recording() {
+                                        continue;
+                                    }
+                                    let next = match cam_ui::mode() {
+                                        ui::CamMode::Photo => ui::CamMode::Video,
+                                        ui::CamMode::Video => ui::CamMode::Smooth,
+                                        ui::CamMode::Smooth => ui::CamMode::Photo,
+                                    };
+                                    let ok = cam_ui::set_mode(next);
+                                    let msg: &[u8] = if !ok {
+                                        b"MODE ERR"
+                                    } else {
+                                        match next {
+                                            ui::CamMode::Photo => b"PHOTO 2MP",
+                                            ui::CamMode::Video => b"VIDEO 2MP 30",
+                                            ui::CamMode::Smooth => b"SMOOTH 720P 60",
+                                        }
+                                    };
+                                    let n = msg.len().min(cam_status.len());
+                                    cam_status[..n].copy_from_slice(&msg[..n]);
+                                    cam_status_len = n;
+                                    cam_status_until = now_ms() + 1500;
+                                    shown_sec = -1;
+                                }
+                                228 | 523 => {
+                                    cam_grid = !cam_grid;
+                                    let msg: &[u8] = if cam_grid { b"GRID ON" } else { b"GRID OFF" };
+                                    cam_status[..msg.len()].copy_from_slice(msg);
+                                    cam_status_len = msg.len();
+                                    cam_status_until = now_ms() + 1200;
+                                    shown_sec = -1;
+                                }
+                                11 => {
+                                    cam_level = !cam_level;
+                                    let msg: &[u8] = if cam_level { b"LEVEL ON" } else { b"LEVEL OFF" };
+                                    cam_status[..msg.len()].copy_from_slice(msg);
+                                    cam_status_len = msg.len();
+                                    cam_status_until = now_ms() + 1200;
+                                    shown_sec = -1;
+                                }
+                                1 | 158 | 122 | 107 | 61 | 62 | 139 | 59 | 229 | 102 | 230 | 60 => {
+                                    cam_ui::close_stream();
+                                    screen = ScreenId::Home;
+                                    hpage = 1;
+                                    sel = 3;
+                                    cam_status_len = 0;
+                                    last_key_ms = now_ms();
+                                    shown_sec = -1;
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        if screen == ScreenId::ContactEdit && !matches!(ev.code, 114 | 115 | 256 | 116) {
+                            if e_field == 0 {
+                                if ime_overlay != 0 {
+                                    if ev.code == 158 {
+                                        ime_overlay = 0;
+                                    } else if let Some(ch) =
+                                        compose_ime::lookup_neighbor(ime_overlay, ev.code, upper)
+                                    {
+                                        if e_name.len < contacts::NAME_MAX {
+                                            e_name.push(ch);
+                                        }
+                                        ime_overlay = 0;
+                                    } else {
+                                        ime_overlay = 0;
+                                    }
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                match ev.code {
+                                    2..=11 => {
+                                        ime_hold_key = ev.code;
+                                        ime_hold_ms = now_ms();
+                                        ime_hold_fired = false;
+                                        continue;
+                                    }
+                                    227 | 55 | 14 => {
+                                        upper = !upper;
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    228 | 105 => {
+                                        e_name.back();
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    108 => {
+                                        e_field = 1;
+                                        ime_overlay = 0;
+                                        ime_hold_key = 0;
+                                        ime_hold_fired = false;
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            } else if e_field == 1 {
+                                match ev.code {
+                                    2..=11 => {
+                                        if let Some(d) = key_digit(ev.code) {
+                                            if e_number.len < contacts::NUM_MAX {
+                                                e_number.push(d);
+                                            }
+                                        }
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    227 | 55 | 14 => {
+                                        if e_number.len < contacts::NUM_MAX {
+                                            e_number.push(b'+');
+                                        }
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    228 | 105 => {
+                                        e_number.back();
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    103 => {
+                                        e_field = 0;
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    108 => {
+                                        e_field = 2;
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if screen == ScreenId::Compose && !matches!(ev.code, 114 | 115 | 256 | 116) {
+                            if ime_overlay != 0 {
+                                if ev.code == 158 {
+                                    ime_overlay = 0;
+                                } else if let Some(ch) =
+                                    compose_ime::lookup_neighbor(ime_overlay, ev.code, upper)
+                                {
+                                    compose.push(ch);
+                                    ime_overlay = 0;
+                                    ime_pred_sel = 0;
+                                    ime_focus_send = false;
+                                } else {
+                                    ime_overlay = 0;
+                                }
+                                shown_sec = -1;
+                                continue;
+                            }
+                            match ev.code {
+                                2..=11 => {
+                                    ime_hold_key = ev.code;
+                                    ime_hold_ms = now_ms();
+                                    ime_hold_fired = false;
+                                    continue;
+                                }
+                                227 | 55 | 14 => {
+                                    upper = !upper;
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                228 => {
+                                    compose.back();
+                                    ime_pred_sel = 0;
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                105 => {
+                                    if !ime_focus_send {
+                                        let sn = compose_ime::with_suggestions(compose.as_slice(), |sugs, _| sugs.len());
+                                        if sn > 0 {
+                                            ime_pred_sel = if ime_pred_sel == 0 { sn - 1 } else { ime_pred_sel - 1 };
+                                        }
+                                    }
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                106 => {
+                                    if !ime_focus_send {
+                                        let sn = compose_ime::with_suggestions(compose.as_slice(), |sugs, _| sugs.len());
+                                        if sn > 0 {
+                                            ime_pred_sel = (ime_pred_sel + 1) % sn;
+                                        }
+                                    }
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                108 => {
+                                    ime_focus_send = true;
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                103 => {
+                                    ime_focus_send = false;
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                352 | 353 | 28 | 232 => {
+                                    if !ime_focus_send {
+                                        let mut cur_copy = [0u8; 128];
+                                        let cur_len = compose.as_slice().len().min(120);
+                                        cur_copy[..cur_len].copy_from_slice(&compose.as_slice()[..cur_len]);
+                                        let applied = compose_ime::with_suggestions(&cur_copy[..cur_len], |sugs, is_quick| {
+                                            if sugs.is_empty() {
+                                                return None;
+                                            }
+                                            let pick = sugs[ime_pred_sel.min(sugs.len() - 1)];
+                                            let mut tmp = cur_copy;
+                                            let mut tlen = cur_len;
+                                            compose_ime::apply_suggestion(&mut tmp, &mut tlen, 120, pick, is_quick);
+                                            compose.clear();
+                                            for &b in &tmp[..tlen] {
+                                                compose.push(b);
+                                            }
+                                            Some(is_quick)
+                                        });
+                                        if let Some(is_quick) = applied {
+                                            ime_pred_sel = 0;
+                                            if is_quick {
+                                                ime_focus_send = true;
+                                            }
+                                            shown_sec = -1;
+                                            continue;
+                                        }
+                                    }
+                                    if compose.is_empty() {
+                                        note = b"TYPE SOMETHING";
+                                    } else if !modem::is_dialable_number(&peer[..plen]) {
+                                        note = b"CANNOT REPLY";
+                                    } else if {
+                                        modem::clear_sms_last();
+                                        modem::send_sms(&peer[..plen], compose.as_slice())
+                                    } {
+                                        compose.clear();
+                                        ime_overlay = 0;
+                                        ime_pred_sel = 0;
+                                        ime_focus_send = false;
+                                        note = b"SENDING...";
+                                        last_msg_reload = 0;
+                                        last_sms_fetch = now;
+                                        screen = ScreenId::Thread;
+                                        t_scroll = 0;
+                                    } else {
+                                        note = b"NO MODEM";
+                                    }
+                                    shown_sec = -1;
+                                    continue;
+                                }
+                                231 => {
+                                    if !compose.is_empty() {
+                                        if !modem::is_dialable_number(&peer[..plen]) {
+                                            note = b"CANNOT REPLY";
+                                        } else if {
+                                            modem::clear_sms_last();
+                                            modem::send_sms(&peer[..plen], compose.as_slice())
+                                        } {
+                                            compose.clear();
+                                            ime_overlay = 0;
+                                            ime_pred_sel = 0;
+                                            ime_focus_send = false;
+                                            note = b"SENDING...";
+                                            last_msg_reload = 0;
+                                            last_sms_fetch = now;
+                                            screen = ScreenId::Thread;
+                                            t_scroll = 0;
+                                        } else {
+                                            note = b"NO MODEM";
+                                        }
+                                        shown_sec = -1;
+                                        continue;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         match ev.code {
                             // Volume is global: it works on every screen.
                             //
@@ -3464,6 +5047,22 @@ pub unsafe extern "C" fn _start() -> ! {
                                     shown_sec = -1;
                                 } else if screen == ScreenId::System && sys_row > 0 {
                                     sys_row -= 1;
+                                    sys_confirm = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::TimeSet && ts_row > 0 {
+                                    ts_row -= 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Recents && r_sel > 0 {
+                                    r_sel -= 1;
+                                    if r_sel < r_top {
+                                        r_top = r_sel;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Phone {
+                                    recents::load();
+                                    r_sel = 0;
+                                    r_top = 0;
+                                    screen = ScreenId::Recents;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Log && log_scroll > 0 {
                                     log_scroll -= 1;
@@ -3494,6 +5093,13 @@ pub unsafe extern "C" fn _start() -> ! {
                                 {
                                     t_scroll += 1;
                                     shown_sec = -1;
+                                } else if screen == ScreenId::Photos && ph_sel >= 3 {
+                                    ph_sel -= 3;
+                                    let row = ph_sel / 3;
+                                    if row < ph_top {
+                                        ph_top = row;
+                                    }
+                                    shown_sec = -1;
                                 }
                             }
                             108 => {
@@ -3518,17 +5124,35 @@ pub unsafe extern "C" fn _start() -> ! {
                                 } else if screen == ScreenId::Settings && set_row + 1 < ui::SET_N {
                                     set_row += 1;
                                     shown_sec = -1;
-                                } else if screen == ScreenId::System && sys_row < 3 {
+                                } else if screen == ScreenId::System && sys_row < 5 {
                                     sys_row += 1;
+                                    sys_confirm = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::TimeSet && ts_row < 4 {
+                                    ts_row += 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Recents
+                                    && r_sel + 1 < recents::count()
+                                {
+                                    r_sel += 1;
+                                    if r_sel >= r_top + 5 {
+                                        r_top = r_sel + 1 - 5;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Phone {
+                                    recents::load();
+                                    r_sel = 0;
+                                    r_top = 0;
+                                    screen = ScreenId::Recents;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Log {
                                     log_scroll += 1;
                                     shown_sec = -1;
-                                } else if screen == ScreenId::Display && disp_row < 2 {
+                                } else if screen == ScreenId::Display && disp_row < 3 {
                                     disp_row += 1;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Contacts
-                                    && c_sel + 1 <= contacts::count()
+                                    && c_sel + 1 <= contacts::filtered_count(&c_query[..c_qlen])
                                 {
                                     c_sel += 1;
                                     if c_sel >= c_top + ui::LIST_VIEW {
@@ -3544,8 +5168,8 @@ pub unsafe extern "C" fn _start() -> ! {
                                 } else if screen == ScreenId::Threads {
                                     let mut idxs = [0usize; messaging::MAX];
                                     let b = messaging::threads(&mut idxs);
-                                    // + two service rows: NEW MESSAGE and CHECK.
-                                    if t_sel + 1 <= b + 1 {
+                                    // + one service row: NEW MESSAGE.
+                                    if t_sel + 1 <= b {
                                         t_sel += 1;
                                         if t_sel >= t_top + ui::LIST_VIEW {
                                             t_top = t_sel + 1 - ui::LIST_VIEW;
@@ -3554,6 +5178,18 @@ pub unsafe extern "C" fn _start() -> ! {
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Thread && t_scroll > 0 {
                                     t_scroll -= 1;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Photos {
+                                    let cnt = photos_ui::count();
+                                    if cnt > 0 && ph_sel + 3 < cnt {
+                                        ph_sel += 3;
+                                    } else if cnt > 0 && ph_sel + 1 < cnt {
+                                        ph_sel = cnt - 1;
+                                    }
+                                    let row = ph_sel / 3;
+                                    if row >= ph_top + 3 {
+                                        ph_top = row + 1 - 3;
+                                    }
                                     shown_sec = -1;
                                 }
                             }
@@ -3570,6 +5206,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                     }
                                     shown_sec = -1;
                                 }
+                            }
+                            105 | 106 if screen == ScreenId::TimeSet => {
+                                let dir: i32 = if ev.code == 105 { -1 } else { 1 };
+                                match ts_row {
+                                    0 => ts_vals[0] = (ts_vals[0] + dir).clamp(2024, 2037),
+                                    1 => ts_vals[1] = (ts_vals[1] + dir - 1).rem_euclid(12) + 1,
+                                    2 => ts_vals[2] = (ts_vals[2] + dir - 1).rem_euclid(31) + 1,
+                                    3 => ts_vals[3] = (ts_vals[3] + dir).rem_euclid(24),
+                                    _ => ts_vals[4] = (ts_vals[4] + dir).rem_euclid(60),
+                                }
+                                shown_sec = -1;
                             }
                             105 | 106 if screen == ScreenId::Settings => {
                                 let dir: i64 = if ev.code == 105 { -1 } else { 1 };
@@ -3597,7 +5244,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                         chime::ring_step(dir > 0);
                                         if preview_pid > 0 {
                                             chime::ring_finish(preview_pid);
-                                            preview_pid = 0;
                                         }
                                         preview_pid = chime::ring_preview();
                                     }
@@ -3636,6 +5282,17 @@ pub unsafe extern "C" fn _start() -> ! {
                                     8 => {
                                         let _ = modem::set_airplane(dir > 0);
                                     }
+                                    9 => {
+                                        let want = dir > 0;
+                                        if want != usb_active {
+                                            usb_active = if want {
+                                                modem::usb_storage(true)
+                                            } else {
+                                                let _ = modem::usb_storage(false);
+                                                false
+                                            };
+                                        }
+                                    }
                                     _ => {}
                                 }
                                 shown_sec = -1;
@@ -3654,6 +5311,12 @@ pub unsafe extern "C" fn _start() -> ! {
                                         panel_dirty = true;
                                     } else if disp_row == 2 {
                                         set_ringer(&mut cached, ringer::quieter);
+                                    } else if disp_row == 3 {
+                                        if calm_motion {
+                                            calm_motion = false;
+                                            ui::set_calm_motion(false);
+                                            let _ = write_file(MOTION_FILE, b"0\n");
+                                        }
                                     } else if sound_on {
                                         sound_on = false;
                                         chime::set_muted(true);
@@ -3689,6 +5352,20 @@ pub unsafe extern "C" fn _start() -> ! {
                                     compose.back();
                                     tap_code = 0;
                                     shown_sec = -1;
+                                } else if screen == ScreenId::Photos && ph_sel > 0 {
+                                    ph_sel -= 1;
+                                    let row = ph_sel / 3;
+                                    if row < ph_top {
+                                        ph_top = row;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::PhotoView {
+                                    let cnt = photos_ui::count();
+                                    if cnt > 0 {
+                                        ph_sel = if ph_sel == 0 { cnt - 1 } else { ph_sel - 1 };
+                                        ph_loaded = photos_ui::load(ph_sel);
+                                        shown_sec = -1;
+                                    }
                                 } else if screen == ScreenId::Home {
                                     // Paging with left/right, which is what the
                                     // page dots invite. Two pages, so either
@@ -3710,6 +5387,12 @@ pub unsafe extern "C" fn _start() -> ! {
                                         panel_dirty = true;
                                     } else if disp_row == 2 {
                                         set_ringer(&mut cached, ringer::louder);
+                                    } else if disp_row == 3 {
+                                        if !calm_motion {
+                                            calm_motion = true;
+                                            ui::set_calm_motion(true);
+                                            let _ = write_file(MOTION_FILE, b"1\n");
+                                        }
                                     } else if !sound_on {
                                         sound_on = true;
                                         chime::set_muted(false);
@@ -3731,6 +5414,22 @@ pub unsafe extern "C" fn _start() -> ! {
                                         if skin == Skin::Liquid {
                                             apply_look(look_preview);
                                         }
+                                        shown_sec = -1;
+                                    }
+                                } else if screen == ScreenId::Photos
+                                    && ph_sel + 1 < photos_ui::count()
+                                {
+                                    ph_sel += 1;
+                                    let row = ph_sel / 3;
+                                    if row >= ph_top + 3 {
+                                        ph_top = row + 1 - 3;
+                                    }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::PhotoView {
+                                    let cnt = photos_ui::count();
+                                    if cnt > 0 {
+                                        ph_sel = (ph_sel + 1) % cnt;
+                                        ph_loaded = photos_ui::load(ph_sel);
                                         shown_sec = -1;
                                     }
                                 } else if screen == ScreenId::Home {
@@ -3769,7 +5468,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                             note = b"NO WIFI";
                                         }
                                     }
-                                    shown_sec = -1;
                                 } else {
                                 match screen {
                                     ScreenId::Home => {
@@ -3792,6 +5490,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                         } else {
                                             match sel {
                                                 0 => {
+                                                    contacts::load();
                                                     screen = ScreenId::Phone;
                                                     note = b"";
                                                 }
@@ -3800,6 +5499,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                                     // also where caller ID comes
                                                     // from, so it is a first-class
                                                     // app now.
+                                                    contacts::load();
                                                     pick_text = false;
                                                     back_screen = ScreenId::Home;
                                                     c_sel = 0;
@@ -3811,8 +5511,38 @@ pub unsafe extern "C" fn _start() -> ! {
                                                     t_sel = 0;
                                                     t_top = 0;
                                                     back_screen = ScreenId::Home;
+                                                    contacts::load();
                                                     messaging::load();
                                                     screen = ScreenId::Threads;
+                                                    note = b"";
+                                                }
+                                                3 => {
+                                                    if call_live {
+                                                        note = b"IN CALL";
+                                                    } else {
+                                                        if usb_active {
+                                                            let _ = modem::usb_storage(false);
+                                                            usb_active = false;
+                                                        }
+                                                        let m = cam_ui::read_saved_mode();
+                                                        if cam_ui::set_mode(m) {
+                                                            screen = ScreenId::Camera;
+                                                            cam_status_len = 0;
+                                                            note = b"";
+                                                        } else {
+                                                            note = b"CAM ERR";
+                                                        }
+                                                    }
+                                                }
+                                                4 => {
+                                                    if usb_active {
+                                                        let _ = modem::usb_storage(false);
+                                                        usb_active = false;
+                                                    }
+                                                    let _ = photos_ui::scan();
+                                                    ph_sel = 0;
+                                                    ph_top = 0;
+                                                    screen = ScreenId::Photos;
                                                     note = b"";
                                                 }
                                                 _ => {
@@ -3827,7 +5557,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                                 }
                                             }
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Settings => {
                                         // OK acts on the lit row. Brightness and
@@ -3869,37 +5598,56 @@ pub unsafe extern "C" fn _start() -> ! {
                                                 let _ = modem::set_airplane(!modem::airplane());
                                             }
                                             9 => {
+                                                let want = !usb_active;
+                                                usb_active = if want {
+                                                    modem::usb_storage(true)
+                                                } else {
+                                                    let _ = modem::usb_storage(false);
+                                                    false
+                                                };
+                                            }
+                                            10 => {
                                                 note = b"NO WIFI";
+                                            }
+                                            11 => {
+                                                let local = now + tz_offset_minutes() * 60;
+                                                let (y, m, d, hh, mm) = civil_from_epoch(local);
+                                                ts_vals = [y as i32, m as i32, d as i32, hh as i32, mm as i32];
+                                                ts_row = 0;
+                                                back_screen = ScreenId::Settings;
+                                                screen = ScreenId::TimeSet;
+                                            }
+                                            12 => {
+                                                back_screen = ScreenId::Settings;
+                                                screen = ScreenId::Flashlight;
                                             }
                                             // The three screens that used to be
                                             // menu peers. `back_screen` sends
                                             // BACK here rather than home, so the
                                             // way out is the way in.
-                                            10 => {
+                                            13 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::System;
                                                 sys_row = 0;
+                                                sys_confirm = 0;
                                                 note = b"";
                                                 look_preview = look;
                                             }
-                                            11 => {
+                                            14 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::Display;
                                                 disp_row = 0;
                                             }
-                                            12 => {
+                                            15 => {
                                                 back_screen = ScreenId::Settings;
                                                 screen = ScreenId::Log;
                                                 log_scroll = 0;
                                             }
                                             _ => {}
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Phone => {
                                         if nlen > 0 {
-                                            note = b"DIALING";
-                                            shown_sec = -1;
                                             if modem::dial(&number[..nlen]) {
                                                 note = b"CALLING";
                                             } else {
@@ -3910,18 +5658,29 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                     }
                                     ScreenId::System => {
-                                        // Rows 0 and 1 are settings: commit and
-                                        // leave. Rows 2 and 3 are actions and
-                                        // stay here (2 never comes back).
                                         if sys_row <= 1 {
+                                            sys_confirm = 0;
                                             look = look_preview;
                                             save_look(look);
                                             apply_look(look);
                                             screen = back_screen;
                                             back_screen = ScreenId::Home;
                                         } else if sys_row == 2 {
+                                            if sys_confirm == 1 {
+                                                reboot_system(false);
+                                            } else {
+                                                sys_confirm = 1;
+                                            }
+                                        } else if sys_row == 3 {
+                                            if sys_confirm == 2 {
+                                                reboot_system(true);
+                                            } else {
+                                                sys_confirm = 2;
+                                            }
+                                        } else if sys_row == 4 {
                                             reboot_to_fastboot();
                                         } else {
+                                            sys_confirm = 0;
                                             let ok = save_frame(
                                                 b"/data/local/tmp/vx-shot.bmp\0",
                                                 buf, w, h, stride);
@@ -3930,6 +5689,34 @@ pub unsafe extern "C" fn _start() -> ! {
                                             } else {
                                                 b"SHOT FAILED"
                                             };
+                                        }
+                                    }
+                                    ScreenId::TimeSet => {
+                                        let ok = set_system_and_rtc_time(
+                                            ts_vals[0] as i64,
+                                            ts_vals[1] as i64,
+                                            ts_vals[2] as i64,
+                                            ts_vals[3] as i64,
+                                            ts_vals[4] as i64,
+                                        );
+                                        note = if ok { b"TIME SAVED" } else { b"RTC ERR" };
+                                        screen = back_screen;
+                                        back_screen = ScreenId::Home;
+                                    }
+                                    ScreenId::Flashlight => {
+                                        screen = back_screen;
+                                        back_screen = ScreenId::Home;
+                                        panel_dirty = true;
+                                    }
+                                    ScreenId::Recents => {
+                                        if let Some(rec) = recents::get(r_sel) {
+                                            let num = rec.number();
+                                            if modem::dial(num) {
+                                                recents::add(recents::KIND_OUT, now, num);
+                                                note = b"CALLING";
+                                            } else {
+                                                note = b"NO MODEM";
+                                            }
                                         }
                                     }
                                     ScreenId::Display => {
@@ -3943,6 +5730,13 @@ pub unsafe extern "C" fn _start() -> ! {
                                             sound_on = !sound_on;
                                         } else if disp_row == 2 {
                                             set_ringer(&mut cached, ringer::next);
+                                        } else if disp_row == 3 {
+                                            calm_motion = !calm_motion;
+                                            ui::set_calm_motion(calm_motion);
+                                            let _ = write_file(
+                                                MOTION_FILE,
+                                                if calm_motion { b"1\n" } else { b"0\n" },
+                                            );
                                         }
                                     }
                                     ScreenId::Log => {
@@ -3953,15 +5747,16 @@ pub unsafe extern "C" fn _start() -> ! {
                                     // as BACK so a press does not appear ignored.
                                     ScreenId::Text => {
                                         screen = ScreenId::Home;
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Contacts => {
-                                        let n = contacts::count();
+                                        let n = contacts::filtered_count(&c_query[..c_qlen]);
                                         if c_sel < n {
+                                            let real = contacts::filtered_index(&c_query[..c_qlen], c_sel)
+                                                .unwrap_or(c_sel);
                                             if pick_text {
                                                 // Opened from "+ NEW MESSAGE":
                                                 // start the conversation.
-                                                if let Some(ct) = contacts::get(c_sel) {
+                                                if let Some(ct) = contacts::get(real) {
                                                     let k =
                                                         ct.number().len().min(peer.len());
                                                     peer[..k].copy_from_slice(&ct.number()[..k]);
@@ -3972,7 +5767,7 @@ pub unsafe extern "C" fn _start() -> ! {
                                                 pick_text = false;
                                                 screen = ScreenId::Thread;
                                             } else {
-                                                c_idx = c_sel;
+                                                c_idx = real;
                                                 c_row = 0;
                                                 screen = ScreenId::Contact;
                                             }
@@ -3987,7 +5782,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                             upper = false;
                                             screen = ScreenId::ContactEdit;
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Contact => {
                                         if let Some(ct) = contacts::get(c_idx) {
@@ -4026,7 +5820,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                                 }
                                             }
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::ContactEdit => {
                                         if e_field < 2 {
@@ -4053,7 +5846,6 @@ pub unsafe extern "C" fn _start() -> ! {
                                                 note = b"NEED NAME AND NUMBER";
                                             }
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Threads => {
                                         let mut idxs = [0usize; messaging::MAX];
@@ -4067,51 +5859,68 @@ pub unsafe extern "C" fn _start() -> ! {
                                             t_scroll = 0;
                                             compose.clear();
                                             screen = ScreenId::Thread;
-                                        } else if t_sel == n {
+                                        } else {
                                             // "+ NEW MESSAGE": pick a contact.
+                                            contacts::load();
                                             pick_text = true;
                                             c_sel = 0;
                                             c_top = 0;
                                             screen = ScreenId::Contacts;
-                                        } else {
-                                            // "CHECK FOR MESSAGES": init reads
-                                            // the unread store and appends what
-                                            // it finds. The list reloads itself
-                                            // when the file changes.
-                                            note = if modem::fetch_sms() {
-                                                b"CHECKING..."
-                                            } else {
-                                                b"NO MODEM"
-                                            };
-                                            last_msg_reload = 0;
                                         }
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Thread => {
                                         compose.clear();
                                         tap_code = 0;
                                         screen = ScreenId::Compose;
-                                        shown_sec = -1;
                                     }
                                     ScreenId::Compose => {
                                         if compose.is_empty() {
                                             note = b"TYPE SOMETHING";
-                                        } else if modem::send_sms(
-                                            &peer[..plen],
-                                            compose.as_slice(),
-                                        ) {
+                                        } else if !modem::is_dialable_number(&peer[..plen]) {
+                                            note = b"CANNOT REPLY";
+                                        } else if {
+                                            modem::clear_sms_last();
+                                            modem::send_sms(
+                                                &peer[..plen],
+                                                compose.as_slice(),
+                                            )
+                                        } {
                                             // The message appears in the thread
                                             // when init records the network's
                                             // accepted send, not now: a bubble
                                             // that says SENT before the modem
                                             // agreed is a lie.
                                             compose.clear();
+                                            note = b"SENDING...";
+                                            last_msg_reload = 0;
+                                            last_sms_fetch = now;
                                             screen = ScreenId::Thread;
                                             t_scroll = 0;
                                         } else {
                                             note = b"NO MODEM";
                                         }
-                                        shown_sec = -1;
+                                    }
+                                    ScreenId::Camera => {}
+                                    ScreenId::Photos => {
+                                        if photos_ui::count() > 0 && ph_sel < photos_ui::count() {
+                                            if photos_ui::entry_is_video(ph_sel) {
+                                                if let Some((nm_buf, nm_len, _)) = photos_ui::entry(ph_sel) {
+                                                    if video_play::open_video(&nm_buf[..nm_len]) {
+                                                        screen = ScreenId::VideoPlay;
+                                                    }
+                                                }
+                                            } else {
+                                                ph_loaded = photos_ui::load(ph_sel);
+                                                ph_hud = true;
+                                                screen = ScreenId::PhotoView;
+                                            }
+                                        }
+                                    }
+                                    ScreenId::PhotoView => {
+                                        ph_hud = !ph_hud;
+                                    }
+                                    ScreenId::VideoPlay => {
+                                        let _ = video_play::toggle_pause();
                                     }
                                 }
                                 }
@@ -4123,7 +5932,7 @@ pub unsafe extern "C" fn _start() -> ! {
                             // into SETTINGS, which is only the menu's route.
                             2..=5 if screen == ScreenId::Home => {
                                 back_screen = ScreenId::Home;
-                                match ev.code {
+                        match ev.code {
                                     2 => {
                                         screen = ScreenId::Phone;
                                         note = b"";
@@ -4146,6 +5955,16 @@ pub unsafe extern "C" fn _start() -> ! {
                                 shown_sec = -1;
                             }
                             // Digits append on the call screen. KEY_0 is 11.
+                            2..=11 if screen == ScreenId::Contacts => {
+                                let d = if ev.code == 11 { b'0' } else { b'0' + (ev.code - 1) as u8 };
+                                if c_qlen < c_query.len() {
+                                    c_query[c_qlen] = d;
+                                    c_qlen += 1;
+                                    c_sel = 0;
+                                    c_top = 0;
+                                    shown_sec = -1;
+                                }
+                            }
                             2..=11 if screen == ScreenId::Phone => {
                                 if nlen < number.len() {
                                     number[nlen] = if ev.code == 11 {
@@ -4188,7 +6007,7 @@ pub unsafe extern "C" fn _start() -> ! {
                             }
                             // Star shifts case in a text field, and is a backspace
                             // nowhere else: on the dialer it is the `*` digit.
-                            14 if screen == ScreenId::ContactEdit => {
+                            14 | 227 | 55 if screen == ScreenId::ContactEdit => {
                                 if e_field == 1 {
                                     // The number field has no letters to shift, so
                                     // the same key types the `+` a country code
@@ -4227,12 +6046,23 @@ pub unsafe extern "C" fn _start() -> ! {
                                     note = b"";
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Phone && nlen > 0 {
-                                    note = b"DIALING";
                                     shown_sec = -1;
                                     if modem::dial(&number[..nlen]) {
+                                        recents::add(recents::KIND_OUT, now, &number[..nlen]);
                                         note = b"CALLING";
                                     } else {
                                         note = b"NO MODEM";
+                                    }
+                                } else if screen == ScreenId::Recents {
+                                    if let Some(rec) = recents::get(r_sel) {
+                                        let num = rec.number();
+                                        if modem::dial(num) {
+                                            recents::add(recents::KIND_OUT, now, num);
+                                            note = b"CALLING";
+                                        } else {
+                                            note = b"NO MODEM";
+                                        }
+                                        shown_sec = -1;
                                     }
                                 } else if screen == ScreenId::Contacts
                                     || screen == ScreenId::Contact
@@ -4255,9 +6085,9 @@ pub unsafe extern "C" fn _start() -> ! {
                                             number = [0u8; 20];
                                             number[..k].copy_from_slice(&nb[..k]);
                                             nlen = k;
-                                            note = b"DIALING";
                                             shown_sec = -1;
                                             if modem::dial(&number[..nlen]) {
+                                                recents::add(recents::KIND_OUT, now, &number[..nlen]);
                                                 note = b"CALLING";
                                             } else {
                                                 note = b"NO MODEM";
@@ -4284,9 +6114,9 @@ pub unsafe extern "C" fn _start() -> ! {
                                         target[..tn].copy_from_slice(&peer[..tn]);
                                     }
                                     if tn > 0 {
-                                        note = b"DIALING";
                                         shown_sec = -1;
                                         if modem::dial(&target[..tn]) {
+                                            recents::add(recents::KIND_OUT, now, &target[..tn]);
                                             note = b"CALLING";
                                         } else {
                                             note = b"NO MODEM";
@@ -4307,6 +6137,46 @@ pub unsafe extern "C" fn _start() -> ! {
                                         quick_ms = now_ms();
                                         quick_open = false;
                                     }
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Compose && compose.len > 0 {
+                                    compose.back();
+                                    tap_code = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::ContactEdit
+                                    && ((e_field == 0 && e_name.len > 0)
+                                        || (e_field == 1 && e_number.len > 0))
+                                {
+                                    if e_field == 0 {
+                                        e_name.back();
+                                    } else {
+                                        e_number.back();
+                                    }
+                                    tap_code = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Phone && !call_live && nlen > 0 {
+                                    // Not on a call: BACK deletes the last digit.
+                                    nlen -= 1;
+                                    note = b"";
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Contacts && c_qlen > 0 {
+                                    c_qlen -= 1;
+                                    c_sel = 0;
+                                    c_top = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::System && sys_confirm != 0 {
+                                    sys_confirm = 0;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Flashlight {
+                                    screen = back_screen;
+                                    back_screen = ScreenId::Home;
+                                    panel_dirty = true;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::Recents {
+                                    screen = ScreenId::Phone;
+                                    shown_sec = -1;
+                                } else if screen == ScreenId::TimeSet {
+                                    screen = back_screen;
+                                    back_screen = ScreenId::Home;
                                     shown_sec = -1;
                                 } else if screen == ScreenId::Phone {
                                     let _ = modem::hangup();
@@ -4349,9 +6219,19 @@ pub unsafe extern "C" fn _start() -> ! {
                                     // to wherever it was opened from.
                                     screen = match screen {
                                         ScreenId::Thread => ScreenId::Threads,
-                                        ScreenId::Compose => ScreenId::Thread,
+                                        ScreenId::Compose => {
+                                            ime_overlay = 0;
+                                            ime_hold_key = 0;
+                                            ime_hold_fired = false;
+                                            ScreenId::Thread
+                                        }
                                         ScreenId::Contact => ScreenId::Contacts,
-                                        ScreenId::ContactEdit => ScreenId::Contacts,
+                                        ScreenId::ContactEdit => {
+                                            ime_overlay = 0;
+                                            ime_hold_key = 0;
+                                            ime_hold_fired = false;
+                                            ScreenId::Contacts
+                                        }
                                         ScreenId::Threads => ScreenId::Home,
                                         ScreenId::Contacts => {
                                             if pick_text {
@@ -4363,6 +6243,12 @@ pub unsafe extern "C" fn _start() -> ! {
                                         }
                                         // TEXT always belongs to the menu.
                                         ScreenId::Text => ScreenId::Home,
+                                        ScreenId::Photos => ScreenId::Home,
+                                        ScreenId::PhotoView => ScreenId::Photos,
+                                        ScreenId::VideoPlay => {
+                                            video_play::close();
+                                            ScreenId::Photos
+                                        }
                                         _ => back_screen,
                                     };
                                     back_screen = ScreenId::Home;
@@ -4391,6 +6277,28 @@ pub unsafe extern "C" fn _start() -> ! {
                                 put(out, "\n");
                             }
                         }
+                    } else if ev.value == 0
+                        && (screen == ScreenId::Compose
+                            || (screen == ScreenId::ContactEdit && e_field == 0))
+                    {
+                        if ev.code == ime_hold_key && !ime_hold_fired {
+                            if ev.code == 11 {
+                                if screen == ScreenId::Compose {
+                                    compose.push(b' ');
+                                    ime_pred_sel = 0;
+                                    ime_focus_send = false;
+                                } else if e_name.len < contacts::NAME_MAX {
+                                    e_name.push(b' ');
+                                }
+                            } else if (2..=10).contains(&ev.code) {
+                                ime_overlay = ev.code;
+                            }
+                            shown_sec = -1;
+                        }
+                        if ev.code == ime_hold_key {
+                            ime_hold_key = 0;
+                            ime_hold_fired = false;
+                        }
                     }
                 }
                 if !poll_in(key_fd, 0) {
@@ -4403,6 +6311,7 @@ pub unsafe extern "C" fn _start() -> ! {
     }
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe {

@@ -467,9 +467,15 @@ static DEVICE_ATTR_RW(dc_mode);
  */
 static void sub_blank(struct vortex_sub *s, bool display_on)
 {
+	u8 slpout = 0x11;
+	u8 slpin = 0x10;
 	u8 cmd = display_on ? 0x29 : 0x28;	/* display on / off */
 
 	if (display_on) {
+		mutex_lock(&s->lock);
+		burst(s, &slpout, 1, 0);
+		mutex_unlock(&s->lock);
+		msleep(120);
 		mutex_lock(&s->lock);
 		burst(s, &cmd, 1, 0);
 		mutex_unlock(&s->lock);
@@ -478,8 +484,10 @@ static void sub_blank(struct vortex_sub *s, bool display_on)
 	} else {
 		mutex_lock(&s->lock);
 		burst(s, &cmd, 1, 0);
+		burst(s, &slpin, 1, 0);
 		mutex_unlock(&s->lock);
 		pin_set(s, P_BL, 0);
+		msleep(5);
 		s->blanked = true;
 	}
 }

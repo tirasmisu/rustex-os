@@ -15,6 +15,7 @@ __pycache__/
 # android
 .gradle/
 .idea/
+.cursor/
 build/
 local.properties
 *.keystore

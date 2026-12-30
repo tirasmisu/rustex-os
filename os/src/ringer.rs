@@ -7,6 +7,8 @@
 //!
 //! The values are Android's `RINGER_MODE_*` numbers, so "quieter" is minus one.
 
+#![forbid(unsafe_code)]
+
 pub const SILENT: u8 = 0;
 pub const VIBRATE: u8 = 1;
 pub const SOUND: u8 = 2;

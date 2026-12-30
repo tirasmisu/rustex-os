@@ -22,6 +22,9 @@
 //! alsa-utils could never have worked. Vendor players are still tried after
 //! ours in case a later image ships one.
 
+#![forbid(unsafe_code)]
+
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicI8, AtomicIsize, AtomicUsize, Ordering};
 const OPEN: &[u8] = b"/chime/flip_open.wav\0";
 const CLOSE: &[u8] = b"/chime/flip_close.wav\0";
 const SILENT: &[u8] = b"/data/local/tmp/vx-silent\0";
@@ -40,7 +43,7 @@ const PLAYERS: [&[u8]; 4] = [
 ];
 
 fn exists(path: &[u8]) -> bool {
-    unsafe {
+    {
         let fd = crate::open(path, crate::O_RDONLY | crate::O_CLOEXEC);
         if fd >= 0 {
             crate::close(fd);
@@ -183,33 +186,29 @@ pub fn set_volume(v: i64) -> bool {
 }
 
 pub fn set_muted(on: bool) -> bool {
-    unsafe {
-        if on {
-            let fd = crate::open(
-                SILENT,
-                crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
-            );
-            if fd < 0 {
-                return false;
-            }
-            crate::write_fd(fd, b"1\n");
-            crate::close(fd);
-            let keep = crate::open(
-                SILENT_KEEP,
-                crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
-            );
-            if keep >= 0 {
-                crate::write_fd(keep, b"1\n");
-                crate::close(keep);
-            }
-            true
-        } else {
-            // Truncating is not enough: presence is the flag.
-            let _ = crate::sys3(crate::SYS_UNLINKAT, (-100isize) as usize,
-                                SILENT_KEEP.as_ptr() as usize, 0);
-            crate::sys3(crate::SYS_UNLINKAT, (-100isize) as usize,
-                        SILENT.as_ptr() as usize, 0) == 0
+    if on {
+        let fd = crate::open(
+            SILENT,
+            crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return false;
         }
+        crate::write_fd(fd, b"1\n");
+        crate::close(fd);
+        let keep = crate::open(
+            SILENT_KEEP,
+            crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
+        );
+        if keep >= 0 {
+            crate::write_fd(keep, b"1\n");
+            crate::close(keep);
+        }
+        true
+    } else {
+        // Truncating is not enough: presence is the flag.
+        let _ = crate::unlink(SILENT_KEEP);
+        crate::unlink(SILENT) == 0
     }
 }
 
@@ -303,7 +302,7 @@ pub fn chime_route_off() {
 pub fn flap_edge(shut: bool) -> bool {
     let now = crate::now_ms();
     let level: i8 = if shut { 0 } else { 1 };
-    unsafe {
+    {
         // A repeat of the level already reported is the same physical state seen
         // again -- the other observer, or the driver's own settled-level report,
         // or the sysfs poll arriving late. See LAST_LEVEL for the log lines that
@@ -311,12 +310,12 @@ pub fn flap_edge(shut: bool) -> bool {
         //
         // Checked BEFORE anything else, so a duplicate cannot buzz, cannot arm a
         // pending open and cannot reach play_flap at all.
-        if LAST_LEVEL == level {
+        if LAST_LEVEL.load(Ordering::Relaxed) == level {
             crate::ui_log_ms(if shut { b"edge: shut repeat" } else { b"edge: open repeat" });
             crate::ui_log(b"\n");
             return false;
         }
-        LAST_LEVEL = level;
+        LAST_LEVEL.store(level, Ordering::Relaxed);
     }
     // As the Android service did: off Sound, closing buzzes briefly instead.
     // Silent here means no buzz either. The motor is never deferred -- a buzz
@@ -327,11 +326,11 @@ pub fn flap_edge(shut: bool) -> bool {
     if shut && crate::ringer::mode() == crate::ringer::VIBRATE {
         crate::ringer::buzz(50);
     }
-    unsafe {
+    {
         // Logged with the gap to the previous edge: those numbers are the only
         // evidence for how much the pad moves before it lands.
-        let gap = if EDGE_PREV_AT == 0 { 0 } else { now - EDGE_PREV_AT };
-        EDGE_PREV_AT = now;
+        let prev = EDGE_PREV_AT.swap(now, Ordering::Relaxed);
+        let gap = if prev == 0 { 0 } else { now - prev };
         crate::ui_log_ms(if shut { b"edge: shut" } else { b"edge: open" });
         crate::ui_log(b"edge gap=");
         crate::ui_log_num(gap);
@@ -341,25 +340,27 @@ pub fn flap_edge(shut: bool) -> bool {
     if !shut {
         // Held, not sounded. The first report owns the deadline, so a second
         // observer of the same open cannot push it later.
-        unsafe {
-            if !PEND_OPEN || now - PEND_AT >= FLAP_SAME_MS {
-                PEND_OPEN = true;
-                PEND_AT = now;
+        {
+            if !PEND_OPEN.load(Ordering::Relaxed)
+                || now - PEND_AT.load(Ordering::Relaxed) >= FLAP_SAME_MS
+            {
+                PEND_OPEN.store(true, Ordering::Relaxed);
+                PEND_AT.store(now, Ordering::Relaxed);
             }
         }
         return false;
     }
 
-    unsafe {
+    {
         // A close ends any open that was only a candidate: the lid went out and
         // came back, and nothing sounded for it.
-        if PEND_OPEN {
-            PEND_OPEN = false;
+        if PEND_OPEN.load(Ordering::Relaxed) {
+            PEND_OPEN.store(false, Ordering::Relaxed);
             crate::ui_log(b"flap: pending open dropped, the close came first\n");
         }
         // Direction is the whole test. If the last thing heard was a close and
         // nothing has been heard since, this is that same close's pad returning.
-        if SOUNDED == SOUNDED_SHUT {
+        if SOUNDED.load(Ordering::Relaxed) == SOUNDED_SHUT {
             crate::ui_log(b"flap: bounce close swallowed\n");
             return false;
         }
@@ -368,9 +369,10 @@ pub fn flap_edge(shut: bool) -> bool {
         // been shut again a fraction of a second after it was opened, so it is
         // the pad, not a gesture. Sounding it is half of what the handset hears
         // as a double.
-        if SOUNDED == SOUNDED_OPEN && now - SOUNDED_AT < FLAP_MIN_FLIP_MS {
+        let sounded_at = SOUNDED_AT.load(Ordering::Relaxed);
+        if SOUNDED.load(Ordering::Relaxed) == SOUNDED_OPEN && now - sounded_at < FLAP_MIN_FLIP_MS {
             crate::ui_log(b"flap: settle close after open swallowed dt=");
-            crate::ui_log_num(now - SOUNDED_AT);
+            crate::ui_log_num(now - sounded_at);
             crate::ui_log(b"\n");
             return false;
         }
@@ -385,15 +387,16 @@ pub fn flap_edge(shut: bool) -> bool {
 /// call started a sound, which is what the caller uses for the amplifier
 /// teardown.
 pub fn flap_tick(now: i64) -> bool {
-    unsafe {
-        if !PEND_OPEN || now - PEND_AT < FLAP_OPEN_MS {
+    {
+        let pend_at = PEND_AT.load(Ordering::Relaxed);
+        if !PEND_OPEN.load(Ordering::Relaxed) || now - pend_at < FLAP_OPEN_MS {
             return false;
         }
-        PEND_OPEN = false;
+        PEND_OPEN.store(false, Ordering::Relaxed);
         // If this ever lands far past the window the loop woke late, which is a
         // different bug from a double sound and must not be mistaken for one.
         crate::ui_log(b"flap: open confirmed after=");
-        crate::ui_log_num(now - PEND_AT);
+        crate::ui_log_num(now - pend_at);
         crate::ui_log(b"\n");
     }
     if muted() || crate::ringer::mode() != crate::ringer::SOUND {
@@ -403,10 +406,11 @@ pub fn flap_tick(now: i64) -> bool {
     // a close reads OPEN, gets armed, and lands here. If the close sounded less
     // than FLAP_MIN_FLIP_MS ago, this is that same settle, not an opening, and
     // sounding it is the delayed second thump the handset reports.
-    unsafe {
-        if SOUNDED == SOUNDED_SHUT && now - SOUNDED_AT < FLAP_MIN_FLIP_MS {
+    {
+        let sounded_at = SOUNDED_AT.load(Ordering::Relaxed);
+        if SOUNDED.load(Ordering::Relaxed) == SOUNDED_SHUT && now - sounded_at < FLAP_MIN_FLIP_MS {
             crate::ui_log(b"flap: settle open after close swallowed dt=");
-            crate::ui_log_num(now - SOUNDED_AT);
+            crate::ui_log_num(now - sounded_at);
             crate::ui_log(b"\n");
             return false;
         }
@@ -420,11 +424,11 @@ pub fn flap_tick(now: i64) -> bool {
 /// poll timeout with no special case. Without it the loop could sleep for its
 /// full idle ceiling and the open sound would arrive seconds late.
 pub fn flap_due_in(now: i64) -> i64 {
-    unsafe {
-        if !PEND_OPEN {
+    {
+        if !PEND_OPEN.load(Ordering::Relaxed) {
             return i64::MAX;
         }
-        let due = PEND_AT + FLAP_OPEN_MS - now;
+        let due = PEND_AT.load(Ordering::Relaxed) + FLAP_OPEN_MS - now;
         if due < 1 {
             1
         } else {
@@ -435,8 +439,8 @@ pub fn flap_due_in(now: i64) -> i64 {
 
 /// Start one flap sound. Returns true when a player was started.
 fn play_flap(shut: bool) -> bool {
-    unsafe {
-        let prev = FLAP_PID;
+    {
+        let prev = FLAP_PID.load(Ordering::Relaxed);
         if prev > 0 {
             if flap_alive(prev) {
                 // The settled direction changed while the other sound was still
@@ -445,7 +449,7 @@ fn play_flap(shut: bool) -> bool {
                 // heard as crackle.
                 stop_player(prev);
             }
-            FLAP_PID = 0;
+            FLAP_PID.store(0, Ordering::Relaxed);
         }
     }
     let sound = if shut { CLOSE } else { OPEN };
@@ -455,59 +459,29 @@ fn play_flap(shut: bool) -> bool {
         if !exists(player) {
             continue;
         }
-        unsafe {
-            let pid = crate::sys3(crate::SYS_FORK, 0, 0, 0);
-            if pid == 0 {
-                // The route goes in the child. It is eight tinymix execs, and
-                // running that on the UI's thread while the lid is moving would
-                // stall the frame the close is supposed to paint.
-                //
-                // This is NOT moved earlier, and v403 is why: building it while
-                // the phone was idle and skipping the setup here made the chime
-                // silent. The writes read back as applied but do nothing unless
-                // the codec is biased around an open stream, which is the state
-                // this child creates by opening the PCM moments later. See the
-                // note at the top of chime.rs.
-                chime_route();
-                // Let the amplifier settle before any signal reaches it.
-                // Switching an amp on and then immediately feeding it a
-                // waveform is heard as a click on the attack -- the sound is
-                // clean once it is on, so the pop is the switch, not the
-                // recording.
-                crate::sleep_ms(60);
-                let mut argv: [*const u8; 3] =
-                    [player.as_ptr(), sound.as_ptr(), core::ptr::null()];
-                let mut envp: [*const u8; 1] = [core::ptr::null()];
-                let _ = crate::sys3(
-                    crate::SYS_EXECVE,
-                    player.as_ptr() as usize,
-                    argv.as_mut_ptr() as usize,
-                    envp.as_mut_ptr() as usize,
-                );
-                crate::sys3(crate::SYS_EXIT, 127, 0, 0);
-            }
-            if pid > 0 {
-                FLAP_PID = pid;
-                unsafe {
-                    SOUNDED = if shut { SOUNDED_SHUT } else { SOUNDED_OPEN };
-                    SOUNDED_AT = crate::now_ms();
-                }
-                crate::ui_log(if shut {
-                    b"flap: close pid="
-                } else {
-                    b"flap: open pid="
-                });
-                crate::ui_log_num(pid as i64);
-                crate::ui_log(b"\n");
-                return true;
-            }
+        let pid = crate::spawn_bg_with_setup(player, sound, || {
+            chime_route();
+            crate::sleep_ms(60);
+        });
+        if pid > 0 {
+            FLAP_PID.store(pid, Ordering::Relaxed);
+            SOUNDED.store(if shut { SOUNDED_SHUT } else { SOUNDED_OPEN }, Ordering::Relaxed);
+            SOUNDED_AT.store(crate::now_ms(), Ordering::Relaxed);
+            crate::ui_log(if shut {
+                b"flap: close pid="
+            } else {
+                b"flap: open pid="
+            });
+            crate::ui_log_num(pid as i64);
+            crate::ui_log(b"\n");
+            return true;
         }
     }
     false
 }
 
 /// The flap currently sounding.
-static mut FLAP_PID: isize = 0;
+static FLAP_PID: AtomicIsize = AtomicIsize::new(0);
 /// The last direction actually HEARD. 0 until the first flap sounds.
 ///
 /// This is what separates a bounce from a second gesture, and it does so without
@@ -517,15 +491,15 @@ static mut FLAP_PID: isize = 0;
 /// open before it.
 const SOUNDED_SHUT: i8 = 1;
 const SOUNDED_OPEN: i8 = -1;
-static mut SOUNDED: i8 = 0;
+static SOUNDED: AtomicI8 = AtomicI8::new(0);
 /// When `SOUNDED` was last committed, for the alternation test below.
-static mut SOUNDED_AT: i64 = 0;
+static SOUNDED_AT: AtomicI64 = AtomicI64::new(0);
 /// An open that has been heard from the pad but not sounded yet: a close inside
 /// FLAP_OPEN_MS means it never happened.
-static mut PEND_OPEN: bool = false;
-static mut PEND_AT: i64 = 0;
+static PEND_OPEN: AtomicBool = AtomicBool::new(false);
+static PEND_AT: AtomicI64 = AtomicI64::new(0);
 /// Timestamp of the previous edge, for the gap in the log.
-static mut EDGE_PREV_AT: i64 = 0;
+static EDGE_PREV_AT: AtomicI64 = AtomicI64::new(0);
 
 /// The level the driver last REPORTED, so a repeat of the same level is not a
 /// new gesture. -1 until the first report.
@@ -558,7 +532,7 @@ static mut EDGE_PREV_AT: i64 = 0;
 /// opposite level -- the kernel trace proves every crossing is reported (five
 /// flips, five edges). So dropping equal-level repeats cannot drop a real
 /// gesture, whatever the timing.
-static mut LAST_LEVEL: i8 = -1;
+static LAST_LEVEL: AtomicI8 = AtomicI8::new(-1);
 
 /// How long an open waits to see whether a close contradicts it.
 ///
@@ -602,25 +576,16 @@ fn flap_alive(pid: isize) -> bool {
         return false;
     }
     let mut st: i32 = 0;
-    unsafe {
-        crate::sys4(
-            crate::SYS_WAIT4,
-            pid as usize,
-            &mut st as *mut i32 as usize,
-            1,
-            0,
-        ) == 0
-    }
+    crate::wait4_pid(pid, Some(&mut st), 1) == 0
 }
 
 fn reap() {
-    // wait4(-1, status, WNOHANG, rusage)
-    unsafe {
-        crate::sys4(crate::SYS_WAIT4, (-1isize) as usize, 0, 1, 0);
-    }
+    // wait4(-1, status, WNOHANG, rusage) - drain all exited children.
+    while crate::wait4_pid(-1, None, 1) > 0 {}
 }
 
 const RING: &[u8] = b"/chime/ring.wav\0";
+const SMS_CHIME: &[u8] = b"/chime/sms.wav\0";
 
 // ------------------------------------------------------------------ ringtones
 //
@@ -643,13 +608,22 @@ pub const RING_MAX: usize = 16;
 pub const RING_NAME: usize = 20;
 const RING_PATH_MAX: usize = 64;
 
-static mut RING_NAMES: [[u8; RING_NAME]; RING_MAX] = [[0; RING_NAME]; RING_MAX];
-static mut RING_NLEN: [usize; RING_MAX] = [0; RING_MAX];
-static mut RING_HERE: [[u8; RING_PATH_MAX]; RING_MAX] = [[0; RING_PATH_MAX]; RING_MAX];
-static mut RING_HLEN: [usize; RING_MAX] = [0; RING_MAX];
-static mut RING_N: usize = 0;
-static mut RING_SEL_I: usize = 0;
-static mut RING_READY: bool = false;
+struct RingList {
+    names: [[u8; RING_NAME]; RING_MAX],
+    nlen: [usize; RING_MAX],
+    here: [[u8; RING_PATH_MAX]; RING_MAX],
+    hlen: [usize; RING_MAX],
+}
+
+static RINGS: crate::BssCell<RingList> = crate::BssCell::new(RingList {
+    names: [[0; RING_NAME]; RING_MAX],
+    nlen: [0; RING_MAX],
+    here: [[0; RING_PATH_MAX]; RING_MAX],
+    hlen: [0; RING_MAX],
+});
+static RING_N: AtomicUsize = AtomicUsize::new(0);
+static RING_SEL_I: AtomicUsize = AtomicUsize::new(0);
+static RING_READY: AtomicBool = AtomicBool::new(false);
 
 /// Byte equality without `memcmp`: this is a `nostdlib` binary, and comparing a
 /// slice against a slice (`a[..n] == b[..n]`) is enough to make rustc emit an
@@ -700,16 +674,17 @@ fn name_from(base: &[u8]) -> ([u8; RING_NAME], usize) {
 
 /// Append one tone, unless the same display name is already listed (the shipped
 /// set wins over a copy in the writable directory).
-unsafe fn ring_add(dir: &[u8], base: &[u8]) -> bool {
-    if RING_N >= RING_MAX {
+fn ring_add(r: &mut RingList, dir: &[u8], base: &[u8]) -> bool {
+    let cur_n = RING_N.load(Ordering::Relaxed);
+    if cur_n >= RING_MAX {
         return false;
     }
     let (name, nlen) = name_from(base);
     if nlen == 0 {
         return false;
     }
-    for i in 0..RING_N {
-        if RING_NLEN[i] == nlen && eq_bytes(&RING_NAMES[i][..nlen], &name[..nlen]) {
+    for i in 0..cur_n {
+        if r.nlen[i] == nlen && eq_bytes(&r.names[i][..nlen], &name[..nlen]) {
             return false;
         }
     }
@@ -719,32 +694,27 @@ unsafe fn ring_add(dir: &[u8], base: &[u8]) -> bool {
     if total > RING_PATH_MAX {
         return false;
     }
-    let i = RING_N;
-    RING_HERE[i][..dlen].copy_from_slice(&dir[..dlen]);
-    RING_HERE[i][dlen] = b'/';
-    RING_HERE[i][dlen + 1..dlen + 1 + base.len()].copy_from_slice(base);
-    RING_HERE[i][total - 1] = 0;
-    RING_NAMES[i][..nlen].copy_from_slice(&name[..nlen]);
-    RING_NLEN[i] = nlen;
-    RING_HLEN[i] = total;
-    RING_N += 1;
+    let i = cur_n;
+    r.here[i][..dlen].copy_from_slice(&dir[..dlen]);
+    r.here[i][dlen] = b'/';
+    r.here[i][dlen + 1..dlen + 1 + base.len()].copy_from_slice(base);
+    r.here[i][total - 1] = 0;
+    r.names[i][..nlen].copy_from_slice(&name[..nlen]);
+    r.nlen[i] = nlen;
+    r.hlen[i] = total;
+    RING_N.fetch_add(1, Ordering::Relaxed);
     true
 }
 
 /// One getdents64 pass over a directory, calling `f` for each entry.
-unsafe fn ring_walk(path: &[u8], mut f: impl FnMut(&[u8])) {
+fn ring_walk(path: &[u8], mut f: impl FnMut(&[u8])) {
     let fd = crate::open(path, crate::O_RDONLY | crate::O_DIRECTORY | crate::O_CLOEXEC);
     if fd < 0 {
         return;
     }
     let mut buf = [0u8; 1024];
     loop {
-        let n = crate::sys3(
-            crate::SYS_GETDENTS64,
-            fd as usize,
-            buf.as_mut_ptr() as usize,
-            buf.len(),
-        );
+        let n = crate::getdents64(fd, &mut buf);
         if n <= 0 {
             break;
         }
@@ -777,140 +747,130 @@ unsafe fn ring_walk(path: &[u8], mut f: impl FnMut(&[u8])) {
 /// Build the list once: the default first, then every `.wav` in the directories,
 /// sorted by name so the order does not depend on inode allocation.
 pub fn ring_scan() {
-    unsafe {
-        RING_N = 0;
-        // The default is always first and always present, even if the set is
-        // missing: /chime/ring.wav is what the image ships.
-        ring_add(b"/chime\0", b"ring.wav");
-        RING_NLEN[0] = 7;
-        RING_NAMES[0][..7].copy_from_slice(b"DEFAULT");
-        for dir in RING_DIRS {
-            ring_walk(dir, |base| {
-                if base.len() > 4 && eq_bytes(&base[base.len() - 4..], b".wav") {
-                    unsafe {
-                        ring_add(dir, base);
-                    }
-                }
-            });
-        }
-        // Insertion sort from index 1, keeping DEFAULT pinned at 0.
-        for i in 2..RING_N {
-            let mut j = i;
-            while j > 1
-                && lt_bytes(
-                    &RING_NAMES[j][..RING_NLEN[j]],
-                    &RING_NAMES[j - 1][..RING_NLEN[j - 1]],
-                )
-            {
-                swap_entry(j, j - 1);
-                j -= 1;
+    let mut r = RINGS.borrow_mut();
+    RING_N.store(0, Ordering::Relaxed);
+    // The default is always first and always present, even if the set is
+    // missing: /chime/ring.wav is what the image ships.
+    ring_add(&mut r, b"/chime\0", b"ring.wav");
+    r.nlen[0] = 7;
+    r.names[0][..7].copy_from_slice(b"DEFAULT");
+    for dir in RING_DIRS {
+        ring_walk(dir, |base| {
+            if base.len() > 4 && eq_bytes(&base[base.len() - 4..], b".wav") {
+                ring_add(&mut r, dir, base);
             }
-        }
-        // Restore the remembered pick.
-        let mut sel = [0u8; RING_PATH_MAX];
-        let mut n = crate::read_file(RING_SEL, &mut sel);
-        if n == 0 {
-            n = crate::read_file(RING_KEEP, &mut sel);
-        }
-        RING_SEL_I = 0;
-        if n > 0 {
-            for i in 0..RING_N {
-                let p = &RING_HERE[i][..RING_HLEN[i] - 1];
-                let t = &sel[..n];
-                // The file holds the path and a newline.
-                let t = if t.len() > 0 && t[t.len() - 1] == b'\n' {
-                    &t[..t.len() - 1]
-                } else {
-                    t
-                };
-                if eq_bytes(p, t) {
-                    RING_SEL_I = i;
-                }
-            }
-        }
-        RING_READY = true;
+        });
     }
+    // Insertion sort from index 1, keeping DEFAULT pinned at 0.
+    for i in 2..RING_N.load(Ordering::Relaxed) {
+        let mut j = i;
+        while j > 1
+            && lt_bytes(
+                &r.names[j][..r.nlen[j]],
+                &r.names[j - 1][..r.nlen[j - 1]],
+            )
+        {
+            swap_entry(&mut r, j, j - 1);
+            j -= 1;
+        }
+    }
+    // Restore the remembered pick.
+    let mut sel = [0u8; RING_PATH_MAX];
+    let mut n = crate::read_file(RING_SEL, &mut sel);
+    if n == 0 {
+        n = crate::read_file(RING_KEEP, &mut sel);
+    }
+    RING_SEL_I.store(0, Ordering::Relaxed);
+    if n > 0 {
+        for i in 0..RING_N.load(Ordering::Relaxed) {
+            let p = &r.here[i][..r.hlen[i] - 1];
+            let t = &sel[..n];
+            // The file holds the path and a newline.
+            let t = if !t.is_empty() && t[t.len() - 1] == b'\n' {
+                &t[..t.len() - 1]
+            } else {
+                t
+            };
+            if eq_bytes(p, t) {
+                RING_SEL_I.store(i, Ordering::Relaxed);
+            }
+        }
+    }
+    drop(r);
+    RING_READY.store(true, Ordering::Relaxed);
 }
 
-unsafe fn swap_entry(a: usize, b: usize) {
+fn swap_entry(r: &mut RingList, a: usize, b: usize) {
     let mut n1 = [0u8; RING_NAME];
     let mut p1 = [0u8; RING_PATH_MAX];
-    n1.copy_from_slice(&RING_NAMES[a]);
-    p1.copy_from_slice(&RING_HERE[a]);
-    let nl = RING_NLEN[a];
-    let hl = RING_HLEN[a];
-    RING_NAMES[a].copy_from_slice(&RING_NAMES[b]);
-    RING_HERE[a].copy_from_slice(&RING_HERE[b]);
-    RING_NLEN[a] = RING_NLEN[b];
-    RING_HLEN[a] = RING_HLEN[b];
-    RING_NAMES[b].copy_from_slice(&n1);
-    RING_HERE[b].copy_from_slice(&p1);
-    RING_NLEN[b] = nl;
-    RING_HLEN[b] = hl;
+    n1.copy_from_slice(&r.names[a]);
+    p1.copy_from_slice(&r.here[a]);
+    let nl = r.nlen[a];
+    let hl = r.hlen[a];
+    let nb = r.names[b];
+    let pb = r.here[b];
+    r.names[a] = nb;
+    r.here[a] = pb;
+    r.nlen[a] = r.nlen[b];
+    r.hlen[a] = r.hlen[b];
+    r.names[b] = n1;
+    r.here[b] = p1;
+    r.nlen[b] = nl;
+    r.hlen[b] = hl;
 }
 
 fn ensure_scan() {
-    unsafe {
-        if !RING_READY {
-            ring_scan();
-        }
+    if !RING_READY.load(Ordering::Relaxed) {
+        ring_scan();
     }
 }
 
 pub fn ring_count() -> usize {
     ensure_scan();
-    unsafe { RING_N }
+    RING_N.load(Ordering::Relaxed)
 }
 
-pub fn ring_name(i: usize) -> &'static [u8] {
+pub fn ring_name_copy(i: usize, out: &mut [u8; RING_NAME]) -> usize {
     ensure_scan();
-    unsafe {
-        if i >= RING_N {
-            return b"";
-        }
-        &RING_NAMES[i][..RING_NLEN[i]]
+    if i >= RING_N.load(Ordering::Relaxed) {
+        return 0;
     }
+    let r = RINGS.borrow();
+    let n = r.nlen[i];
+    out[..n].copy_from_slice(&r.names[i][..n]);
+    n
 }
 
 pub fn ring_selected() -> usize {
     ensure_scan();
-    unsafe { RING_SEL_I }
+    RING_SEL_I.load(Ordering::Relaxed)
 }
 
-/// The path of entry `i` (NUL-terminated, so it can be handed straight to exec).
-pub fn ring_at(i: usize) -> &'static [u8] {
+fn ring_path_copy(buf: &mut [u8; RING_PATH_MAX]) -> usize {
     ensure_scan();
-    unsafe {
-        if i >= RING_N {
-            return RING;
-        }
-        &RING_HERE[i][..RING_HLEN[i]]
-    }
-}
-
-/// Which tone a ring uses. The default stays exactly `/chime/ring.wav` so an
-/// image with no set at all still rings.
-pub fn ring_path() -> &'static [u8] {
     let i = ring_selected();
-    if i == 0 {
-        RING
-    } else {
-        ring_at(i)
+    if i == 0 || i >= RING_N.load(Ordering::Relaxed) {
+        let n = RING.len();
+        buf[..n].copy_from_slice(RING);
+        return n;
     }
+    let r = RINGS.borrow();
+    let n = r.hlen[i];
+    buf[..n].copy_from_slice(&r.here[i][..n]);
+    n
 }
 
 /// Pick entry `i` and remember it.
 pub fn ring_select(i: usize) {
     ensure_scan();
-    unsafe {
-        if i >= RING_N {
-            return;
-        }
-        RING_SEL_I = i;
-        let p = &RING_HERE[i][..RING_HLEN[i] - 1];
-        crate::write_file(RING_SEL, p);
-        crate::write_file(RING_KEEP, p);
+    if i >= RING_N.load(Ordering::Relaxed) {
+        return;
     }
+    RING_SEL_I.store(i, Ordering::Relaxed);
+    let r = RINGS.borrow();
+    let p = &r.here[i][..r.hlen[i] - 1];
+    crate::write_file(RING_SEL, p);
+    crate::write_file(RING_KEEP, p);
 }
 
 /// Step the pick, wrapping. Returns the new index.
@@ -959,29 +919,7 @@ fn route_set(name: &str, value: &str) {
     }
     vbuf[..vb.len()].copy_from_slice(vb);
 
-    unsafe {
-        let pid = crate::sys3(crate::SYS_FORK, 0, 0, 0);
-        if pid == 0 {
-            let mut argv: [*const u8; 5] = [
-                TINYMIX.as_ptr(),
-                DASHDASH.as_ptr(),
-                nbuf.as_ptr(),
-                vbuf.as_ptr(),
-                core::ptr::null(),
-            ];
-            let mut envp: [*const u8; 1] = [core::ptr::null()];
-            let _ = crate::sys3(
-                crate::SYS_EXECVE,
-                TINYMIX.as_ptr() as usize,
-                argv.as_mut_ptr() as usize,
-                envp.as_mut_ptr() as usize,
-            );
-            crate::sys3(crate::SYS_EXIT, 127, 0, 0);
-        }
-        if pid > 0 {
-            crate::sys4(crate::SYS_WAIT4, pid as usize, 0, 0, 0);
-        }
-    }
+    let _ = crate::spawn_exec_wait(TINYMIX, &[DASHDASH, &nbuf[..nb.len() + 1], &vbuf[..vb.len() + 1]]);
 }
 
 /// The single-process route writer, installed by the ramdisk as /chime/vxroute.
@@ -1020,14 +958,13 @@ fn route_apply(pairs: &[(&str, &str)]) {
     // to spare; a pair that would overflow is dropped rather than truncating the
     // buffer, because a mangled control name is a write to the wrong thing.
     let mut buf = [0u8; 512];
-    let mut argv: [*const u8; 13] = [core::ptr::null(); 13];
+    let mut spans = [(0usize, 0usize); 12];
     let mut used = 0usize;
-    let mut argc = 1usize;
+    let mut argc = 0usize;
 
-    argv[0] = VXROUTE.as_ptr();
     for (name, value) in pairs {
         let need = name.len() + 1 + value.len() + 1;
-        if used + need > buf.len() || argc + 1 >= argv.len() {
+        if used + need > buf.len() || argc >= spans.len() {
             break;
         }
         let at = used;
@@ -1039,27 +976,14 @@ fn route_apply(pairs: &[(&str, &str)]) {
         used += value.len();
         buf[used] = 0;
         used += 1;
-        argv[argc] = unsafe { buf.as_ptr().add(at) };
+        spans[argc] = (at, used);
         argc += 1;
     }
-    argv[argc] = core::ptr::null();
-
-    unsafe {
-        let pid = crate::sys3(crate::SYS_FORK, 0, 0, 0);
-        if pid == 0 {
-            let mut envp: [*const u8; 1] = [core::ptr::null()];
-            let _ = crate::sys3(
-                crate::SYS_EXECVE,
-                VXROUTE.as_ptr() as usize,
-                argv.as_mut_ptr() as usize,
-                envp.as_mut_ptr() as usize,
-            );
-            crate::sys3(crate::SYS_EXIT, 127, 0, 0);
-        }
-        if pid > 0 {
-            crate::sys4(crate::SYS_WAIT4, pid as usize, 0, 0, 0);
-        }
+    let mut args: [&[u8]; 12] = [b""; 12];
+    for i in 0..argc {
+        args[i] = &buf[spans[i].0..spans[i].1];
     }
+    let _ = crate::spawn_exec_wait(VXROUTE, &args[..argc]);
 }
 
 /// The analog path for a loud ringtone.
@@ -1096,6 +1020,7 @@ fn route_apply(pairs: &[(&str, &str)]) {
 /// the codec settle with nothing to amplify, then switch the amplifier. On the
 /// way up the order is reversed -- amplifier on with the gain still down, then
 /// the gain raised -- so neither edge has a step for the speaker to reproduce.
+#[allow(dead_code)]
 fn route_mute() {
     route_set("Lineout_PGAL_GAIN", "-40Db");
     route_set("Lineout_PGAR_GAIN", "-40Db");
@@ -1128,6 +1053,7 @@ fn route_mute() {
 const AMP_FILE: &[u8] = b"/data/local/tmp/vx-amp\0";
 
 /// Whether a mode silences the chime, for the caller that wants to know.
+#[allow(dead_code)]
 pub fn amp_silent(m: u8) -> bool {
     m == AMP_OFF
 }
@@ -1249,13 +1175,10 @@ pub fn ring_route(on: bool) {
 /// still settling, and switching an amplifier off while there is any signal on it
 /// is a click -- the same click, at the other end of the ring.
 fn ring_route_off_async() {
-    unsafe {
-        if crate::sys3(crate::SYS_FORK, 0, 0, 0) == 0 {
-            crate::sleep_ms(160);
-            ring_route(false);
-            crate::sys3(crate::SYS_EXIT, 0, 0, 0);
-        }
-    }
+    crate::spawn_detached(|| {
+        crate::sleep_ms(160);
+        ring_route(false);
+    });
 }
 
 /// Start one pass of the ringtone and return the player's pid, so the caller can
@@ -1265,70 +1188,56 @@ fn ring_route_off_async() {
 /// sound: a ring that is still playing when you answer has to stop *now*, and a
 /// `wait4` on the next key would have left it going.
 pub fn ring_start() -> isize {
-    start_track(ring_path())
+    let mut p = [0u8; RING_PATH_MAX];
+    let n = ring_path_copy(&mut p);
+    start_track(&p[..n])
+}
+
+/// Play the stock Vortex V3 text-message notification chime (`/chime/sms.wav`),
+/// falling back to the selected ringtone if the asset is absent.
+pub fn sms_start() -> isize {
+    if exists(SMS_CHIME) {
+        start_track(SMS_CHIME)
+    } else {
+        ring_start()
+    }
 }
 
 /// Play the picked tone once, for the settings row that chooses it. Same route
 /// and same player as a real ring; the caller owns the pid.
 pub fn ring_preview() -> isize {
-    start_track(ring_path())
+    let mut p = [0u8; RING_PATH_MAX];
+    let n = ring_path_copy(&mut p);
+    start_track(&p[..n])
 }
 
-fn start_track(tone: &'static [u8]) -> isize {
+fn start_track(tone: &[u8]) -> isize {
     // The route is eight tinymix execs; do it once per ring, not once per pass.
-    let need_route = unsafe { !RING_ROUTED };
+    let need_route = !RING_ROUTED.load(Ordering::Relaxed);
     for player in PLAYERS {
         if !exists(player) {
             continue;
         }
-        unsafe {
-            let pid = crate::sys3(crate::SYS_FORK, 0, 0, 0);
-            if pid == 0 {
-                // Set the loudspeaker path in the child: it is eight execs of
-                // tinymix, and the UI must not stall for that while a call is
-                // ringing.
-                if need_route {
-                    ring_route(true);
-                }
-                let mut argv: [*const u8; 3] =
-                    [player.as_ptr(), tone.as_ptr(), core::ptr::null()];
-                let mut envp: [*const u8; 1] = [core::ptr::null()];
-                let _ = crate::sys3(
-                    crate::SYS_EXECVE,
-                    player.as_ptr() as usize,
-                    argv.as_mut_ptr() as usize,
-                    envp.as_mut_ptr() as usize,
-                );
-                crate::sys3(crate::SYS_EXIT, 127, 0, 0);
+        let pid = crate::spawn_bg_with_setup(player, tone, || {
+            if need_route {
+                ring_route(true);
             }
-            if pid > 0 {
-                // A player that exits at once did not reach the PCM (vxplay
-                // prints "no usable PCM device" and returns 1). Report that as
-                // "no player", or the caller cannot fall back to the motor: it
-                // only checks for a pid, and a fork always succeeds. A working
-                // player is still alive after this window and keeps playing.
-                let mut dead = false;
-                for _ in 0..10 {
-                    let mut st: i32 = 0;
-                    if crate::sys4(
-                        crate::SYS_WAIT4,
-                        pid as usize,
-                        &mut st as *mut i32 as usize,
-                        1,
-                        0,
-                    ) == pid
-                    {
-                        dead = true;
-                        break;
-                    }
-                    crate::sleep_ms(15);
+        });
+        if pid > 0 {
+            let mut dead = false;
+            for _ in 0..10 {
+                let mut st: i32 = 0;
+                if crate::wait4_pid(pid, Some(&mut st), 1) == pid {
+                    dead = true;
+                    break;
                 }
-                if dead {
-                    continue;
-                }
-                RING_ROUTED = true;
-                return pid;
+                crate::sleep_ms(15);
             }
+            if dead {
+                continue;
+            }
+            RING_ROUTED.store(true, Ordering::Relaxed);
+            return pid;
         }
     }
     0
@@ -1344,6 +1253,7 @@ fn start_track(tone: &'static [u8]) -> isize {
 /// over (answered, declined, or silenced).
 pub fn ring_stop(pid: isize) {
     stop_player(pid);
+    reap();
 }
 
 /// End the ring for good: stop the player *and* put the audio path back where a
@@ -1351,9 +1261,10 @@ pub fn ring_stop(pid: isize) {
 /// would make every call a speaker call.
 pub fn ring_finish(pid: isize) {
     stop_player(pid);
-    unsafe {
-        if RING_ROUTED {
-            RING_ROUTED = false;
+    reap();
+    {
+        if RING_ROUTED.load(Ordering::Relaxed) {
+            RING_ROUTED.store(false, Ordering::Relaxed);
             ring_route_off_async();
         }
     }
@@ -1370,27 +1281,24 @@ fn stop_player(pid: isize) {
     if pid <= 0 {
         return;
     }
-    unsafe {
-        crate::sys3(crate::SYS_KILL, pid as usize, 15, 0);
-        for _ in 0..12 {
-            let mut st: i32 = 0;
-            if crate::sys4(
-                crate::SYS_WAIT4,
-                pid as usize,
-                &mut st as *mut i32 as usize,
-                1,
-                0,
-            ) == pid
-            {
-                return;
-            }
-            crate::sleep_ms(10);
+    let _ = crate::kill_pid(pid, 15);
+    for _ in 0..12 {
+        let mut st: i32 = 0;
+        if crate::wait4_pid(pid, Some(&mut st), 1) == pid {
+            return;
         }
-        crate::sys3(crate::SYS_KILL, pid as usize, 9, 0);
-        crate::sys4(crate::SYS_WAIT4, pid as usize, 0, 1, 0);
+        crate::sleep_ms(10);
+    }
+    let _ = crate::kill_pid(pid, 9);
+    for _ in 0..5 {
+        let r = crate::wait4_pid(pid, None, 1);
+        if r == pid || r < 0 {
+            break;
+        }
+        crate::sleep_ms(10);
     }
 }
 
 
 /// Has the loudspeaker route been set for the ring in progress?
-static mut RING_ROUTED: bool = false;
+static RING_ROUTED: AtomicBool = AtomicBool::new(false);

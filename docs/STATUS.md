@@ -4,7 +4,38 @@ The single source of truth for what works, what does not, what is next, and what
 has already been disproven. Everything here was measured on the handset. Where a
 number is given, it came from the console, not from a guess.
 
-Last verified: **v286** (`build/boot_A.v286.img`) on 2026-12-05.
+Last verified: **v518** (`build/boot_A.v518.img`) on 2026-12-27.
+
+---
+
+## 0. v286 to v518 Milestone Summary
+
+The sections below preserve the original v286 forensic record. As of **v518**,
+the major milestones completed on top of v286 include:
+
+- **Adaptive Dual-Display & Pipelined DBI (v373-v435, v511-v518):** Non-blocking
+  pipelined DBI panel transfers (`v433`), sliding pager with fixed backdrop
+  (`v389`), adaptive refresh throttling (`20 fps` calm motion, high-speed active
+  sliding, sleep when idle), liquid-glass quick-access bar (volume, brightness,
+  cellular, airplane mode), and menu/call icons (`v435`).
+- **Deep-Sleep Standby & Battery Efficiency (v377-v414, v511-v518):** Hall-sensor
+  hinge wake IRQ (`EINT 5`), `MTKFB_POWERON/POWEROFF` panel sleep, dark-on-battery
+  modem URC suppression (`AT+ECSQ=0`, `AT+CSCON=0`, `AT+ECELL=7,0` while preserving
+  incoming call/SMS paging), 15-minute healthy PDN backoff (`900_000 ms`),
+  `CpuProfile::Dim` (416 MHz) during idle (including `calm_motion` after 1.5 s),
+  `read_status(detailed: bool)` skipping PMIC ADC reads outside the System screen,
+  extended dark-on-battery console poll (90 s) and `data_keep` / rild checks (300 s),
+  automatic audio codec power-down, and capped tmpfs logs.
+- **Voice Call Audio, SMS, Contacts & Recents (v370-v518):** Stock audio HAL call
+  sequence replayed in Rust PID 1 (incoming/outgoing calls, speaker, mute, in-call
+  volume, Sound/Vibrate/Silent ringer modes), SMS messaging (`messaging.rs`), T9
+  compose IME (`compose_ime.rs`), Contacts with T9 search (`contacts.rs`), Call
+  Recents (`recents.rs`), and persistent `nvdata` settings surviving reflashes.
+- **Camera, Photos & Video (v445-v518):** Bare-metal Rust camera driver
+  (`camera.rs`), C2599 MIPI raw sensor kernel driver
+  (`kernel-patches/imgsensor/c2599_mipi_raw/`), Camera UI (`cam_ui.rs`), Photos
+  gallery (`photos_ui.rs`), and Video recording/playback (`video_rec.rs`,
+  `video_play.rs`).
 
 ---
 

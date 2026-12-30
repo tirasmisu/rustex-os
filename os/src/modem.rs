@@ -11,8 +11,10 @@
 //! forever. The UI connected there on every status refresh, so a stalled rild
 //! froze the screen with the kernel, init and rild all still running.
 
+#![forbid(unsafe_code)]
+
 /// init's request socket. The UI asks; init, which owns the AT channel, acts.
-const REQ: &[u8] = b"/tmp/vx-init.sock";
+const REQ: &[u8] = b"/tmp/vx-init.sock\0";
 
 /// init's marker that rild is running and owns the AT channel.
 const RILD_OWNS_AT: &[u8] = b"/tmp/rild-owns-at\0";
@@ -69,23 +71,23 @@ pub fn variant_name() -> &'static [u8] {
 /// The reply is honoured, not assumed: `ok` means init forked the call, so the
 /// screen may say CALLING. A silent socket is reported as failure.
 fn request(line: &[u8]) -> bool {
-    let fd = unsafe { crate::socket_unix_connect(REQ) };
+    let fd = crate::socket_unix_connect(REQ);
     if fd < 0 {
         return false;
     }
-    let sent = unsafe { crate::write_fd(fd, line) };
+    let sent = crate::write_fd(fd, line);
     let mut buf = [0u8; 32];
     let mut got = 0usize;
     if sent > 0 {
-        got = unsafe { read_reply(fd, &mut buf, 2_000) };
+        got = read_reply(fd, &mut buf, 4_000);
     }
-    unsafe { crate::close(fd) };
+    crate::close(fd);
     got >= 2 && buf[..got].starts_with(b"ok")
 }
 
 /// Read up to `ms` for a reply. A plain read would hang the painter if init died
 /// mid-request; poll with the deadline instead.
-unsafe fn read_reply(fd: isize, buf: &mut [u8], ms: i32) -> usize {
+fn read_reply(fd: isize, buf: &mut [u8], ms: i32) -> usize {
     if !crate::poll_in(fd, ms) {
         return 0;
     }
@@ -127,6 +129,10 @@ pub fn answer() -> bool {
 
 pub fn set_mute(on: bool) -> bool {
     request(if on { b"mute 1\n" } else { b"mute 0\n" })
+}
+
+pub fn usb_storage(on: bool) -> bool {
+    request(if on { b"usb on\n" } else { b"usb off\n" })
 }
 
 pub fn set_speaker(on: bool) -> bool {
@@ -185,21 +191,54 @@ pub fn dtmf(c: u8) -> bool {
 /// A true reply means the send is running, not that the message was delivered.
 /// The mailbox is the delivery record: init appends a message only after the
 /// modem returns `+CMGS`.
-pub fn send_sms(number: &[u8], text: &[u8]) -> bool {
-    if number.is_empty() || number.len() > 20 || text.is_empty() || text.len() > 160 {
-        return false;
-    }
-    for c in number {
-        if !c.is_ascii_digit() && *c != b'+' {
-            return false;
+fn clean_number(number: &[u8], out: &mut [u8; 20]) -> usize {
+    let mut k = 0usize;
+    let mut digits = 0usize;
+    for &c in number {
+        if c == b' ' || c == b'-' || c == b'(' || c == b')' {
+            continue;
         }
+        if c == b'+' && k == 0 {
+            if k >= out.len() {
+                return 0;
+            }
+            out[k] = b'+';
+            k += 1;
+        } else if c.is_ascii_digit() {
+            if k >= out.len() {
+                return 0;
+            }
+            out[k] = c;
+            k += 1;
+            digits += 1;
+        } else {
+            return 0;
+        }
+    }
+    if digits == 0 {
+        0
+    } else {
+        k
+    }
+}
+
+pub fn is_dialable_number(number: &[u8]) -> bool {
+    let mut tmp = [0u8; 20];
+    clean_number(number, &mut tmp) > 0
+}
+
+pub fn send_sms(number: &[u8], text: &[u8]) -> bool {
+    let mut clean = [0u8; 20];
+    let nlen = clean_number(number, &mut clean);
+    if nlen == 0 || text.is_empty() || text.len() > 160 {
+        return false;
     }
     let mut line = [0u8; 200];
     let mut k = 0usize;
     line[..4].copy_from_slice(b"sms ");
     k += 4;
-    line[k..k + number.len()].copy_from_slice(number);
-    k += number.len();
+    line[k..k + nlen].copy_from_slice(&clean[..nlen]);
+    k += nlen;
     line[k] = b' ';
     k += 1;
     line[k..k + text.len()].copy_from_slice(text);

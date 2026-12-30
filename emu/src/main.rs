@@ -22,8 +22,218 @@ mod font;
 #[path = "../../os/src/font_soft.rs"]
 mod font_soft;
 
+#[path = "../../os/src/contacts.rs"]
+mod contacts;
+
+#[path = "../../os/src/messaging.rs"]
+mod messaging;
+
+#[path = "../../os/src/compose_ime.rs"]
+mod compose_ime;
+
 #[path = "../../os/src/ui.rs"]
 mod ui;
+
+#[allow(dead_code)]
+pub struct BssCell<T> {
+    state: core::sync::atomic::AtomicI32,
+    val: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for BssCell<T> {}
+
+pub struct BssRef<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRef<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRef<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.fetch_sub(1, core::sync::atomic::Ordering::Release);
+    }
+}
+
+pub struct BssRefMut<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRefMut<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.store(0, core::sync::atomic::Ordering::Release);
+    }
+}
+
+#[allow(dead_code)]
+impl<T> BssCell<T> {
+    pub const fn new(val: T) -> Self {
+        Self {
+            state: core::sync::atomic::AtomicI32::new(0),
+            val: core::cell::UnsafeCell::new(val),
+        }
+    }
+
+    #[inline(always)]
+    pub fn borrow(&self) -> BssRef<'_, T> {
+        let mut cur = self.state.load(core::sync::atomic::Ordering::Relaxed);
+        loop {
+            if cur < 0 {
+                panic!("BssCell already mutably borrowed");
+            }
+            match self.state.compare_exchange_weak(
+                cur,
+                cur + 1,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            ) {
+                Ok(_) => return BssRef { cell: self },
+                Err(next) => cur = next,
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub fn borrow_mut(&self) -> BssRefMut<'_, T> {
+        if self
+            .state
+            .compare_exchange(
+                0,
+                -1,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            panic!("BssCell borrow_mut conflict");
+        }
+        BssRefMut { cell: self }
+    }
+}
+
+pub fn monotonic() -> i64 {
+    0
+}
+
+#[allow(dead_code)]
+mod ringer {
+    pub const SILENT: u8 = 0;
+    pub const VIBRATE: u8 = 1;
+    pub const SOUND: u8 = 2;
+
+    pub fn name(m: u8) -> &'static [u8] {
+        match m {
+            SILENT => b"SILENT",
+            VIBRATE => b"VIBRATE",
+            _ => b"SOUND",
+        }
+    }
+}
+
+#[allow(dead_code)]
+mod chime {
+    pub const VOLUME_MAX: i64 = 5;
+
+    pub fn ring_selected() -> usize {
+        0
+    }
+
+    pub fn ring_count() -> usize {
+        1
+    }
+
+    pub fn ring_name_copy(_i: usize, out: &mut [u8]) -> usize {
+        let s = b"CONTINENTAL";
+        let n = s.len().min(out.len());
+        out[..n].copy_from_slice(&s[..n]);
+        n
+    }
+}
+
+#[allow(dead_code)]
+mod modem {
+    pub const VOL_MAX: i32 = 7;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Phase {
+        Dialing,
+        Ringing,
+        Incoming,
+        Active,
+        Ended,
+        Missed,
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct CallState {
+        pub phase: Option<Phase>,
+        pub since: i64,
+        pub mute: bool,
+        pub speaker: bool,
+        pub volume: i32,
+        pub number: [u8; 24],
+        pub nlen: usize,
+    }
+
+    pub const NONE: CallState = CallState {
+        phase: None,
+        since: 0,
+        mute: false,
+        speaker: false,
+        volume: 4,
+        number: [0; 24],
+        nlen: 0,
+    };
+}
+
+#[allow(dead_code)]
+mod recents {
+    pub const KIND_OUT: u8 = b'o';
+    pub const KIND_IN: u8 = b'i';
+
+    pub struct Recent {
+        pub kind: u8,
+        pub epoch: i64,
+        pub number: [u8; 20],
+        pub nlen: usize,
+    }
+
+    impl Recent {
+        pub fn number(&self) -> &[u8] {
+            &self.number[..self.nlen]
+        }
+    }
+
+    pub fn count() -> usize {
+        0
+    }
+
+    pub fn get(_i: usize) -> Option<&'static Recent> {
+        None
+    }
+}
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -71,10 +281,14 @@ fn clock_status() -> ui::Status {
         full: false,
         csq: 9,
         registered: true,
+        reg_known: true,
         link_up: true,
         ril_up: true,
-    cur_ua: 812000,
+        cur_ua: 812000,
         bright: 80,
+        mnt: 0x0f,
+        ringer: ringer::SOUND,
+        airplane: false,
     }
 }
 
@@ -106,10 +320,10 @@ impl Canvas {
         Canvas { px: vec![0; W * H] }
     }
 
-    fn screen(&mut self) -> ui::Screen {
+    fn screen(&mut self) -> ui::Screen<'_> {
         ui::Screen {
-            fb: self.px.as_mut_ptr() as *mut u8,
-            stride: W * 4,
+            fb: std::cell::Cell::from_mut(self.px.as_mut_slice()).as_slice_of_cells(),
+            stride_px: W,
             w: W,
             h: H,
         }
@@ -118,9 +332,36 @@ impl Canvas {
     fn paint(&mut self, st: &ui::Status, screen: ui::ScreenId, sel: usize,
              bright: i64, number: &[u8], note: &[u8], skin: ui::Skin,
              sys_row: usize, look_i: usize, sound: bool) {
-        let mut sc = self.screen();
-        ui::draw_app(&mut sc, st, screen, sel, bright, number, note, skin,
-                     sys_row, look_i, sound);
+        let sc = self.screen();
+        let quick = ui::Quick { anim: 0, sel: 0, adj: 0 };
+        ui::draw_app(
+            &sc,
+            st,
+            screen,
+            sel,
+            0,
+            0,
+            bright,
+            3,
+            false,
+            &quick,
+            true,
+            false,
+            number,
+            note,
+            skin,
+            sys_row,
+            look_i,
+            sound,
+            0,
+            b"",
+            0,
+            &modem::NONE,
+            0,
+            0,
+            W as i32,
+            &ui::APP_EMPTY,
+        );
     }
 }
 
@@ -275,10 +516,10 @@ fn main() {
 
     // The discs are seeded once, from a fixed value, so two runs with the same
     // flags produce the same picture.
-    unsafe { ui::SEED_EXTRA = 0x51ED_2024 };
+    ui::SEED_EXTRA.store(0x51ED_2024, std::sync::atomic::Ordering::Relaxed);
     ui::seed_blobs(W as i32, H as i32);
     ui::apply_look(look_i);
-    unsafe { ui::WAVE = 96 };
+    ui::WAVE.store(96, std::sync::atomic::Ordering::Relaxed);
 
     let mut canvas = Canvas::new();
         canvas.paint(&st, screen, sel, bright, &number, note, skin, sys_row,
@@ -594,7 +835,7 @@ mod win {
             0x0113 => {
                 if let Some(s) = S.as_mut() {
                     s.st = clock_status();
-                    unsafe { ui::WAVE = (s.frame * 37 % 256) as i32; }
+                    ui::WAVE.store((s.frame * 37 % 256) as i32, std::sync::atomic::Ordering::Relaxed);
                     ui::step_blobs(W as i32, H as i32);
                     s.frame += 1;
                 }

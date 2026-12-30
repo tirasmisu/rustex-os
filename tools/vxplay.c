@@ -1087,9 +1087,21 @@ int main(int argc, char **argv) {
 		return sizes_pcms();
 
 	if (argc < 2) {
-		fprintf(stderr, "usage: vxplay file.wav\n");
+		fprintf(stderr, "usage: vxplay [--gain 0..100] file.wav\n");
 		return 2;
 	}
+
+	int gain_pct = -1;
+	int argi = 1;
+	if (argc >= 4 && !strcmp(argv[1], "--gain")) {
+		gain_pct = atoi(argv[2]);
+		if (gain_pct < 0)
+			gain_pct = 0;
+		if (gain_pct > 100)
+			gain_pct = 100;
+		argi = 3;
+	}
+	const char *wav_path = argv[argi];
 
 	/* The ring is cut short from outside (answered, declined, silenced) and the
 	 * caller sends SIGTERM for that. Not fatal: the flag makes the writer ramp
@@ -1097,9 +1109,9 @@ int main(int argc, char **argv) {
 	signal(SIGTERM, on_term);
 	signal(SIGINT, on_term);
 
-	f = open(argv[1], O_RDONLY);
+	f = open(wav_path, O_RDONLY);
 	if (f < 0)
-		die(argv[1]);
+		die(wav_path);
 	if (fstat(f, &st) < 0 || st.st_size <= 0 || st.st_size > FILE_MAX)
 		die("stat");
 	len = (size_t)st.st_size;
@@ -1112,14 +1124,14 @@ int main(int argc, char **argv) {
 	data = wav_data(buf, (size_t)n, &data_len, &rate, &channels, &bits);
 	if (!data) {
 		fprintf(stderr, "vxplay: not a PCM WAV\n");
-		run_log(argv[1], 0, 1);
+		run_log(wav_path, 0, 1);
 		return 1;
 	}
 	if (bits == 16) {
 		s16le = 1;
 	} else {
 		fprintf(stderr, "vxplay: only 16-bit PCM supported (%u)\n", bits);
-		run_log(argv[1], 0, 1);
+		run_log(wav_path, 0, 1);
 		return 1;
 	}
 
@@ -1169,7 +1181,7 @@ int main(int argc, char **argv) {
 	if (fd < 0) {
 		fprintf(stderr, "vxplay: no usable PCM device (%s)\n",
 			strerror(errno));
-		run_log(argv[1], 0, 1);
+		run_log(wav_path, 0, 1);
 		return 1;
 	}
 
@@ -1211,7 +1223,8 @@ int main(int argc, char **argv) {
 	apply_fade(data, data_len / (2 * out_ch), out_ch, out_rate, 12);
 	/* After the fade and before the PCM: the fade shapes the attack, the gain
 	 * sets how loud that attack is. */
-	apply_gain(data, data_len, volume_gain());
+	apply_gain(data, data_len,
+		   gain_pct >= 0 ? (double)gain_pct / 100.0 : volume_gain());
 
 	/* Arm the deadline before touching the PCM, not after: PREPARE, the first
 	 * write and DRAIN can each be the syscall that never returns (see
@@ -1249,7 +1262,7 @@ int main(int argc, char **argv) {
 	if (ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) < 0) {
 		fprintf(stderr, "vxplay: prepare: %s\n", strerror(errno));
 		close(fd);
-		run_log(argv[1], 0, 1);
+		run_log(wav_path, 0, 1);
 		return 1;
 	}
 
@@ -1273,13 +1286,13 @@ int main(int argc, char **argv) {
 			stop_dma(fd, data_len / (2 * out_ch), out_ch * 2,
 				 (unsigned)ms, out_rate);
 			close(fd);
-			run_log(argv[1], data_len / (2 * out_ch), 0);
+			run_log(wav_path, data_len / (2 * out_ch), 0);
 			return 0;
 		}
 		errno = e;
 		fprintf(stderr, "vxplay: write: %s\n", strerror(errno));
 		close(fd);
-		run_log(argv[1], data_len / (2 * out_ch), 1);
+		run_log(wav_path, data_len / (2 * out_ch), 1);
 		return 1;
 	}
 
@@ -1292,6 +1305,6 @@ int main(int argc, char **argv) {
 	stop_dma(fd, data_len / (2 * out_ch), out_ch * 2, (unsigned)ms, out_rate);
 	close(fd);
 	(void)s16le;
-	run_log(argv[1], data_len / (2 * out_ch), 0);
+	run_log(wav_path, data_len / (2 * out_ch), 0);
 	return 0;
 }

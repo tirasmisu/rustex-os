@@ -1,0 +1,1790 @@
+#!/usr/bin/env bash
+# v396: the volume keys change the VOLUME, and the chime is audible again.
+#
+# ===========================================================================
+# TWO REPORTS, one build: "Make the volume change from the volume buttons,
+# instead of the brightness" and "I'm hearing no flip sound now".
+#
+# ---------------------------------------------------------------------------
+# THE SILENCE IS THE MEASUREMENT v395 ASKED FOR.
+#
+# v395 made the amplifier a runtime choice and asked, in its own notes, for one
+# thing: if the chime is SILENT, the default is the wrong amp, run
+# `w /data/local/tmp/vx-amp speaker`. The report says silent. So on this handset
+# `Ext_Speaker_Amp_Switch` does not drive the speaker, and `Speaker_Amp_Switch`
+# -- the one the stock call captures show permanently Off -- does.
+#
+# The default is now `AMP_SPEAKER`, and `ext` moved to an explicit opt-in so the
+# silent control stays available from the console without a rebuild.
+#
+# ---------------------------------------------------------------------------
+# AND IT HONESTLY REOPENS THE DOUBLE, which is why this build says so instead of
+# claiming victory. v374-v394 had BOTH amps on and the chime was heard twice;
+# v395 had ONLY the ext amp on and was silent. Those two facts do not fit the
+# "two bridged amplifiers" theory cleanly -- an amp that is inaudible on its own
+# is hard to blame for a second copy. Two possibilities remain and the next flip
+# separates them:
+#
+#     one thump  -> the ext amp was the second copy after all, and it only
+#                   speaks when the speaker amp is driving the shared node
+#     two thumps -> the double is not the ext amp at all. The route is then a
+#                   single amplifier, the player is already proven to write one
+#                   buffer once (v392: wrote == frames*4), and the next suspect
+#                   is the codec's own DMA path -- which is where the -40 dB
+#                   anti-pop sequence in v394 already points
+#
+# Nothing about the trigger, the assets or the player changed, because none of
+# them is implicated by any measurement taken so far.
+#
+# ---------------------------------------------------------------------------
+# THE VOLUME KEYS. They used to step the panel backlight, which was never a
+# design -- it was the only thing a key could visibly do before the backlight
+# write worked. On a phone, the two keys beside the power key are the volume
+# keys, and they must not dim the glass while the ringer keeps shouting.
+#
+#     key 115 (VOL+)          level + 1
+#     key 114 or 256 (VOL-)   level - 1     (256 is BTN_MISC, what this
+#                                            handset actually reports; 114 was
+#                                            bound for years and never fired)
+#
+# The level is a file, and the player reads it:
+#
+#     /data/local/tmp/vx-volume     "0\n" .. "15\n", missing or odd -> 15
+#
+# Fifteen steps because that is what Android's ring stream uses, and the DEFAULT
+# IS FULL (`VOLUME_DEFAULT = 15`) because that is the level the chime was
+# already accepted at -- shipping a quieter default would be an unrequested
+# change to a sound the user has not complained about.
+#
+# The gain is applied in vxplay, on the samples, squared rather than linear: a
+# linear 0..1 on a short percussive thump is heard as "full until about a third,
+# then suddenly quiet", and squaring puts the audible steps where the hand
+# expects them. Because the chime and the ring are the same program and the same
+# PCM path (that is why the chime reuses the ring's route), one file moves both.
+#
+# The keys are global, and a call keeps its own volume (`modem::set_volume`) --
+# during a call the same keys already stepped the call and still do.
+#
+# ---------------------------------------------------------------------------
+# THE FEEDBACK. A key that changes nothing visible reads as a broken key, so a
+# brief bar appears on the glass: a rounded panel, the word VOL, the level, and
+# the same track-and-fill widget as DISPLAY's brightness row. It is drawn over
+# whatever screen is up, including the call screen, and it is repainted on its
+# own edge (one paint to put it up, one to take it down) rather than by a timer,
+# so it costs nothing in the steady state.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Press VOL+ / VOL- on the clock page: a VOL bar appears, steps, and the
+#      backlight DOES NOT change. That is the whole request.
+#   2. `cat /data/local/tmp/vx-volume` after a few presses: the number moved.
+#   3. Set it to 4 (`w /data/local/tmp/vx-volume 4`) and flip: the chime is
+#      quieter, not gone. Set it to 15 and flip: it is back to the old level.
+#   4. Flip the lid once: ONE thump. If it is two, the ext amp is innocent and
+#      this comment's second possibility is the answer -- say so and the next
+#      build goes at the DAC path with the same log still in place.
+#   5. The clock still reads 9:41 AM / 9:41 PM on both screens.
+#
+# ===========================================================================
+# v395: the chime is heard twice because TWO amplifiers are on, and the amp is
+# now selectable at runtime so one build can prove which.
+#
+# ===========================================================================
+# THE MEASUREMENT THAT NAMED IT. v392 put the missing instrument in the player:
+# one line per process, with the pid, the file, the frames it meant to write and
+# the bytes that actually reached the PCM. On v394, one flip produced exactly
+# this, and nothing else:
+#
+#     vxplay pid=559 t=186620 file=/chime/flip_open.wav frames=34584 wrote=138336 rc=0
+#
+# 138336 = 34584 x 4: ONE process, ONE pid, ONE clean write of exactly the
+# sound's own length. Every userspace explanation for a double is now excluded
+# by measurement rather than by argument -- no second player, no replaying
+# retry, no doubled buffer. The second thump is made after the PCM.
+#
+# ===========================================================================
+# THE CAUSE: both speaker amplifiers switched on at once.
+#
+# `chime::ring_route` has turned on `Speaker_Amp_Switch` AND
+# `Ext_Speaker_Amp_Switch` since v374. Stock never does. In the four mixer
+# captures this repo keeps from a real Android call
+# (logs/stock-call-cap/{before,during1,during2,after}.tinymix),
+# `Speaker_Amp_Switch` is **Off** in every single one -- before the call, during
+# it, and after it. Only `Voice_Amp_Switch` and the PGAs move. So the route this
+# OS built for the chime is not the route stock uses, and it differs by exactly
+# one control.
+#
+# Two amplifiers bridged across one transducer reproduce the same waveform twice
+# with a small relative delay -- a few to a few tens of milliseconds, from the
+# parts' own settling. On a 779 ms recording that ends in silence, that is heard
+# as "thump ... thump", i.e. a double. It also explains why the symptom survived
+# every build that changed the *trigger*: nothing about the trigger was ever
+# involved.
+#
+# ---------------------------------------------------------------------------
+# WHAT THIS BUILD DOES
+#
+# The amplifier is a runtime choice instead of a compile-time one, because the
+# one thing that cannot be known from here is which of the two actually moves
+# the speaker on this handset:
+#
+#     w /data/local/tmp/vx-amp ext       ONE amp, Ext_Speaker_Amp_Switch   <-- default
+#     w /data/local/tmp/vx-amp speaker   ONE amp, Speaker_Amp_Switch
+#     w /data/local/tmp/vx-amp both      what v374..v394 did (the double)
+#     w /data/local/tmp/vx-amp off       neither: the silent control
+#
+# `w` is the console's existing file writer, so switching needs no build. The
+# default is `ext`: one amplifier, which is the shape stock's own route has. The
+# file is read per route, so the next flip uses the new value.
+#
+# The off edge keeps v394's anti-pop sequence (mute the line-out, settle 40 ms,
+# then switch the amplifier), because that is right regardless of which amp is
+# in use: an amplifier switched with signal on it is a click at either end.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Close it once: ONE thump, no second thump. This is the defect.
+#   2. Open it: one open sound, no second one.
+#   3. If either is SILENT, the default amp is the wrong one -- run
+#      `w /data/local/tmp/vx-amp speaker` and flip again. That is the whole
+#      point of the switch; it costs a console line, not a build.
+#   4. `w /data/local/tmp/vx-amp both` must bring the double BACK -- that is how
+#      the two-amp theory is confirmed or killed on the handset rather than in
+#      this comment. If `both` does not double it, the amp is innocent and the
+#      next suspect is the DAC/DMA path, with the same log still in place.
+#   5. The clock still reads 9:41 AM / 9:41 PM on both screens.
+#
+# ===========================================================================
+# v394: the second chime is the amplifier being switched, and it is silent now.
+#
+# ===========================================================================
+# THE DIAGNOSIS. Reported four times, in four builds, with a detail each time
+# that was dismissed:
+#
+#   v383 era  "it keeps making double flip close sound"
+#   v390      "still double close sound, but its delayed now"
+#   v391      "now its doubling twice both flip chimes"
+#
+# The word *delayed* is the whole case. The gap between the two sounds moved
+# when the number in `chime_settle_at` moved -- 1.8 s (v374), 2 s, then 3.5 s
+# (v391) -- and did not move with the hinge at all. Every earlier build changed
+# the trigger and left that constant in place, or moved it, which is why the
+# symptom changed shape and never went away.
+#
+# The hinge was measured and cleared in v391/v392:
+#
+#   /sys/devices/platform/hall/trace   one "kind 1" EINT per gesture, five for
+#                                      five flips, each reported 33-34 ms later
+#   /tmp/vortex-ui.log                 one "edge:" and one "flap:" line per
+#                                      gesture, one fork of one player each
+#   flip_close.wav                     ONE 140 ms thump, one data chunk
+#
+# So one player plays one clean thump -- and a second sound arrives a couple of
+# seconds later. What runs at that deadline is `chime::chime_route_off`, which
+# switches the loudspeaker amplifiers OFF. The comment beside it already said it:
+#
+#     "switching an amplifier off while there is any signal on it is a click"
+#
+# The code then waited for the player to exit and switched it anyway. Waiting
+# makes the pop quieter; it does not make it silent, because the codec is still
+# biased and still driving its output when the amplifiers are cut. And the next
+# flip switches them back on, which is the same pop at the other end. Two edges,
+# two pops, both read as the chime sounding twice.
+#
+# ---------------------------------------------------------------------------
+# THE FIX, in `ring_route(false)` only:
+#
+#     Lineout_PGAL_GAIN  -40Db     <- take the gain away first
+#     Lineout_PGAR_GAIN  -40Db
+#     sleep 40 ms                  <- let the codec settle with nothing to drive
+#     Ext_Speaker_Amp_Switch  Off  <- now switch, with no signal on the amp
+#     Speaker_Amp_Switch      Off
+#
+# This is the sequence a vendor audio HAL uses, and -40 dB is already an option
+# on both line-out controls (it is in the stock mixer dump).
+#
+# The "on" half is deliberately NOT changed. Its controls are all applied while
+# the amplifiers are still off and before any player is started, so there is no
+# step to reproduce -- and it sits on the hinge's critical path, where a 40 ms
+# settle would be heard as a late close. The chime must start on the gesture.
+#
+# Nothing about the trigger changed in this build: no window, no deferral, no
+# swallow. Those were the previous four attempts, and they were aimed at a
+# component the trace now proves was behaving.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Close it once and listen for three seconds: ONE thump, and NO second
+#      sound at the two- or three-second mark. This is the reported defect, and
+#      the second sound is what should be gone.
+#   2. Open it and listen for three seconds: one open, then nothing.
+#   3. Close / open / close at a normal pace: three sounds, one each.
+#   4. The same for a ringtone pass and for a call: the ring must not lose its
+#      first pass to the muting, and a call must still be audible both ways.
+#   5. `cat /tmp/vxplay.log`: still one line per gesture with one pid.
+#
+# ===========================================================================
+# v393: a twelve-hour clock, and the flap log carries the time it happened.
+#
+# ===========================================================================
+# THE CLOCK. Requested: "put the time into am pm i dont want military time".
+#
+# Both screens that show a time now read a twelve-hour dial, with the half of
+# day said out loud:
+#
+#     home   9:41  with AM/PM set beside it in the small face, as one centred
+#            group. The digits are centred inside a fixed five-character slot
+#            ("12:34") so the time and its suffix do not jump sideways when the
+#            hour goes from one digit to two; the suffix is bottom-aligned with
+#            the digits, using each skin's own face metrics (the block face is
+#            7 rows, the rounded face 10) rather than a shared guess.
+#     cover  09:41 on the big dial, with a small AM/PM under it: at scale 4 the
+#            five digits are 120 px on a 128 px panel, so there is no room
+#            beside them, and shrinking the dial to make room would cost the one
+#            thing the cover screen is for.
+#
+# The conversion is `ui::hour12` / `ui::half_of_day`, and it is in one place
+# because the RTC value stays 24-hour everywhere else: the call screen's MM:SS
+# timer is a duration, not a clock, and is deliberately untouched.
+#
+# --- the flap log, one more field -------------------------------------------
+#
+# v392's run log said which player, which file, and how many bytes reached the
+# PCM. It could not say *when*, and that is the field that separates the two
+# remaining candidates: two lines with the same stamp are two players running at
+# once, two lines a sound apart are a second play. `t=` is monotonic
+# milliseconds, so the line can be read against the "flap:" line in the UI log
+# and against the kernel's hall trace.
+#
+#     vxplay pid=812 t=1234567 file=/chime/flip_close.wav frames=37425 wrote=149700 rc=0
+#
+# No other part of the audio path changed in this build: the measurement is not
+# in yet, and changing the trigger or the route on top of it would make the next
+# report unreadable.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. The clock reads 9:41 AM / 9:41 PM, never 21:41 -- on the home page and on
+#      the cover, and the AM/PM sits with the digits rather than floating.
+#   2. Close and open a few times, then `cat /tmp/vxplay.log` BEFORE it sleeps.
+#      One line per gesture is one play; two lines with one `t=` between them is
+#      two players; one line whose `wrote` is ~2x `frames`*4 is one buffer
+#      written twice.
+#
+# ===========================================================================
+# v392: the flap trigger was never the problem -- the sound is measured, not guessed.
+#
+# ===========================================================================
+# WHAT v391 REPORTED: "now its doubling twice both flip chimes".
+#
+# v391 stopped guessing and left a measurement behind: the kernel records every
+# hall crossing, and the UI records every decision it takes. Both were read back
+# from the handset after five gestures, and they agree with each other:
+#
+#   /sys/devices/platform/hall/trace          /tmp/vortex-ui.log
+#   ----------------------------------------------------------------
+#   1431394517 0 1   1431394551 0 2   shut   edge: shut  -> flap: close   1
+#   1431395444 1 1   1431395477 1 2   open   edge: open  -> flap: open    1
+#   1431397211 0 1   1431397244 0 2   shut   edge: shut  -> flap: close   1
+#   1431398447 1 1   1431398481 1 2   open   edge: open  -> flap: open    1
+#   1431400367 0 1   1431400401 0 2   shut   edge: shut  -> flap: close   1
+#
+# "kind 1" is the EINT firing, "kind 2" is the level it reported 33-34 ms later.
+# ONE of each per gesture. Five gestures, five "flap:" lines. No pad bounce, no
+# duplicate report, no second call into play_flap.
+#
+# So the three builds spent on debouncing the hinge were spent on nothing, and
+# the note in POWER.md that reasoned "two sounds means shut became true twice"
+# was wrong about this handset: shut became true once, and the second sound is
+# made after the player starts. That is the whole point of this build -- the next
+# answer comes from a number instead of a theory.
+#
+# ---------------------------------------------------------------------------
+# WHAT WAS RULED OUT, so it is not re-checked:
+#
+#   * the pad       -- one EINT per gesture, above. v391's trace says so.
+#   * the assets    -- flip_close.wav is ONE 140 ms thump (16-154 ms, peak
+#                      13107, then only 13 % tails); one `data` chunk, 149 744
+#                      bytes, no repeated waveform. flip_open.wav is two clicks
+#                      60 ms apart by design -- that is the recording.
+#   * the trigger   -- flap_edge is reached once per gesture and calls play_flap
+#                      once (the log above), from one of two hinge observers, and
+#                      only the HALL one is live because the sysfs poll stands
+#                      down after the first event.
+#   * the player    -- play_flap forks one child and returns; vxplay writes the
+#                      buffer once and drains.
+#
+# What is left is the output path: either a second player reaches the PCM, or
+# the one player's buffer is delivered twice, or the codec has two amplifiers on
+# and the click comes out of both. Those need different fixes, and they are
+# indistinguishable from the outside -- which is why v392 adds the missing
+# measurement instead of another window.
+#
+# ---------------------------------------------------------------------------
+# THE MEASUREMENT: /tmp/vxplay.log, one line per player process.
+#
+#     vxplay pid=NNN file=/chime/flip_close.wav frames=74850 wrote=299400 rc=0
+#
+#   two lines with different pids for one gesture -> two players. Fix the
+#       trigger or kill strays before starting a new one.
+#   one line whose `wrote` is ~2x `frames`*4           -> the same buffer was
+#       written twice. That is the EPERM retry in vxplay, which restarts the
+#       write from the first byte after the failed attempt; it now PREPAREs
+#       (discarding the partial buffer) before starting again, and `wrote` is
+#       the proof either way.
+#   one line, wrote == frames*4                        -> one clean write, and
+#       the duplicate is made by the codec/DMA or by a second enabled amplifier,
+#       not by userspace. Next thing to change is the route, not the logic.
+#
+# The UI's own line carries the child pid now ("flap: close pid=NNN") so the two
+# files can be matched up without guessing which player belonged to which edge.
+#
+# Also in this build: the held-open window is kept (it is the only thing between
+# a quick open and a silent one), but the "one close sounds at once" rule and
+# every earlier guard stay exactly as they were -- none of them is implicated by
+# the measurement above, and changing them now would hide whatever the log says.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Close the lid once, wait two seconds, then `cat /tmp/vxplay.log`.
+#      One line. If there are two, the pid line in /tmp/vortex-ui.log says which
+#      edge forked the extra one.
+#   2. Same for opening: one line per open.
+#   3. `cat /sys/devices/platform/hall/trace` after a few flips: still one
+#      "kind 1" per gesture.
+#   4. `ps` after a few flaps: no vxplay left running.
+#   5. The chime still sounds once per flip if it turns out to be the retry;
+#      if the log still shows a single clean write, the next build changes the
+#      route (Speaker_Amp_Switch is On in ours and Off in every stock capture).
+#
+# ===========================================================================
+# v391: one close sounds like one close, and the open sound starts on the gesture.
+#
+# ===========================================================================
+# THE DOUBLE CLOSE, fourth attempt. Reported on v390 after the third attempt:
+# "still a double close sound, but its delayed now".
+#
+# The third attempt deferred the sound in userspace for 550 ms and swallowed a
+# repeat of the same direction inside 2600 ms. The handset then produced this,
+# with timestamps, for a close -> open -> close:
+#
+#     shut  t=363366   edge gap=5530
+#     open  t=365596   edge gap=2230
+#     shut  t=368285   edge gap=2689
+#
+# Three separate settles, three sounds, no swallow -- and every gap is seconds,
+# not the ~450 ms a settling pad takes. The window was never the problem. A
+# window can only ask "how long since the last one", and that question has no
+# answer that is both wide enough for the bounce and narrow enough for a hand;
+# v390 proved it in both directions.
+#
+# What separates them is not time but DIRECTION, and specifically whether an
+# open was ever heard:
+#
+#     a close whose pad settles       shut, then OPEN NEVER SOUNDED, then shut
+#     a real close, then a quick open shut, then open
+#
+# So the close sounds immediately -- the lid really was shut at that instant --
+# and a close that follows a close with no open sounded in between is the pad
+# returning, not a second gesture. That test has no number in it, which is why
+# there is nothing left to tune wrong.
+#
+# An OPEN does have to wait, because an open contradicted by a close inside
+# FLAP_OPEN_MS never happened. It is held and sounded by `chime::flap_tick`. The
+# cost is that an opening is heard up to FLAP_OPEN_MS (600 ms) after the hand
+# moves. The screen does not wait -- it still follows the raw pad, because a
+# flip phone whose display paused for a debounce would feel broken -- and neither
+# does the close.
+#
+# The kernel is deliberately left reporting every crossing, with a new ring
+# buffer that says what they were:
+#
+#     echo > /sys/class/vortex_lid/trace
+#     cat  /sys/class/vortex_lid/trace     # "<ms> <level> <kind>"
+#
+# kind 1 = EINT fired, 2 = reported to the input layer. One 1 per gesture is a
+# clean pad; three 1s close together are the crossing back and forth, and the ms
+# column is how long each excursion lasted. That is the number to set
+# FLAP_OPEN_MS from the next time a double sound is reported, instead of
+# guessing it from a comment.
+#
+# ===========================================================================
+# THE MISSING OPEN SOUND, which was never a timing problem.
+#
+# Also reported: "when you open it, there's no sound", and "if you open it too
+# quick, it won't make the opening sound". The recording explains both:
+#
+#     flip_open.wav   1128 ms   first audible sample at 410 ms
+#     flip_close.wav   784 ms   first audible sample at  20 ms
+#
+# The open asset is a capture of the mechanism that started rolling 400 ms too
+# early, so the sound arrived four hundred milliseconds after the hand moved:
+# detached from the gesture, and cut off entirely if the lid was closed again
+# inside that window. It is trimmed at conversion time now (tools/make-chime.py,
+# 5 ms of pre-roll kept, 2 ms fade in so the attack survives), which makes
+# flip_open.wav 720 ms with its click at 0. The trim lives in the generator so
+# regenerating the chime from the Android assets cannot put the delay back.
+#
+# ===========================================================================
+# v390: the grey screen, the crackle, and the sliding pages.
+#
+# --- the v390 notes below are kept for the history of each change ---
+#
+# ===========================================================================
+# THE GREY SCREEN. Reported: "when i opened it, the display turned grey and wont
+# change".
+#
+# This is the DISP-01 change from v387, and it is now DISABLED. The lid cycle is
+# the failing path: closing the lid took the backlight to 0, so the UI issued
+# MTKFB_POWEROFF, and opening it issued POWERON to bring the panel back. POWERON
+# runs primary_display_resume(), which tears the panel down and rebuilds it, and
+# the rebuilt display has to be re-aimed the way boot aims it -- through
+# MTKFB_META_RESTORE_SCREEN. That call only exists in the `!flip_ok` branch, and
+# this handset has the flip ioctl, so after a resume nothing ever re-aimed the
+# panel: it came back lit, scanning a buffer nobody had aimed it at, and no
+# repaint reached it. Hence grey and frozen rather than dark.
+#
+# The nap path does not have this problem -- PID 1 brackets the whole device
+# suspend and the UI rebuilds from the >1500 ms gap -- so the standby win is
+# kept and only the awake-with-glass-dark case is given up. Both blocks are left
+# in the source behind `if false &&`, so reviving it is a one-line change once
+# the re-aim is added and a lid cycle is actually tested.
+#
+# ===========================================================================
+# THE CRACKLE, and the missing ringtone. Reported: "the chimes are still
+# crackling audio" and "can we add the call ringing sound to phone calls".
+#
+# One cause for both, found on the handset: `vxplay` never exits. It opens the
+# playback PCM and blocks in write() waiting for the DMA to consume a period; if
+# the audio path is not running, nothing consumes, and the process sits there.
+#
+#     ps -> vxplay (still alive minutes later, holding the PCM)
+#     kill -9 580 -> "killed 0"  (a D-state task cannot be signalled at all)
+#
+# That is why no timeout inside the player could have saved it: a process in
+# uninterruptible sleep does not run handlers. The fix is to not block -- the
+# PCM is now opened O_NONBLOCK, and a full buffer waits in a bounded 400 ms poll
+# before the player gives up and releases the device. DRAIN is retried (it
+# answers EAGAIN on a non-blocking fd) so the tail is not clipped, and a SIGALRM
+# deadline remains as a backstop for the ioctls.
+#
+# The audible consequence was that every flap or ring pass left a wedged playe
+# behind. The next one then either shared the PCM with it -- two writers
+# interleaving periods is exactly the crackle -- or had to SIGKILL the previous
+# one mid-waveform. The ringtone fell back to the motor because a stuck playe
+# never reported itself as failed. All of that follows from the hang.
+#
+# ===========================================================================
+# THE DOUBLE CLOSE, third attempt (SUPERSEDED by v391 above -- kept for the
+# measurement it records). Still reported on v390: "it just doesn't make
+# the closing sound just once", plus the new symptom "if you open it too quick, it
+# won't make the opening sound".
+#
+# The first attempt tried to solve this with a time window on an immediate play,
+# and that cannot work. Two different things produce the same edge sequence:
+#
+#     a close whose pad settles      shut(0) -> open(450) -> shut(900)
+#     a real close then a quick open shut(0) -> open(600)
+#
+# At the moment the middle edge arrives they are identical, so no window can
+# accept one and reject the other -- a window short enough for the quick open
+# lets the bounce through (two closes), and one long enough to swallow the bounce
+# also swallows the quick open (which is exactly what the handset then reported).
+#
+# Only the settled position separates them, so the decision is deferred. Edges
+# are recorded by `chime::flap_edge` and resolved by `chime::flap_tick` after the
+# hinge has been quiet for 550 ms -- above the measured ~450 ms pad settle. The
+# last edge wins:
+#
+#     bounce to a close   shut(0) open(450) shut(900)  -> one close  at 1450
+#     close then open     shut(0) open(600)            -> close 550, open 1150
+#
+# The sound therefore trails the gesture by up to 550 ms. That is the price of
+# one thump instead of two, and it is noticeable but small against a 784 ms
+# sound. The motor is not deferred: a buzz has no attack to get wrong and reads
+# as late if it waits.
+#
+# The main loop's poll timeout is capped by `chime::flap_due_in`, without which a
+# close with the screen dark would wait up to five seconds for the next wakeup.
+# Every decision is logged to /tmp/vortex-ui.log ("flap: close" / "flap: open"),
+# so one close followed by one open can be read back and verified.
+#
+# ===========================================================================
+# THE MENU, regrouped.
+#
+# Requested: "settings should hold system and display and logs and separate call
+# and add a Text below it ... and make the settings at the bottom separated from
+# everything but with enough proper padding".
+#
+#   MENU                     SETTINGS
+#     CALL                     BRIGHTNESS
+#     TEXT                     RINGER
+#     ----------               RINGTONE
+#     SETTINGS                 FLIP SOUND
+#                              SKIN
+#                              COLOR
+#                              ----------
+#                              SYSTEM   >
+#                              DISPLAY  >
+#                              LOG      >
+#
+# SETTINGS is a door to configuration, not an app, so it is drawn apart: a full
+# row of padding, a hairline rule, then the row. SYSTEM, DISPLAY and LOG moved
+# inside SETTINGS as chevron rows, and BACK from them returns to SETTINGS rathe
+# than HOME -- leaving a settings row and landing on the clock loses the place
+# you were working in.
+#
+# Left/right on those three rows does nothing. That needed an explicit arm: the
+# colour row used to be the catch-all, so without it left/right on SYSTEM would
+# have changed the colour.
+#
+# TEXT is a stub screen that says so. The mailbox belongs to the modem and PID 1
+# owns it (console: `sms <number> <text>`, `sms list`); nothing writes a file this
+# process can read, so there is no list to draw yet. An obviously-empty screen is
+# better than a row that does nothing when pressed, and it is where the real
+# mailbox will go.
+#
+# ===========================================================================
+# SLIDING PAGES, and up/down no longer paging.
+#
+# Left/right on the clock page now slides horizontally in the direction pressed
+# (220 ms, eased) as a real two-pane pager. The clock and the menu are side by
+# side, exactly one screen apart, and they cross together: the clock leaves to
+# the left by the same amount the menu arrives from the right. Neither is
+# composited over the other -- both are drawn where they belong, clipped by the
+# screen edge.
+#
+# That is the third design. The first slid a snapshot of the whole previous
+# frame, which slid the backdrop and the time with it ("it also slides the time
+# away"). The second kept the clock fixed and moved only the menu over it, which
+# read as a layer pasted on top rather than a page change ("not overlay but
+# essentially side by side"). Now the *backdrop* is the only thing that holds
+# still: the discs are painted once, the status bar is drawn once, and the two
+# panes travel over that fixed surface.
+#
+# The mechanism is a drawing offset (`set_xoff`) applied inside the primitives,
+# so nothing is composited and a transition frame is still one draw and holds
+# 33 ms. Both offsets come from one pager number `p` (0 = clock, 256 = menu):
+# the clock at -p and the menu at (256 - p), which makes "a screen apart" true by
+# construction instead of by two animations agreeing.
+#
+# Up/down no longer open or leave the page. On the clock page they now do
+# nothing at all; paging is left/right only. The capability is untouched -- OK
+# still opens the menu from the clock page, BACK still returns, and the menu
+# list still uses up/down.
+#
+# ===========================================================================
+# THE CALL ENDS WHEN THE LID CLOSES.
+#
+# Reported: "allow the phone call to end when we close the display too". Closing
+# the lid now hangs up a live call (`Active`, `Dialing`, `Ringing`) through the
+# same path as END CALL. An `Incoming` call is deliberately left alone: the
+# outer sub-display still has to show who is calling so it can be answered by
+# opening the lid or rejected from the outer keys, and hanging up from the hinge
+# would silently throw away a call the person never saw.
+#
+# The hinge is felt by two independent paths in this program -- the sysfs poll
+# and the kernel's HALL key event -- so the hangup is one helper called from
+# both. Hooking only one of them would end the call or not depending on which
+# path noticed the lid first, which is the kind of defect that only reproduces
+# on the handset.
+#
+# ===========================================================================
+# Carried forward from v388: the orbit speed is a property of the clock
+# (DRIFT_STEPS_PER_SEC) with the travel per step scaled by ORBIT_NUM/ORBIT_DEN,
+# so smoothness and speed are tuned separately, and the paint rates are 33 ms
+# fast / 50 ms throttled with the throttle skipped while charging.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Close the lid once and leave it closed: ONE close sound, immediately, and
+#      nothing a second later. This is the reported defect.
+#   2. `cat /sys/class/vortex_lid/trace` after that single close. One line with
+#      kind 1 per gesture is a clean pad; three kind 1s close together are the
+#      bounce, and their ms column is the number FLAP_OPEN_MS should cover.
+#   3. Open it once: the screen lights at once, and the open sound follows --
+#      up to 600 ms later by design, because an open has to survive being
+#      contradicted by a close.
+#   4. Close / open / close at a normal pace: three sounds, one each, in order.
+#   5. Open and close several times: the screen must come back every time, with
+#      the clock and orbs, never grey.  <-- the v390 regression
+#   6. `ps` after a few flaps: no `vxplay` left running.
+#   7. Ring the phone from another handset: it should ring through the
+#      loudspeaker, not just vibrate. Test with ringer set to Sound.
+#   8. Left/right on the clock page: a smooth slide, correct direction both ways,
+#      and no slide when pressing up/down.
+#
+# ===========================================================================
+# v388: the orb motion is a clock, not a frame count.
+#
+# WHAT THE HANDED-ON PHONE REPORTED, twice:
+#
+#   on v387: "the orbs are smooth and fast but too fast, but then it starts lagging"
+#   on that: "i liked how smooth the orbs were moving though, but it was too fast"
+#
+# Both halves are one design mistake seen from two sides. The drift speed was
+# expressed in *painted frames* -- one step per frame in the fast mode, three in the
+# throttled one -- so it only stayed constant while both modes hit their nominal
+# rate, and v387 is the first build where they do. That raised the drift speed by
+# the same factor it raised the frame rate:
+#
+#   TOO FAST. The fast mode now really runs 30 steps a second instead of the ~20 the
+#   handset had always managed, because "30 fps with one step" was never reached
+#   before. The orbs did not become faster; they finally became as fast as the code
+#   had always asked for.
+#
+#   THEN LAGGING. After three seconds the throttle drops to 100 ms, i.e. 10 distinct
+#   positions a second. Nothing had ever actually run at that rate, and 10 fps is
+#   below where slow drift reads as motion.
+#
+# The two are separable, and this build separates them. The step *rate* is now
+# derived from elapsed milliseconds (DRIFT_STEPS_PER_SEC), so it is a property of
+# the clock, not of the paint rate. That leaves speed and smoothness on separate
+# knobs:
+#
+#   SMOOTHNESS = how many distinct positions a second the eye is given = 30/s,
+#   unchanged from v387, because that is the part that was liked.
+#
+#   SPEED = step rate x step size, and the step size is now ORBIT_NUM/ORBIT_DEN
+#   (2/3) of what it was, in ui.rs. Two thirds of the travel per step puts the
+#   drift back at the pace it had before v387, which is the pace that was fine.
+#
+# The paint rates are set for smoothness alone: 33 ms (30 fps) fast, one drift step
+# per pass, and 50 ms (20 fps) throttled -- still a third fewer paints than the fast
+# mode, but on the smooth side of the edge 10 fps fell off. Because the accumulato
+# carries the remainder, a 20 fps pass steps once or twice and the *speed* is
+# identical in both modes.
+#
+# The throttle is also skipped entirely while charging: a phone on a cable is not
+# paying for those frames out of a 2946 mAh pack, so there is nothing to buy by
+# making the screen worse.
+#
+# Net battery effect is still a saving. The animated backdrop is ~18.9 ms of work
+# per frame (POWER.md measures 56.6 % of a core at 33 fps), so 30 fps is ~57 % of a
+# core (unchanged from v387) and 20 fps is ~38 %, and the previous padding that made
+# the rates unreachable was buying neither smoothness nor power.
+#
+# Still worth checking on the handset, in order:
+#   1. Motion should be as smooth as v387 and back to the slower, calmer pace.
+#   2. Unplug it and leave the screen idle: after 3 s it drops to 20 fps with the
+#      same speed -- a little less fluid, never stuttery.
+#   3. Screen off, then a key: panel comes back, no black screen.
+#   4. `idle 20` then `power`: ok= still climbs.
+#
+# ===========================================================================
+# v387: the battery-efficiency pass, from the audit in build/power-audit.md.
+#
+# Two agents worked this in parallel on disjoint files, plus the orb-stutter bug
+# report. Everything below is a userspace change only -- kernel and DTB are
+# byte-identical to v386.
+#
+# THE v387 BUG REPORT: "the display screen with the moving orbs is lagging upon boot
+# until you make a menu change".
+#
+# Not one bug but two, and neither was a missing warm-up cache:
+#
+#   1. The three-second fast window was being spent before the first frame. It was
+#      anchored to process start, and /vortex is forked at the very end of bring-up
+#      to compete with the eight-exec audio teardown, so the first frame a person
+#      saw was already the throttled one. A key press re-anchored it, which is
+#      exactly the reported "fixes itself when you change a menu setting".
+#   2. The throttled path never reached the 10 fps it claimed. POWER.md measures
+#      the animated backdrop at 56.6 % of a core at 33 fps, i.e. ~18.9 ms of work
+#      per frame, and the loop added a fixed 100 ms sleep on top and then gated the
+#      paint on a 100 ms bucket. Periods of 100 ms and ~119 ms differ by a few
+#      percent, so jitter pushed two passes into one bucket, that pass dropped its
+#      paint and the gap became two periods. The real rate was ~8 fps and uneven,
+#      which is what "lagging" is. The fast path hid the same defect because its
+#      sleep (30 ms) was shorter than its bucket (33 ms), so it never skipped.
+#
+# Fixed by anchoring the fast window to the first painted frame (and restarting it
+# after a stall), sleeping until the next frame boundary instead of for a fixed
+# interval, and not gating paints while animating. The 30 -> 10 fps throttle --
+# which is the measured battery win -- is untouched and now actually achieved.
+#
+# ===========================================================================
+# DISP-01, the largest remaining standby drain in the audit.
+#
+# The v384-v386 display power pair was wired only inside a hardware nap. So the
+# DSI went on scanning 307 KB at ~60 Hz behind a dark LED whenever the AP was
+# awake: on a charger, during a call, before the first nap, and always on a build
+# with `idle auto` unarmed -- which is the default. The UI now issues POWEROFF on
+# the backlight-0 edge and POWERON before the backlight write on the way back (the
+# order matters: primary_display_resume() re-makes the panel, so a level written
+# first is lost). Both ioctls are idempotent, so this composes with PID 1's nap
+# path without either side knowing what the other did.
+#
+# ===========================================================================
+# PID 1: one write per line, and the boot-only diagnostics stop repeating.
+#
+# `emit()` wrote every fragment to two sinks and mirrored it to /dev/kmsg, so a
+# status line made of ~25 number fragments cost 60-80 write(2) plus a printk
+# record per fragment. Lines are now assembled in a 1024-byte static buffer and
+# written once per sink. `logd_emit` did 5-7 writes per vendor log line and an
+# 11-probe substring scan; it now does one write from a 2 KB stack buffer and a
+# first-byte dispatch. `status_emit` re-walked /sys/class/block, /sys/class/mmc_host
+# and /dev/block with getdents64 every 10 s to print whether storage came up, which
+# cannot change after boot; the walk is cached and only a failure is re-probed.
+#
+# Voltage and current now sample at 60 s instead of 10 s (three PMIC ADC channels,
+# the most expensive reads in the pass); capacity and status stay at 10 s. The
+# duplicate `battery/temp` read in the thermal guard is gone -- it is passed in.
+#
+# ===========================================================================
+# Unbounded tmpfs logs, which were a leak as much as a drain.
+#
+# /tmp/logd.log was opened O_APPEND once and never capped. rild's signal-strength
+# lines alone are ~17 MB/day of RAM that cannot be reclaimed. All three logs are
+# now capped by one helper (logd 2 MB, boot log 2 MB, keeper 256 KB) which
+# truncates and writes a marker. logd.log is only truncated when no call is live
+# and nothing is ringing, because call detection reads that file and a truncation
+# mid-call could drop an incoming-call record. Every offset reader resets when the
+# file is shorter than its offset; the UI's read_log already re-opens and seeks
+# from SEEK_END, so it was safe without a change.
+#
+# ===========================================================================
+# The codec is no longer left powered after a chime or a call.
+#
+# `audio_idle` ran exactly once at boot. A flap or call whose teardown was missed
+# left an amplifier switch on for the rest of the uptime. It is now re-asserted
+# every 60 s when no call is live and nothing is ringing, in a forked child so the
+# eight mixer controls with their 3 s ceilings cannot stall PID 1.
+#
+# ===========================================================================
+# Also in this build
+#
+# RUST-01: the hand-written memcpy/memset/bcmp were byte-at-a-time and they are the
+# crate-wide symbols, so every slice copy in the UI process paid for it. They now
+# have an aligned word body (destination-aligned head, read_unaligned body, byte
+# tail). Verified in the disassembly that LLVM did not turn the body back into a
+# self-call to memcpy, which would be infinite recursion at boot.
+#
+# WAKE-06: a live call used to refresh last_key_ms on every pass, which pinned the
+# UI at 25 Hz and a full repaint for the whole call. Calls no longer count as use
+# activity; the call screen gets a 250 ms poll and a 1 Hz frame tick so its MM:SS
+# still advances.
+#
+# WAKE-02/05: the dark idle poll is 5 s instead of 1 s (input and hinge are event
+# fds, so nothing needed the 1 Hz wake), and the chime/ringer state is refreshed on
+# the key event that can change it instead of by 7,200 opens an hour.
+#
+# WHAT TO CHECK ON THE HANDED-ON PHONE, in order:
+#   1. Boot: the orbs run smoothly from the first frame, with no key needed.
+#   2. After ~3 s untouched they settle to a calmer rate. That is deliberate; the
+#      motion speed is preserved by stepping three times per painted frame.
+#   3. Screen off, then a key: the display comes back, backlight lit, no black
+#      screen. This is the POWERON-before-backlight ordering.
+#   4. `log` on the console: still readable, and no `--- truncated ---` at boot.
+#   5. `idle 20`, then `power`: ok= must still climb, as in v386.
+#   6. Close and open the lid: chime still plays, no crackle, no double sound.
+#   7. A call still rings, answers and hangs up (AUDIO-03 must not cut its audio).
+#
+# ===========================================================================
+# v386: arm the wake alarm after the display is down, and time the power-down.
+#
+# THE MEASUREMENT that sent this build out. On v385, with the display pair wired
+# into the nap, `idle 20` produced:
+#
+#     suspend: ok=0 fail=1 early=0 naps=0 last=alarmtime
+#
+# The phone survived and the display came back, so the freeze is fixed, but it
+# never actually slept. `last_failed_dev` names the device whose suspend failed,
+# and the reason is in kernel/time/alarmtimer.c:
+#
+#     if (ktime_to_ns(min) < 2 * NSEC_PER_SEC) {
+#             __pm_wakeup_event(ws, 2 * MSEC_PER_SEC);
+#             return -EBUSY;
+#     }
+#
+# The alarmtimer device aborts the suspend when the soonest alarm is under two
+# seconds away -- and it is reached late in device suspend. v385 armed the RTC
+# alarm *before* starting that sequence, so by the time the alarmtimer device was
+# reached, most of the twenty seconds were already gone and the remaining two
+# tripped the abort. Nothing was wrong with the display, the wake sources or the
+# RTC; the countdown was simply started too early.
+#
+# The fix is ordering: power the display down first, arm the alarm from a clock
+# read *after* that, then write "freeze". The nap length now measures the part
+# that is actually spent asleep instead of including the setup.
+#
+# This build also times the display power-down and prints a line when it costs
+# more than half a second. That one number matters: an 18 s stall before every
+# nap would be 6 % of a five-minute cycle spent awake at over a hundred
+# milliamps, which is enough on its own to make "days off one charge" false even
+# though every counter says suspend is working. If the line never appears, the
+# setup is effectively free and the nap is the only cost.
+#
+# ---------------------------------------------------------------------------
+# v385: v384's display pair, plus the console bug that hid it.
+#
+# v384 went onto the handset and `dispoff` answered with nothing. The phone was
+# fine (`stat` and `power` both replied) but the two display commands were silent,
+# which initially looked like the ioctl wedging the console. It was not the
+# driver at all: the branch compared the command with `==`, and the line arrives
+# with its trailing CR still attached. `cmd_is` exists for exactly that reason --
+# it accepts ' ', '\t', '\n', '\r' or NUL as the word boundary -- and every othe
+# command in the dispatcher uses it. The exact compare therefore never matched,
+# fell through to the unknown-command case, which prints nothing by design, and
+# the test result was indistinguishable from a hang.
+#
+# Fix: `cmd_is(cmd, b"dispoff")` / `cmd_is(cmd, b"dispon")`. Both are now also in
+# `help`, so the next person can see they exist instead of guessing.
+#
+# Nothing about the suspend path changed from v384 -- that part never ran, so it
+# is still untested on hardware. The v384 notes below are still the reason this
+# version exists.
+#
+# ---------------------------------------------------------------------------
+# v384: the display has to be told to sleep, and told to wake up.
+#
+# THE REPORT: "after sleep wake, its stuck and frozen on the display, wont do
+# anything so im rebooting". The same failure had already shown up once as a dead
+# console after `idle 60`, and it was written off as a USB problem at the time.
+# It is not USB. Both are one bug in this kernel's display resume.
+#
+# THE ROOT CAUSE, from the kernel source (video/mt6739/videox/mtkfb.c):
+#
+#     static int mtkfb_suspend(struct device *pdev, pm_message_t mesg)
+#     {
+#             ovl2mem_wait_done();          /* wait for a writeback */
+#             return 0;
+#     }
+#
+#     static int mtkfb_resume(struct device *pdev)
+#     {
+#             MTKFB_LOG("[FB Driver] mtkfb_resume()\n");
+#             return 0;                     /* and that is all */
+#     }
+#
+# So the system-PM resume for the display is a log line. The DSI link, the OVL
+# and the panel are never re-initialised -- the code that does that work lives in
+# primary_display_resume(), reached only from mtkfb_blank(FB_BLANK_UNBLANK) o
+# from the private MTKFB_POWERON ioctl. Nothing in this OS ever called either, so
+# every suspend left the display engine stalled on the buffer it was holding when
+# the SoC went down, and the glass kept that frame. That is "frozen".
+#
+# docs/POWER.md has said for weeks that writing 4 to /sys/class/graphics/fb0/blank
+# REBOOTS this kernel, which is why nothing here used the blank path. That
+# measurement is real but it is not the only door:
+#
+#     #define MTKFB_POWERON   MTK_IO(12)      ->  _IO('O', 12)  = 0x4F0C
+#     #define MTKFB_POWEROFF  MTK_IO(13)      ->  _IO('O', 13)  = 0x4F0D
+#
+# These are the pair Android's display HAL uses to blank and unblank the panel,
+# and they call primary_display_suspend()/resume() directly -- not through
+# fb_blank, and without mtkfb_early_suspend(). Both handlers are guarded
+# ("already sleep, skip" / "still in POWERON"), so neither is harmful twice.
+#
+# WHAT THIS BUILD DOES:
+#   1. `suspend_for()` powers the display down before writing "freeze" and back up
+#      after the resume, so a nap is a real display suspend rather than half of
+#      one. A failure logs one line naming which half failed.
+#   2. `dispoff` and `dispon` on the console test the same pair with NO suspend
+#      involved, so the ioctl can be proven safe while the phone is awake and the
+#      console is right there. Test this first: `dispoff` should blank the panel,
+#      `dispon` should bring the same frame back.
+#   3. The chime guard from v383 is included: one flap owns the PCM, and a repeat
+#      inside 400 ms is hinge chatter, not a hand. That is the double close, and
+#      two writers on one PCM is also the crackle.
+#
+# THE BATTERY CONSEQUENCE, which is not a side effect but the point: the largest
+# remaining standby drain in docs/POWER.md was the DSI scanning a 307 KB
+# framebuffer ~60 times a second with the glass dark, all night. A powered-down
+# panel stops it. The freeze fix and the last big saving are the same change.
+#
+# WHAT TO WATCH, IN THIS ORDER:
+#   1. `dispoff`            -> panel goes dark, phone stays alive
+#      `dispon`             -> the same frame comes back, no reboot
+#   2. `idle 20`            -> after ~20 s the display is BACK, not frozen; the
+#                              console answers, and suspend_stats/success is +1
+#   3. `idle auto`          -> "kept across reboots", then a real close/open cycle
+#   4. a nap that was cut short must still come back, display included
+#
+# IF `dispoff` REBOOTS THE PHONE, then fb_blank's failure lives in this path too.
+# Do not arm `idle auto` in that case; the display cannot be suspended on this
+# kernel without a kernel patch, and that is the next job -- not another layer of
+# userspace guesses.
+
+set -e
+
+REPO=/mnt/c/Users/edu09/Documents/VortexOS
+MK=/root/aosp11/system/tools/mkbootimg
+KERNEL=$REPO/build/kernel.v391.img
+DTB=$REPO/build/dtb.v221.img
+RD=$REPO/build/ramdisk-v3.cpio
+OUT=$REPO/build/boot_A.v396.img
+
+for f in "$KERNEL" "$DTB" "$RD"; do
+	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+k=$(md5sum "$KERNEL" | cut -d' ' -f1)
+echo "kernel: $k $(stat -c%s "$KERNEL") bytes"
+if [ "$k" != "b3c804cd8a64e7db221a24776fadf463" ]; then
+	echo "UNEXPECTED kernel (want b3c804cd..., the build with the hinge trace)" >&2
+	exit 1
+fi
+
+d=$(md5sum "$DTB" | cut -d' ' -f1)
+echo "dtb   : $d $(stat -c%s "$DTB") bytes"
+if ! grep -aq 'reserve-memory-ccci_md1' "$DTB"; then
+	echo "DTB has no ccci reserved-memory node -- the modem will not probe" >&2
+	exit 1
+fi
+if grep -aq 'LinearCharging' "$DTB"; then
+	echo "regression: DTB says LinearCharging again, charging would die" >&2
+	exit 1
+fi
+if ! grep -aq 'SwitchCharging' "$DTB"; then
+	echo "DTB lost its algorithm_name" >&2
+	exit 1
+fi
+
+FRESH=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-init
+FRESHFB=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-fb
+CHK=$(mktemp -d)
+( cd "$CHK" && cpio -idm --quiet < "$RD" ) || { echo "ramdisk will not extract" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/init" "$FRESH" || { echo "STALE RAMDISK: init differs" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/vortex" "$FRESHFB" || { echo "STALE RAMDISK: vortex differs" >&2; rm -rf "$CHK"; exit 1; }
+
+if [ ! -x "$CHK/vxsuper" ]; then
+	echo "RAMDISK MISSING /vxsuper: super will not map, /system and /vendor will be empty" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# Both binaries are pinned. /vortex carries v392's flap work (the child pid is in
+# the log, on top of v391's immediate close and held open) and v390's display
+# power, orb pacing and sliding pager; /init is unchanged from v390 apart from
+# what it already carried.
+WANT_FB=d6eaa15446d3b5654c07cb7ec9e2200b
+got=$(md5sum "$CHK/vortex" | cut -d' ' -f1)
+echo "display: /vortex $got"
+if [ "$got" != "$WANT_FB" ]; then
+	echo "DISPLAY CHANGED: /vortex is $got, want $WANT_FB" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+WANT_VXPLAY=be14f9f866c71bae70911885d5363a8b
+got=$(md5sum "$CHK/chime/vxplay" | cut -d' ' -f1)
+echo "chime player: /chime/vxplay $got"
+if [ "$got" != "$WANT_VXPLAY" ]; then
+	echo "PLAYER CHANGED: /chime/vxplay is $got, want $WANT_VXPLAY" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v390: the display pair must actually be in the shipped init -------------
+#
+# These strings are the only proof from here that the suspend path calls the
+# display ioctls at all. Without them an image still suspends exactly the way
+# v381 did, and the phone freezes again -- which is the bug this version exists
+# to fix, so it must not be possible to ship a build that lacks them.
+for lit in \
+	"display did not power down for the nap" \
+	"display POWERON failed after the nap" \
+	"display off (MTKFB_POWEROFF accepted)" \
+	"display on (MTKFB_POWERON accepted)"
+do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- v390's display pair is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The two ioctl numbers are `_IO('O', 12)` and `_IO('O', 13)`, which the compile
+# folds into immediate stores, so they cannot be grepped. The messages above are
+# what prove the code path; the numbers are checked at the source level instead.
+if ! grep -q 'MTKFB_POWERON: usize = 0x4F0C' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost MTKFB_POWERON = 0x4F0C" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'MTKFB_POWEROFF: usize = 0x4F0D' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost MTKFB_POWEROFF = 0x4F0D" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v390: the nap must arm its alarm AFTER the display is down --------------
+#
+# The v385 failure was an ordering bug that no counter could distinguish from a
+# wakeup-source problem: the alarm was armed before device suspend started, so
+# the alarmtimer device saw under two seconds left and returned -EBUSY. These two
+# checks are the only evidence in a built image that the reordering is present.
+if ! grep -aq -- "display power-down took " "$FRESH"; then
+	echo "the init in the ramdisk cannot report a slow display power-down -- v390's timing is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Compare line numbers rather than trusting a reader: the alarm write must come
+# after the display power-down in the source, or the -EBUSY abort comes back.
+disp_ln=$(grep -n 'let disp = display_power(false)' "$REPO/os/src/init.rs" | head -1 | cut -d: -f1)
+arm_ln=$(grep -n 'let wake_at = now + secs' "$REPO/os/src/init.rs" | head -1 | cut -d: -f1)
+if [ -z "$disp_ln" ] || [ -z "$arm_ln" ]; then
+	echo "cannot locate the nap ordering in init.rs (disp=$disp_ln arm=$arm_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if [ "$arm_ln" -lt "$disp_ln" ]; then
+	echo "REGRESSION: the wake alarm is armed before the display is powered down (arm line $arm_ln < disp line $disp_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v385: both commands must actually dispatch ------------------------------
+#
+# v384 shipped these strings and they never printed, because the dispatch used
+# `==` against a line that still carried its CR. The unmistakable proof that the
+# fix is in this init is the help line, which only lists them if they exist:
+# if the branch or the help entry regresses, this fails at packaging time rathe
+# than as another silent console test on the handset.
+if ! grep -aq -- "dispoff, dispon" "$FRESH"; then
+	echo "the init in the ramdisk does not list dispoff/dispon in help -- v390's dispatch fix is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The bug was an exact compare; make sure the fixed form is what the source says.
+if ! grep -q 'cmd_is(cmd, b"dispoff") || cmd_is(cmd, b"dispon")' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost the cmd_is() dispatch for dispoff/dispon" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if grep -q 'cmd == b"dispoff"' "$REPO/os/src/init.rs"; then
+	echo "REGRESSION: dispoff is compared with == again, so the trailing CR will not match" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v390: the regression guards -------------------------------------------
+#
+# v387 wired the panel power pair into the UI's backlight block. That is what
+# produced the grey, frozen screen on lid open, so v390 leaves both blocks in the
+# source but unreachable. These assertions fail if it is switched back on without
+# the re-aim being fixed first -- which is precisely the mistake that shipped.
+if ! grep -q 'if false && want != 0 && (panel_powered_down || panel_reassert)' "$REPO/os/src/main.rs"; then
+	echo "REGRESSION: the UI powers the panel back on again -- lid open goes grey" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'if false && want == 0 && (!panel_powered_down || panel_reassert)' "$REPO/os/src/main.rs"; then
+	echo "REGRESSION: the UI powers the panel down again -- lid close leaves a grey screen" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- the call ends when the lid closes --------------------------------------
+#
+# Closing the lid must hang up a live call. The check on the binary proves the
+# hangup helper is compiled in; the source checks prove it is wired into BOTH
+# hinge paths, because either one can notice the lid first.
+if ! grep -aq -- "lid: shut ends the call" "$CHK/vortex"; then
+	echo "the display in the ramdisk cannot end a call on lid close -- the hangup is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'fn end_call_on_close' "$REPO/os/src/main.rs"; then
+	echo "main.rs has lost end_call_on_close -- closing the lid leaves the call up" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+n=$(grep -c 'end_call_on_close(&call)' "$REPO/os/src/main.rs")
+if [ "$n" -lt 2 ]; then
+	echo "only $n of the two hinge paths ends the call (want 2: sysfs poll and HALL event)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# An INCOMING call must survive the hinge: the outer screen still presents it.
+if grep -q 'Some(modem::Phase::Incoming)' <<< "$(sed -n '/fn end_call_on_close/,/^}/p' "$REPO/os/src/main.rs")"; then
+	echo "REGRESSION: the lid now rejects an INCOMING call, which the outer display still shows" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- the double close -------------------------------------------------------
+#
+# The rule is a DIRECTION, not a duration, so the guards check the shape of it:
+# a close sounds at once (flap_edge), an open is held (flap_tick), and a close
+# that follows a close with no open sounded in between is swallowed. If any part
+# of that is missing the handset goes back to two closes for one gesture.
+for sym in 'pub fn flap_edge' 'pub fn flap_tick' 'pub fn flap_due_in' 'PEND_OPEN' 'SOUNDED_SHUT' 'flap: bounce close swallowed'; do
+	if ! grep -q "$sym" "$REPO/os/src/chime.rs"; then
+		echo "chime.rs has lost $sym -- one close can sound as two again" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -aq -- "flap: close" "$CHK/vortex"; then
+	echo "the display in the ramdisk has no flap sounds at all" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -aq -- "flap: bounce close swallowed" "$CHK/vortex"; then
+	echo "the display in the ramdisk cannot swallow the returning close" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The close must be decided in flap_edge, not deferred to the tick: deferring it
+# is what made the sound late while still leaving it doubled.
+if ! grep -q 'play_flap(true)' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs no longer sounds the close from the edge -- the close is deferred again" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'play_flap(false)' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs no longer sounds the open at all" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The held open has to clear the pad's settle, or an open that never happened is
+# sounded. It only delays the open sound; the close and the screen never wait.
+open_ms=$(awk '$1=="const" && $2=="FLAP_OPEN_MS:" {gsub(";","",$5); print $5}' "$REPO/os/src/chime.rs" | head -1)
+if [ -z "$open_ms" ] || [ "$open_ms" -lt 400 ] || [ "$open_ms" -gt 1200 ]; then
+	echo "FLAP_OPEN_MS is '${open_ms}' -- outside the 400..1200 ms range the pad settle allows" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Nothing may start a flap sound behind flap_edge/flap_tick's back.
+if grep -q 'chime::flap(' "$REPO/os/src/main.rs"; then
+	echo "REGRESSION: main.rs starts a flap sound outside flap_edge" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Both hinge observers must still report, and both must read flap_edge's answer
+# to schedule the amplifier teardown -- otherwise the amp is left on.
+n=$(grep -c 'chime::flap_edge(shut)' "$REPO/os/src/main.rs")
+if [ "$n" -ne 2 ]; then
+	echo "only $n of the two hinge paths reports an edge (want 2: sysfs poll and HALL event)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+n=$(grep -c 'chime::flap_edge(shut) {' "$REPO/os/src/main.rs")
+if [ "$n" -ne 2 ]; then
+	echo "$n of the two hinge paths look at flap_edge's return (want 2) -- the amp teardown is unreachable" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The loop must wake for the held open, or the open sound arrives whenever the
+# next unrelated event happens to occur -- up to 5 s while dark.
+if ! grep -q 'chime::flap_due_in(now_ms())' "$REPO/os/src/main.rs"; then
+	echo "main.rs: the poll timeout ignores the held open -- the open sound will be late" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'if chime::flap_tick(now_ms()) {' "$REPO/os/src/main.rs"; then
+	echo "main.rs: nothing sounds the held open -- opening the lid will be silent" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The driver reports every crossing and records it. The record is how the next
+# report of a double sound gets answered with a number instead of a guess.
+for sym in 'dev_attr_trace' 'LID_TR_EDGE' 'lid_irq_thread'; do
+	if ! grep -q "$sym" "$REPO/kernel-patches/lid/vortex_lid.c"; then
+		echo "vortex_lid.c has lost $sym -- the hinge transitions are unmeasurable" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+# FLAP_SAME_MS survives only as the guard on a second report of the same held
+# open. It is a duplicate window now, not a gesture window, so it has to be
+# small: a hand can open the lid again well inside a second.
+same=$(awk '$1=="const" && $2=="FLAP_SAME_MS:" {gsub(";","",$5); print $5}' "$REPO/os/src/chime.rs" | head -1)
+if [ -z "$same" ] || [ "$same" -lt 100 ] || [ "$same" -gt 800 ]; then
+	echo "FLAP_SAME_MS is '${same}' -- it guards a duplicate report, not a gesture; 100..800 ms is the range" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The hinge transitions are logged with timestamps. They are the only evidence
+# that distinguishes a settling pad from a hand, and the windows above are set
+# from them rather than guessed.
+for lit in 'edge: shut' 'edge gap='; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk does not log '$lit' -- the hinge timings are unmeasurable" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -q 'pub fn ui_log_ms' "$REPO/os/src/main.rs"; then
+	echo "main.rs has lost ui_log_ms -- lid events would not carry a timestamp" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- the menu is two apps and one door --------------------------------------
+#
+# CALL and TEXT are apps; SETTINGS opens the configuration and now holds SYSTEM,
+# DISPLAY and LOG. The drawn table and the key handler index into these same
+# constants, so a mismatch is a menu that opens the wrong screen -- the v374
+# defect. Check the shapes, not just the presence of the names.
+if ! grep -q 'pub const MENU: \[&\[u8\]; 3\]' "$REPO/os/src/ui.rs"; then
+	echo "ui.rs: MENU is no longer the three rows (CALL, TEXT, SETTINGS)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'pub const MENU_SETTINGS: usize = 2;' "$REPO/os/src/ui.rs"; then
+	echo "ui.rs: MENU_SETTINGS moved -- SETTINGS is drawn apart at index 2" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'pub const SETTINGS: \[SettingDef; 9\]' "$REPO/os/src/ui.rs"; then
+	echo "ui.rs: SETTINGS does not have its 9 rows (6 values + SYSTEM, DISPLAY, LOG)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'pub const SET_FIRST_LINK: usize = 6;' "$REPO/os/src/ui.rs"; then
+	echo "ui.rs: SET_FIRST_LINK moved -- the link rows and the value rows disagree" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The three screens must be reachable from SETTINGS, and BACK must return there
+# rather than to HOME: a settings row that dumps you on the clock loses the place
+# you were working in.
+for arm in 'back_screen = ScreenId::Settings;' 'ScreenId::Text => draw_text'; do
+	if ! grep -q "$arm" "$REPO/os/src/main.rs" "$REPO/os/src/ui.rs"; then
+		echo "main.rs has lost '$arm' -- a SETTINGS row does not open its screen" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -q 'let mut back_screen = ScreenId::Home;' "$REPO/os/src/main.rs"; then
+	echo "main.rs has lost back_screen -- SYSTEM opened from SETTINGS would return home" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Left/right on the link rows must do nothing. The colour row used to be the
+# catch-all arm, so this is a real hazard, not a hypothetical one.
+if ! grep -q 'Only the colour row steps here' "$REPO/os/src/main.rs"; then
+	echo "main.rs: the settings left/right arms are not guarded -- SYSTEM would change the colour" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- the audio hang --------------------------------------------------------
+#
+# The crackle was a wedged vxplay holding the PCM, and it was wedged because the
+# descriptor blocked. A blocking open here is the whole bug, so guard it in the
+# source and in the binary that actually went into the ramdisk.
+if grep -q 'fd = open(dev, O_WRONLY | O_CLOEXEC);' "$REPO/tools/vxplay.c"; then
+	# Three remain, all in the diagnostic modes (--probe and friends), which
+	# open a device only to ask it about itself and never stream a sound. The
+	# playback path must be non-blocking, so the count is pinned: a fourth
+	# means a streaming path was made blocking again.
+	n=$(grep -c 'open(dev, O_WRONLY | O_CLOEXEC)' "$REPO/tools/vxplay.c")
+	if [ "$n" -ne 3 ]; then
+		echo "REGRESSION: $n blocking PCM opens (want 3 diagnostics), so a player can wedge in write()" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+fi
+for sym in 'O_NONBLOCK' 'bounded_drain' 'POLL_MS' 'on_alarm'; do
+	if ! grep -q "$sym" "$REPO/tools/vxplay.c"; then
+		echo "vxplay.c has lost $sym -- the player can wedge again" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# And the source must differ from what v388 shipped, or the ramdisk is stale.
+if [ "$WANT_VXPLAY" = "f2c76d5a4196fa59ceb74924c437adbf" ]; then
+	echo "the pinned vxplay is v388's, which still blocks" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v392: the flap sound is measured, not guessed ---------------------------
+#
+# The whole value of this build is the line vxplay appends per process. If the
+# player or the UI loses it, the next report of a double sound is unanswerable
+# again -- which is how three builds were spent on the wrong component. The
+# literals are checked in the binaries that actually go into the ramdisk, not
+# only in the source, because a stale ramdisk is exactly how this goes wrong.
+for lit in 'vxplay pid=' 't=' 'file=' 'frames=' 'wrote=' 'rc='; do
+	if ! grep -aq -- "$lit" "$CHK/chime/vxplay"; then
+		echo "the player in the ramdisk cannot log '$lit' -- a double sound is unmeasurable again" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+for sym in 'static void run_log' '/tmp/vxplay.log' 'run_written' 'SNDRV_PCM_IOCTL_PREPARE'; do
+	if ! grep -q -- "$sym" "$REPO/tools/vxplay.c"; then
+		echo "vxplay.c has lost $sym -- the run log or the retry reset is gone" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The retry must clear the buffer it is about to restart, or the bytes the failed
+# attempt already pushed are played a second time. This is the one duplicate that
+# userspace can actually cause, so it is pinned by shape.
+if ! grep -q 'e == EPERM && ioctl(fd, SNDRV_PCM_IOCTL_PREPARE) == 0 &&' "$REPO/tools/vxplay.c"; then
+	echo "vxplay.c: the EPERM retry no longer re-PREPAREs, so it can replay the start of the sound" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# And every write has to be counted, or `wrote` cannot show a duplicated buffer.
+n=$(grep -c 'run_written += (size_t)w;' "$REPO/tools/vxplay.c")
+if [ "$n" -ne 2 ]; then
+	echo "vxplay.c counts $n write sites (want 2: the stream and the ramp-down tail)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The UI's flap line carries the pid of the child it just forked, so a play can
+# be matched to a player in the log.
+for lit in 'flap: close pid=' 'flap: open pid='; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk does not log '$lit' -- plays and players cannot be matched" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -q 'crate::ui_log_num(pid as i64);' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs: the flap log no longer carries the player pid" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v395: one amplifier, and it is selectable ------------------------------
+#
+# The double is two amplifiers bridged across one speaker. The guard that matters
+# is that the DEFAULT is a single amplifier: if a build goes back to switching
+# both on, the double comes back and the log still shows one clean write, which
+# would send the next person down the wrong path again.
+for sym in 'fn amp_mode' 'AMP_FILE' 'AMP_EXT' 'AMP_BOTH' '/data/local/tmp/vx-amp'; do
+	if ! grep -qF -- "$sym" "$REPO/os/src/chime.rs"; then
+		echo "chime.rs has lost $sym -- the amplifier cannot be chosen per flip" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -aq -- '/data/local/tmp/vx-amp' "$CHK/vortex"; then
+	echo "the display in the ramdisk cannot read the amp choice -- testing needs a rebuild" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The default arm must be the MEASURED amp. v395 shipped `ext` as the default on
+# the theory that stock's capture names it; the handset then had no flip sound at
+# all. That is a measurement, not an opinion: Ext_Speaker_Amp_Switch alone is
+# inaudible here, so Speaker_Amp_Switch is the one that moves the speaker. The
+# guard is inverted from v395's on purpose -- shipping `ext` again is shipping a
+# silent chime.
+if ! grep -q '_ => AMP_SPEAKER,' "$REPO/os/src/chime.rs"; then
+	echo "REGRESSION: the amp default is not AMP_SPEAKER -- the chime will be silent again" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'Some(b.e.) | Some(b.E.) => AMP_EXT,' <<< "$(sed -n '/fn amp_mode/,/^}/p' "$REPO/os/src/chime.rs")"; then
+	echo "chime.rs: the ext amp is no longer selectable -- the silent control is gone" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'AMP_SPEAKER => {' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs has lost the AMP_SPEAKER arm -- there is no audible route" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Both-on must still be reachable, or the handset cannot be used to confirm the
+# theory in either direction.
+if ! grep -q 'AMP_BOTH =>' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs has lost the AMP_BOTH arm -- the two-amp theory cannot be tested on the phone" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+#
+# This is the fix for the second chime, and it is an ORDERING, so a guard that
+# only greps for the control names would pass on the broken version. The mute
+# must come before the amplifier-off calls inside ring_route(false), and the
+# settle must sit between them. All three are checked by line number in the
+# source, and the binary must carry the muted gain.
+mute_ln=$(grep -n '^        route_mute();' "$REPO/os/src/chime.rs" | head -1 | cut -d: -f1)
+settle_ln=$(grep -n '^        crate::sleep_ms(AMP_SETTLE_MS);' "$REPO/os/src/chime.rs" | head -1 | cut -d: -f1)
+# Scoped to the off arm: indented two spaces, unlike the arms in the on-branch,
+# which are at three. With the amplifier selectable there are several amp-off
+# lines, and an unscoped `head -1` picks one in the ON branch -- a false pass.
+ampoff_ln=$(grep -n '^        route_set("Ext_Speaker_Amp_Switch", "Off");' "$REPO/os/src/chime.rs" | head -1 | cut -d: -f1)
+if [ -z "$mute_ln" ] || [ -z "$settle_ln" ] || [ -z "$ampoff_ln" ]; then
+	echo "cannot locate the anti-pop sequence in chime.rs (mute=$mute_ln settle=$settle_ln off=$ampoff_ln)" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if [ "$mute_ln" -ge "$ampoff_ln" ] || [ "$settle_ln" -ge "$ampoff_ln" ] || [ "$mute_ln" -ge "$settle_ln" ]; then
+	echo "REGRESSION: the amplifier is switched before the gain is taken away, so the switch pops again" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q -- '"-40Db"' "$REPO/os/src/chime.rs"; then
+	echo "chime.rs: route_mute no longer uses the -40Db floor, so the mute is not a mute" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Only the control NAME is checked in the binary. LLVM materialises a five-byte
+# literal like "-40Db" as immediate stores, so the value is not greppable even
+# when it is there -- but the name it is written to is, and that proves the mute
+# path is compiled in at all.
+if ! grep -aq -- 'Lineout_PGAL_GAIN' "$CHK/vortex"; then
+	echo "the display in the ramdisk never names the line-out control -- the switch will pop" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The settle must stay short: it sits in the chime's route-off, which runs on the
+# UI thread. A long one would stall the frame that follows a flap.
+amp_ms=$(awk '$1=="const" && $2=="AMP_SETTLE_MS:" {gsub(";","",$5); print $5}' "$REPO/os/src/chime.rs" | head -1)
+if [ -z "$amp_ms" ] || [ "$amp_ms" -lt 10 ] || [ "$amp_ms" -gt 120 ]; then
+	echo "AMP_SETTLE_MS is '${amp_ms}' -- 10..120 ms is the range that settles the codec without stalling" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+#
+# The request was explicit -- "put the time into am pm i dont want military
+# time" -- and a build that quietly ships 21:41 again is worse than one that
+# fails here. The conversion must be in ONE place (both screens read it), the
+# hour must not be padded, and the AM/PM must actually be drawn: the string in
+# the binary proves the label, the source checks prove where the digits come
+# from.
+for lit in "AM" "PM"; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk cannot draw '$lit' -- the clock is still 24-hour" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+for sym in 'pub fn hour12' 'pub fn half_of_day' 'hour12(st.hour)' 'half_of_day(st.hour)'; do
+	if ! grep -q -- "$sym" "$REPO/os/src/ui.rs"; then
+		echo "ui.rs has lost $sym -- the home clock is not on a twelve-hour dial" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The cover screen takes the same conversion. If it goes back to `hour` the
+# outer clock reads 21:41 while the inner one reads 9:41.
+for sym in 'crate::ui::hour12(hour)' 'crate::ui::half_of_day(hour)'; do
+	if ! grep -q -- "$sym" "$REPO/os/src/sub.rs"; then
+		echo "sub.rs has lost $sym -- the cover clock is not on a twelve-hour dial" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# And the hour must not be zero padded back into shape: `fmt_pad2` on the hour
+# is exactly the "09:41" that reads as a 24-hour clock half the day.
+if grep -q 'fmt_pad2(st.hour' "$REPO/os/src/ui.rs"; then
+	echo "REGRESSION: clock_buf pads the hour again, so the dial looks 24-hour" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The suffix is drawn from the face metrics of the skin, not a constant: the
+# block face is 7 rows and the rounded one 10, so a hardcoded 7 would drop the
+# AM/PM off the bottom of the Liquid and Razr clocks.
+for sym in 'pub fn text_w' 'pub fn glyph_h' 'let sy = clock_y + gy * clock_s - gy * suffix_s;'; do
+	if ! grep -qF -- "$sym" "$REPO/os/src/ui.rs"; then
+		echo "ui.rs has lost $sym -- the AM/PM will not sit with the digits" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+# The measurement above is only meaningful if the hinge trace is still there to
+# compare it against: one EINT per gesture is what cleared the pad, and that
+# claim has to remain checkable on the handset.
+if ! grep -aq 'hall' "$REPO/kernel-patches/lid/vortex_lid.c"; then
+	echo "vortex_lid.c has lost the hall registration the trace hangs off" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- the sliding pages -----------------------------------------------------
+#
+# The slide is a drawing offset, not a composited snapshot. The two panes are
+# placed from one pager number, so check all of the plumbing by name: `XOFF` is
+# the state, `set_xoff` the only writer, and `slide_p_from`/`slide_p_to` the ends
+# of the current run.
+for sym in 'static mut XOFF' 'pub fn set_xoff' 'clock_off' 'menu_off' 'slide_p_from' 'slide_p_to' 'SLIDE_MS'; do
+	if ! grep -q "$sym" "$REPO/os/src/main.rs" "$REPO/os/src/ui.rs"; then
+		echo "the slide offset plumbing has lost $sym -- the page slide is missing" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The pager invariant: the two panes are placed from the SAME number, a screen
+# apart. If either offset is computed independently the clock and the menu drift
+# out of step and overlap mid-slide -- which is the "not overlay but side by
+# side" complaint, in source form.
+if ! grep -q 'let clock_off = -(p \* wpx / 256);' "$REPO/os/src/main.rs"; then
+	echo "main.rs: the clock offset is no longer derived from the pager position" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'let menu_off = wpx - (p \* wpx / 256);' "$REPO/os/src/main.rs"; then
+	echo "main.rs: the menu offset is no longer the clock's complement, so the panes can overlap" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The first attempt's whole-frame snapshot must not come back: sliding that
+# buffer is exactly what moved the background and the clock together.
+if grep -q 'SLIDE_A' "$REPO/os/src/main.rs"; then
+	echo "REGRESSION: SLIDE_A is back, so the slide composites a frame and moves the backdrop" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Neither pane may draw the status bar: the bar is fixed background, and drawing
+# it on a pane drags the corner time along with that pane.
+if grep -q 'draw_status_bar' <<< "$(sed -n '/^pub fn draw_clock/,/^}/p;/^pub fn draw_menu/,/^}/p' "$REPO/os/src/ui.rs")"; then
+	echo "REGRESSION: a HOME pane draws the status bar, so the clock in the corner will slide" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -q 'draw_status_bar(sc, st, skin);' "$REPO/os/src/ui.rs"; then
+	echo "ui.rs no longer draws a fixed status bar on HOME -- the bar will leave with a pane" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# Up/down must not page any more. This is the exact behaviour the request was
+# to stop using -- not to delete, which is why hpage still exists and OK/BACK
+# still move it.
+if ! grep -q 'PAGE-UP-DOWN-DISABLED' "$REPO/os/src/main.rs"; then
+	echo "main.rs: the up/down paging removal is gone, so check the gesture" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- carried forward from v387/v388 ---------------------------------------
+
+# The log cap: the marker literal only exists if cap_log() is compiled in.
+if ! grep -aq -- "--- truncated ---" "$FRESH"; then
+	echo "the init in the ramdisk cannot truncate a log -- MEM-01's cap is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The line buffer: the boot log line is now assembled and written once. There is
+# no literal to grep, so check the source for the buffer and its flush.
+if ! grep -q 'static mut LINE: \[u8; 1024\]' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost the one-write line buffer -- the syscall cut is missing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The audio re-assert: a 60 s deadline that did not exist before v390.
+if ! grep -q 'next_audio_idle' "$REPO/os/src/init.rs"; then
+	echo "init.rs has lost next_audio_idle -- the codec is left powered" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The frame pacing: the fast window is anchored to a painted frame, not process
+# start, and the loop sleeps to a boundary. Both names are new in v390.
+for sym in 'anim_from_ms' 'IDLE_STALL_MS' 'last_paint_ms' 'DRIFT_STEPS_PER_SEC' 'drift_acc'; do
+	if ! grep -q "$sym" "$REPO/os/src/main.rs"; then
+		echo "main.rs has lost $sym -- the orb frame pacing fix is missing" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The drift must not be a per-frame count again: one step per painted frame is
+# what made the orbit speed follow the throttle.
+if grep -q 'anim_div' "$REPO/os/src/main.rs"; then
+	echo "REGRESSION: anim_div is back, so the orbit speed follows the paint rate again" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The speed reduction has to live in ui.rs, where the orbit phase is computed. If
+# ORBIT_NUM/ORBIT_DEN is gone the drift is back to v387's "too fast".
+for sym in 'ORBIT_NUM' 'ORBIT_DEN'; do
+	if ! grep -q "$sym" "$REPO/os/src/ui.rs"; then
+		echo "ui.rs has lost $sym -- the orb travel per step is not scaled" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# And the two paint rates must stay the ones that were chosen for smoothness.
+if ! grep -q 'let anim_period: i64 = if anim_slow && !slide_active { 50 } else { 33 };' "$REPO/os/src/main.rs"; then
+	echo "the animated paint periods are not the reviewed 33/50 ms" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- carried-forward pins ---------------------------------------------------
+
+for lit in "idle auto armed" "lid wake: yes" "lid wake: NO" "suspend refused"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- standby is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for lit in "kept across reboots" "no writable nvdata" "/mnt/vendor/nvdata/vortex/idle-auto"; do
+	if ! grep -aq -- "$lit" "$FRESH"; then
+		echo "the init in the ramdisk has no '$lit' -- the nvdata marker is not in it" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if grep -aq -- "no /data to keep it in" "$FRESH"; then
+	echo "REGRESSION: the init still claims /data can hold the marker" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+if ! grep -aq -- "speech-param" "$FRESH" && ! grep -aq -- "loudspeaker" "$FRESH"; then
+	echo "the init in the ramdisk has no parameter-unit path" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+for lit in "INCOMING CALL" "MISSED CALL" "END CALL" "/chime/ring.wav" "/tmp/call-state"; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk has no '$lit'" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for lit in "SETTINGS" "BRIGHTNESS" "RINGTONE" "/chime/ringtones" "/data/local/tmp/vx-ringtone"; do
+	if ! grep -aq -- "$lit" "$CHK/vortex"; then
+		echo "the display in the ramdisk has no '$lit'" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for tone in continental bell marimba granvals beep; do
+	if ! grep -aq "chime/ringtones/$tone.wav" "$RD"; then
+		echo "the ramdisk has no $tone.wav" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+for tone in flip_open:c6d122831398b8ef0bac81b5fd2dc305 flip_close:4fd8dc5f8fdcc06e1085ccd42f8eb40a; do
+	f=${tone%%:*}
+	want=${tone##*:}
+	got=$(md5sum "$CHK/chime/$f.wav" 2>/dev/null | cut -d' ' -f1)
+	if [ "$got" != "$want" ]; then
+		echo "the ramdisk carries the wrong $f.wav ($got)" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+
+# The open sound must start on the gesture. The asset this replaced had its first
+# audible sample 410 ms in, which is why an open that was not held sounded like
+# nothing at all -- and why a quick open then close could be heard as two closes.
+# A pin on the file alone would not say that, so measure it: the first 30 ms must
+# already contain most of the peak.
+python3 - "$CHK/chime/flip_open.wav" <<'PY' || { rm -rf "$CHK"; exit 1; }
+import struct, sys
+
+d = open(sys.argv[1], "rb").read()
+pos, body, fmt = 12, None, None
+while pos + 8 <= len(d):
+    tag = d[pos:pos + 4]
+    size = struct.unpack("<I", d[pos + 4:pos + 8])[0]
+    if tag == b"fmt ":
+        fmt = d[pos + 8:pos + 8 + size]
+    elif tag == b"data":
+        body = d[pos + 8:pos + 8 + size]
+    pos += 8 + size + (size & 1)
+ch, rate = struct.unpack("<HI", fmt[2:8])
+n = len(body) // (ch * 2)
+vals = [abs(struct.unpack_from("<h", body, i * ch * 2)[0]) for i in range(n)]
+peak = max(vals)
+head = vals[: int(0.030 * rate)]
+if not head or max(head) < peak * 0.5:
+    sys.exit("flip_open.wav does not start on its attack -- the leading silence is back")
+PY
+
+# --- v396: the volume keys move the volume ----------------------------------
+#
+# The regression this guards against is the old behaviour coming back: a volume
+# key wired to the backlight. Both halves are checked, because either one alone
+# would pass while the phone still dims instead of turning down.
+if grep -q 'bright = (bright + 25).min(BRIGHT_MAX);' <<< "$(sed -n '/115 => {/,/^                            }/p' "$REPO/os/src/main.rs")"; then
+	echo "REGRESSION: VOL+ steps the backlight again, which is exactly what was reported" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+for sym in 'chime::volume()' 'chime::set_volume(vol)' 'VOL_OSD_MS'; do
+	if ! grep -qF -- "$sym" "$REPO/os/src/main.rs"; then
+		echo "main.rs has lost $sym -- the volume keys do not reach the volume" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# VOL- must be bound to BOTH 114 and the BTN_MISC 256 the handset actually sends,
+# or the down key is dead -- the defect the earlier build only fixed mid-call.
+if ! grep -q '114 | 256 => {' "$REPO/os/src/main.rs"; then
+	echo "main.rs: VOL- is no longer bound to 114 | 256 -- the down key does nothing" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+for sym in 'pub fn volume()' 'pub fn set_volume(v: i64)' 'VOLUME_MAX: i64 = 15' 'VOLUME_DEFAULT: i64 = VOLUME_MAX' '/data/local/tmp/vx-volume'; do
+	if ! grep -qF -- "$sym" "$REPO/os/src/chime.rs"; then
+		echo "chime.rs has lost $sym -- the level is not persisted" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+# The player has to scale, and it has to read the same file: a player that
+# ignores the level is a volume key that does nothing audible.
+for sym in 'static double volume_gain' 'static void apply_gain' '/data/local/tmp/vx-volume'; do
+	if ! grep -qF -- "$sym" "$REPO/tools/vxplay.c"; then
+		echo "vxplay.c has lost $sym -- the volume keys cannot change how loud the chime is" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -q 'apply_gain(data, data_len, volume_gain());' "$REPO/tools/vxplay.c"; then
+	echo "vxplay.c no longer applies the gain to the buffer -- the level is read and ignored" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+if ! grep -aq -- '/data/local/tmp/vx-volume' "$CHK/chime/vxplay"; then
+	echo "the player in the ramdisk does not name the volume file -- the keys are silent" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+# The OSD is drawn from the same number the player reads, not from a stray local.
+for sym in 'pub fn draw_vol_osd' 'b"VOL"' 'vol_show'; do
+	if ! grep -qF -- "$sym" "$REPO/os/src/ui.rs"; then
+		echo "ui.rs has lost $sym -- a volume step has no feedback and reads as a dead key" >&2
+		rm -rf "$CHK"
+		exit 1
+	fi
+done
+if ! grep -aq -- 'VOL' "$CHK/vortex"; then
+	echo "the display in the ramdisk cannot draw the volume bar" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+# --- v396: the amp default is the audible one -------------------------------
+
+if ! grep -q '_ => AMP_SPEAKER,' "$REPO/os/src/chime.rs"; then
+	echo "REGRESSION: the chime default amp is not the speaker -- v395 was silent, this would be too" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+
+rm -rf "$CHK"
+echo "ramdisk: carries the current init ($(stat -c%s "$FRESH") bytes)"
+
+python3 "$MK/mkbootimg.py" \
+	--kernel "$KERNEL" \
+	--ramdisk "$RD" \
+	--dtb "$DTB" \
+	--header_version 2 \
+	--os_version 11.0.0 --os_patch_level 2022-12 \
+	--cmdline "bootopt=64S3,32S1,32S1 buildvariant=userdebug" \
+	--base 0x40000000 \
+	--kernel_offset 0x00008000 \
+	--ramdisk_offset 0x05000000 \
+	--tags_offset 0x04000000 \
+	--dtb_offset 0x04000000 \
+	--pagesize 2048 \
+	--output "$OUT"
+
+echo "== $OUT"
+python3 - "$OUT" <<'PY'
+import sys
+p = sys.argv[1]
+d = open(p, 'rb').read()
+want = 25165824
+if len(d) < want:
+    d += b'\0' * (want - len(d))
+    open(p, 'wb').write(d)
+    print("padded to", len(d), "bytes")
+PY
+md5sum "$OUT"
+stat -c%s "$OUT"

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# v503: SMS receive reliability (+CMT=*** -> smscmt, AT+CPMS="MT","ME","ME" 50-slot ME
+# storage, AT+CSMS=1, CNMI fallback, 16 KiB PAGE, 256 B PDU raw), SMS send/fetch
+# serialization (SMS_BUSY/wait_sms_idle + block s2idle mid-send + wait_final setup),
+# boot SD<->nvdata /proc/mounts sync + timestamp-sorted merge, lid SMS wake AWAKE
+# ordering, UI SENDING... fetch guard, draw_thread 3-line backward viewport fitting,
+# and formatted-number digits_eq. Base: v498 (kernel.v489.img + dtb.v221.img). Does NOT flash.
+set -euo pipefail
+
+REPO=/mnt/c/Users/edu09/Documents/VortexOS
+MK=/root/aosp11/system/tools/mkbootimg
+KERNEL=$REPO/build/kernel.v489.img
+DTB=$REPO/build/dtb.v221.img
+RD=$REPO/build/ramdisk-v3.cpio
+OUT=$REPO/build/boot_A.v503.img
+FRESH=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-init
+FRESHFB=$REPO/os/target/armv7-unknown-linux-gnueabihf/release/vortex-fb
+
+for f in "$KERNEL" "$DTB" "$RD" "$FRESH" "$FRESHFB"; do
+	[ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+done
+
+k=$(md5sum "$KERNEL" | cut -d' ' -f1)
+if [ "$k" != "ac3c99734b5de592e7e282379c216dca" ]; then
+	echo "UNEXPECTED kernel: $KERNEL is $k" >&2
+	exit 1
+fi
+
+grep -q 'mod recents' "$REPO/os/src/main.rs" || { echo "main.rs: mod recents missing" >&2; exit 1; }
+grep -q 'matches_t9' "$REPO/os/src/contacts.rs" || { echo "contacts.rs: matches_t9 missing" >&2; exit 1; }
+grep -q 'draw_flashlight' "$REPO/os/src/ui.rs" || { echo "ui.rs: draw_flashlight missing" >&2; exit 1; }
+grep -q 'RFX_MSG_URC_RESPONSE_NEW_SMS_ON_SIM' "$REPO/os/src/init.rs" || { echo "init.rs: RFX_MSG_URC_RESPONSE_NEW_SMS_ON_SIM missing" >&2; exit 1; }
+grep -q 'EIMSCMT' "$REPO/os/src/init.rs" || { echo "init.rs: EIMSCMT missing" >&2; exit 1; }
+grep -q '\[EMOJI\]' "$REPO/os/src/init.rs" || { echo "init.rs: [EMOJI] tag missing" >&2; exit 1; }
+grep -q 'fn is_mounted' "$REPO/os/src/init.rs" || { echo "init.rs: is_mounted missing" >&2; exit 1; }
+grep -q 'fn wait_sms_idle' "$REPO/os/src/init.rs" || { echo "init.rs: wait_sms_idle missing" >&2; exit 1; }
+
+CHK=$(mktemp -d)
+( cd "$CHK" && cpio -idm --quiet < "$RD" ) || { echo "ramdisk will not extract" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/init" "$FRESH" || { echo "STALE RAMDISK: init differs (run tools/build-ramdisk.sh)" >&2; rm -rf "$CHK"; exit 1; }
+cmp -s "$CHK/vortex" "$FRESHFB" || { echo "STALE RAMDISK: vortex differs (run tools/build-ramdisk.sh)" >&2; rm -rf "$CHK"; exit 1; }
+file "$RD" | grep -q 'SVR4 with no CRC' || { echo "ramdisk is not newc (SVR4 no CRC)" >&2; rm -rf "$CHK"; exit 1; }
+if [ ! -x "$CHK/vxsuper" ]; then
+	echo "RAMDISK MISSING /vxsuper" >&2
+	rm -rf "$CHK"
+	exit 1
+fi
+rm -rf "$CHK"
+
+echo "ramdisk: $RD $(stat -c%s "$RD") bytes (init $(stat -c%s "$FRESH"), vortex $(stat -c%s "$FRESHFB"))"
+python3 "$MK/mkbootimg.py" \
+	--kernel "$KERNEL" \
+	--ramdisk "$RD" \
+	--dtb "$DTB" \
+	--header_version 2 \
+	--os_version 11.0.0 --os_patch_level 2022-12 \
+	--cmdline "bootopt=64S3,32S1,32S1 buildvariant=userdebug" \
+	--base 0x40000000 \
+	--kernel_offset 0x00008000 \
+	--ramdisk_offset 0x05000000 \
+	--tags_offset 0x04000000 \
+	--dtb_offset 0x04000000 \
+	--pagesize 2048 \
+	--output "$OUT"
+
+echo "== $OUT"
+python3 - "$OUT" <<'PY'
+import sys
+b = open(sys.argv[1], "rb").read()
+pad = 25165824
+if len(b) > pad:
+	raise SystemExit(f"too big: {len(b)} > {pad}")
+b += b"\x00" * (pad - len(b))
+open(sys.argv[1], "wb").write(b)
+print(f"padded to {len(b)} bytes")
+PY
+md5sum "$OUT"
+stat -c%s "$OUT"

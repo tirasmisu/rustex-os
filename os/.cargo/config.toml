@@ -5,6 +5,7 @@ target = "armv7-unknown-linux-gnueabihf"
 # No libc and no crt: raw syscalls only, so the binary runs on Android's
 # kernel without bionic or the NDK.
 rustflags = [
+    "-C", "target-cpu=cortex-a53",
     "-C", "linker=arm-linux-gnueabi-gcc",
     "-C", "link-arg=-nostdlib",
     "-C", "link-arg=-nostartfiles",

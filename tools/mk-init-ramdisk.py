@@ -130,7 +130,7 @@ def main():
     if args.chime:
         out += entry("chime", 0o040755, ino=9, nlink=2)
         for i, name in enumerate(("flip_open.wav", "flip_close.wav", "ring.wav",
-                                  "click.wav")):
+                                  "click.wav", "sms.wav", "ringback.wav")):
             path = os.path.join(args.chime, name)
             if not os.path.isfile(path):
                 sys.exit(f"missing chime asset: {path}")
@@ -139,19 +139,19 @@ def main():
         if args.player:
             player = open(args.player, "rb").read()
             check_static_elf(args.player, player)
-            out += entry("chime/vxplay", 0o100755, data=player, ino=13)
+            out += entry("chime/vxplay", 0o100755, data=player, ino=20)
         if args.route:
             rt = open(args.route, "rb").read()
             check_static_elf(args.route, rt)
-            out += entry("chime/vxroute", 0o100755, data=rt, ino=16)
+            out += entry("chime/vxroute", 0o100755, data=rt, ino=21)
         if args.cap:
             cap = open(args.cap, "rb").read()
             check_static_elf(args.cap, cap)
-            out += entry("chime/vxcap", 0o100755, data=cap, ino=15)
+            out += entry("chime/vxcap", 0o100755, data=cap, ino=22)
         if args.mix:
             mix = open(args.mix, "rb").read()
             check_static_elf(args.mix, mix)
-            out += entry("chime/vxmix", 0o100755, data=mix, ino=17)
+            out += entry("chime/vxmix", 0o100755, data=mix, ino=23)
         # The ringtone set. The UI lists this directory, so a tone missing from
         # the archive is a tone missing from the menu rather than a broken image
         # -- but it still has to ship, or the picker has exactly one entry.
@@ -167,7 +167,7 @@ def main():
     if args.vxsuper:
         blob = open(args.vxsuper, "rb").read()
         check_static_elf(args.vxsuper, blob)
-        out += entry("vxsuper", 0o100755, data=blob, ino=14)
+        out += entry("vxsuper", 0o100755, data=blob, ino=24)
     out += trailer()
 
     # Uncompressed by default, and that is not a style choice. This device's

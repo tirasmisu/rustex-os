@@ -14,6 +14,8 @@
 //!              CHARGING
 //! ```
 
+#![forbid(unsafe_code)]
+
 use crate::font;
 
 pub const W: usize = 128;
@@ -26,7 +28,7 @@ const GOOD: u16 = 0x07E0;
 const WARN: u16 = 0xFFE0;
 const BAD: u16 = 0xF800;
 
-static mut PIX: [u8; W * H * 2] = [0; W * H * 2];
+static PIX: crate::BssCell<[u8; W * H * 2]> = crate::BssCell::new([0; W * H * 2]);
 
 const MONTHS: [&[u8]; 12] = [
     b"JAN", b"FEB", b"MAR", b"APR", b"MAY", b"JUN", b"JUL", b"AUG", b"SEP",
@@ -40,9 +42,7 @@ pub struct Lid {
 
 impl Lid {
     pub fn open() -> Lid {
-        let fd = unsafe {
-            crate::open(b"/dev/vortex_subfb\0", crate::O_RDWR | crate::O_CLOEXEC)
-        };
+        let fd = crate::open(b"/dev/vortex_subfb\0", crate::O_RDWR | crate::O_CLOEXEC);
         Lid { fd }
     }
 
@@ -54,10 +54,8 @@ impl Lid {
         if self.fd < 0 {
             return;
         }
-        let buf = unsafe { &*core::ptr::addr_of!(PIX) };
-        unsafe {
-            crate::write_fd(self.fd, buf);
-        }
+        let buf = PIX.borrow();
+        crate::write_fd(self.fd, &*buf);
     }
 
     /// Paint the panel black.
@@ -73,18 +71,16 @@ impl Lid {
     /// Display-off plus backlight low, from the driver. Returns false when the
     /// attribute is missing, so the caller can fall back to [`Lid::blank`].
     pub fn sleep(&self, off: bool) -> bool {
-        let fd = unsafe {
-            crate::open(b"/sys/devices/platform/serial_lcm@0/blank\0",
-                        crate::O_RDWR | crate::O_CLOEXEC)
-        };
+        let fd = crate::open(
+            b"/sys/devices/platform/serial_lcm@0/blank\0",
+            crate::O_RDWR | crate::O_CLOEXEC,
+        );
         if fd < 0 {
             return false;
         }
         let b = [if off { b'1' } else { b'0' }];
-        let n = unsafe { crate::write_fd(fd, &b) };
-        unsafe {
-            crate::close(fd);
-        }
+        let n = crate::write_fd(fd, &b);
+        crate::close(fd);
         n == 1
     }
 }
@@ -95,11 +91,10 @@ fn pixel(x: usize, y: usize, c: u16) {
     if x >= W || y >= H {
         return;
     }
-    unsafe {
-        let i = (y * W + x) * 2;
-        PIX[i] = (c >> 8) as u8;
-        PIX[i + 1] = (c & 0xff) as u8;
-    }
+    let i = (y * W + x) * 2;
+    let mut pix = PIX.borrow_mut();
+    pix[i] = (c >> 8) as u8;
+    pix[i + 1] = (c & 0xff) as u8;
 }
 
 fn fill(c: u16) {
@@ -238,12 +233,24 @@ pub fn render(hour: u64, min: u64, month: i64, day: i64, weekday: i64,
     ringer_icon(58, 10, ringer);
 
     // Battery percentage, right-aligned under the icon.
-    let mut pct = [b' ', b' ', b' ', b'%'];
-    let d = digits2(batt.clamp(0, 99).max(0) as u64);
-    pct[0] = d[0];
-    pct[1] = d[1];
-    let pw = font::text_width(&pct, 1);
-    text(W - pw - 2, 23, &pct, 1, if batt <= 15 { BAD } else { DIM });
+    let mut pct_buf = [0u8; 4];
+    let pct: &[u8] = if batt >= 100 {
+        b"100%"
+    } else {
+        let d = digits2(batt.clamp(0, 99) as u64);
+        if batt >= 10 {
+            pct_buf[0] = d[0];
+            pct_buf[1] = d[1];
+            pct_buf[2] = b'%';
+            &pct_buf[..3]
+        } else {
+            pct_buf[0] = d[1];
+            pct_buf[1] = b'%';
+            &pct_buf[..2]
+        }
+    };
+    let pw = font::text_width(pct, 1);
+    text(W - pw - 2, 23, pct, 1, if batt <= 15 { BAD } else { DIM });
 
     // The clock, as large as the panel allows, on a twelve-hour dial.
     let h12 = crate::ui::hour12(hour);

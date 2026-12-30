@@ -268,6 +268,34 @@ def write_wav(path, buf):
     return os.path.getsize(path)
 
 
+def write_ringback_wav(path):
+    """Standard North American outgoing ringback: 440 Hz + 480 Hz pure dual
+    sine, 2.00 s, smooth 15 ms fade-in / 20 ms fade-out, warm 0.22 peak so it
+    sounds natural inside the earpiece."""
+    dur = 2.00
+    n = int(dur * RATE)
+    w1 = 2.0 * math.pi * 440.0 / RATE
+    w2 = 2.0 * math.pi * 480.0 / RATE
+    fin = int(0.015 * RATE)
+    fout = int(0.020 * RATE)
+    pcm = bytearray()
+    for i in range(n):
+        env = 1.0
+        if i < fin:
+            env = i / fin
+        elif n - 1 - i < fout:
+            env = (n - 1 - i) / fout
+        v = 0.5 * (math.sin(w1 * i) + math.sin(w2 * i)) * 0.22 * env
+        s = int(round(max(-1.0, min(1.0, v)) * 32767))
+        pcm += struct.pack("<hh", s, s)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(CHANNELS)
+        w.setsampwidth(2)
+        w.setframerate(RATE)
+        w.writeframes(bytes(pcm))
+    return os.path.getsize(path)
+
+
 def main():
     os.makedirs(SET, exist_ok=True)
     made = {}
@@ -286,8 +314,12 @@ def main():
         d.write(s.read())
     print(f"  {'ring.wav':16s} default (copy of continental.wav), "
           f"{os.path.getsize(dst):,} bytes")
-    total = sum(made.values()) + os.path.getsize(dst)
-    print(f"ringtone set: {len(TONES)} tones + ring.wav, {total:,} bytes")
+    rb = os.path.join(OUT, "ringback.wav")
+    rb_size = write_ringback_wav(rb)
+    print(f"  {'ringback.wav':16s} {RATE} Hz {CHANNELS} ch "
+          f"{rb_size:,} bytes (440+480 Hz)")
+    total = sum(made.values()) + os.path.getsize(dst) + rb_size
+    print(f"ringtone set: {len(TONES)} tones + ring.wav + ringback.wav, {total:,} bytes")
 
 
 if __name__ == "__main__":

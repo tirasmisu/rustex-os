@@ -7,18 +7,20 @@
 //! Nothing here may call a syscall. The three places that touch files are
 //! gated on `target_os = "linux"`.
 
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use crate::font;
 use crate::font_soft;
 
 /// Seed for the disc field when /dev/urandom is not available (the emulator).
-pub static mut SEED_EXTRA: u32 = 0x9E37_79B9;
+pub static SEED_EXTRA: AtomicU32 = AtomicU32::new(0x9E37_79B9);
 
 #[cfg(target_os = "linux")]
 fn urandom_u32() -> Option<u32> {
     let mut buf = [0u8; 4];
-    unsafe {
+    {
         let fd = crate::open(b"/dev/urandom\0", crate::O_RDONLY | crate::O_CLOEXEC);
         if fd < 0 {
             return None;
@@ -34,7 +36,7 @@ fn urandom_u32() -> Option<u32> {
 
 #[cfg(not(target_os = "linux"))]
 fn urandom_u32() -> Option<u32> {
-    unsafe { Some(SEED_EXTRA) }
+    Some(SEED_EXTRA.load(Ordering::Relaxed))
 }
 
 #[cfg(target_os = "linux")]
@@ -60,28 +62,28 @@ pub fn ui_now_ms() -> i64 {
 /// moves the backdrop too, which is why the first attempt at this looked like
 /// the orbs themselves were sliding. Shifting what is drawn, instead of what was
 /// already drawn, keeps the background still by construction.
-static mut XOFF: i32 = 0;
+static XOFF: AtomicI32 = AtomicI32::new(0);
 
 /// Set the drawing offset used while a page is sliding. 0 restores normal
 /// drawing and must be restored before anything else is drawn.
 pub fn set_xoff(v: i32) {
-    unsafe { XOFF = v };
+    { XOFF.store(v, Ordering::Relaxed); }
 }
 
-pub struct Screen {
-    pub fb: *mut u8,
-    pub stride: usize,
+pub struct Screen<'a> {
+    pub fb: &'a [core::cell::Cell<u32>],
+    pub stride_px: usize,
     pub w: usize,
     pub h: usize,
 }
 
-impl Screen {
+impl Screen<'_> {
     pub fn clear(&self, color: u32) {
-        unsafe {
-            for y in 0..self.h {
-                let row = self.fb.add(y * self.stride) as *mut u32;
+        for y in 0..self.h {
+            let row = y * self.stride_px;
+            if row + self.w <= self.fb.len() {
                 for x in 0..self.w {
-                    *row.add(x) = color;
+                    self.fb[row + x].set(color);
                 }
             }
         }
@@ -92,7 +94,7 @@ impl Screen {
         // every primitive (text, glass, rows) slides with one switch and none of
         // them has to know a slide is happening. The clamp is the clip: a pane
         // half off the edge simply loses the part that is outside.
-        let off = unsafe { XOFF };
+        let off = { XOFF.load(Ordering::Relaxed) };
         let mut x0 = x as i32 + off;
         let mut x1 = x0 + w as i32;
         if x0 < 0 {
@@ -105,11 +107,11 @@ impl Screen {
             return;
         }
         let (x0, x1) = (x0 as usize, x1 as usize);
-        unsafe {
-            for yy in y..(y + h).min(self.h) {
-                let row = self.fb.add(yy * self.stride) as *mut u32;
+        for yy in y..(y + h).min(self.h) {
+            let row = yy * self.stride_px;
+            if row + x1 <= self.fb.len() {
                 for xx in x0..x1 {
-                    *row.add(xx) = color;
+                    self.fb[row + xx].set(color);
                 }
             }
         }
@@ -203,36 +205,36 @@ impl Screen {
         if self.w == 0 || self.h == 0 {
             return 0;
         }
-        let x = (x + unsafe { XOFF }).clamp(0, self.w as i32 - 1) as usize;
+        let x = (x + { XOFF.load(Ordering::Relaxed) }).clamp(0, self.w as i32 - 1) as usize;
         let y = y.clamp(0, self.h as i32 - 1) as usize;
-        unsafe {
-            let row = self.fb.add(y * self.stride) as *const u32;
-            *row.add(x)
+        let idx = y * self.stride_px + x;
+        if idx < self.fb.len() {
+            self.fb[idx].get()
+        } else {
+            0
         }
     }
 
     pub fn put_px(&self, x: usize, y: usize, color: u32) {
-        let px = x as i32 + unsafe { XOFF };
+        let px = x as i32 + { XOFF.load(Ordering::Relaxed) };
         if px < 0 || px >= self.w as i32 || y >= self.h {
             return;
         }
-        let x = px as usize;
-        unsafe {
-            let row = self.fb.add(y * self.stride) as *mut u32;
-            *row.add(x) = color;
+        let idx = y * self.stride_px + px as usize;
+        if idx < self.fb.len() {
+            self.fb[idx].set(color);
         }
     }
 
     pub fn blend(&self, x: usize, y: usize, color: u32, a: i32) {
-        let px = x as i32 + unsafe { XOFF };
+        let px = x as i32 + { XOFF.load(Ordering::Relaxed) };
         if px < 0 || px >= self.w as i32 || y >= self.h || a <= 0 {
             return;
         }
-        let x = px as usize;
-        unsafe {
-            let row = self.fb.add(y * self.stride) as *mut u32;
-            let dst = *row.add(x);
-            *row.add(x) = mix(dst, color, a.min(256));
+        let idx = y * self.stride_px + px as usize;
+        if idx < self.fb.len() {
+            let dst = self.fb[idx].get();
+            self.fb[idx].set(mix(dst, color, a.min(256)));
         }
     }
 
@@ -245,12 +247,11 @@ impl Screen {
         // The backdrop itself never slides, but a pane drawn with an offset must
         // sample the backdrop where it is being drawn, not where the panel was
         // before the slide, or the glass would refract the wrong part of it.
-        let x = (x + unsafe { XOFF }).clamp(0, self.w as i32 - 1) as usize;
+        let x = (x + { XOFF.load(Ordering::Relaxed) }).clamp(0, self.w as i32 - 1) as usize;
         let y = y.clamp(0, self.h as i32 - 1) as usize;
-        unsafe {
-            let p = core::ptr::addr_of!(UNDER) as *const u32;
-            *p.add(y * self.w + x)
-        }
+        let idx = y * self.w + x;
+        let under = UNDER.borrow();
+        if idx < under.len() { under[idx] } else { 0 }
     }
 
     /// Discs are a competitive field on their own layer.
@@ -260,40 +261,36 @@ impl Screen {
         if w <= 0 || h <= 0 || self.w > 256 || self.h > 320 {
             return;
         }
-        unsafe {
-            let base = core::ptr::addr_of_mut!(UNDER) as *mut u32;
+        let mut under = UNDER.borrow_mut();
 
-            // Reusing the cached layer is the single biggest power saving in
-            // this program. Rebuilding it means a full-screen blob paint plus a
-            // whole-screen convolution, and when the blobs have not moved the
-            // result is pixel-identical: the same work for the same answer. On
-            // a static screen that waste was running ~30 times a second, which
-            // is enough CPU to push this SoC past what a USB port can supply.
-            if BACKDROP_STATIC && BACKDROP_VALID {
-                for y in 0..self.h {
-                    let src = base.add(y * self.w);
-                    let dst = self.fb.add(y * self.stride) as *mut u32;
-                    // One row copy, not a pixel loop. The backdrop is the
-                    // whole frame, and a scalar copy here showed up as hitching.
-                    core::ptr::copy_nonoverlapping(src, dst, self.w);
-                }
-                return;
-            }
-
-            paint_blobs(base as *mut u8, self.w * 4, w, h);
-            // The discs are drawn on a 4-pixel lattice and interpolated inside
-            // each tile, so their rims read soft. One unsharp pass over the
-            // layer puts the edge back without touching the slow gradients.
-            // Alternate frames: half the cost, and the eye cannot see the beat.
-            SHARP_TICK = SHARP_TICK.wrapping_add(1);
-            if SHARP_TICK & 1 == 0 {
-                sharpen_under(w, h, 44);
-            }
-            BACKDROP_VALID = true;
+        // Reusing the cached layer is the single biggest power saving in
+        // this program. Rebuilding it means a full-screen blob paint plus a
+        // whole-screen convolution, and when the blobs have not moved the
+        // result is pixel-identical: the same work for the same answer. On
+        // a static screen that waste was running ~30 times a second, which
+        // is enough CPU to push this SoC past what a USB port can supply.
+        if BACKDROP_STATIC.load(Ordering::Relaxed) && BACKDROP_VALID.load(Ordering::Relaxed) {
             for y in 0..self.h {
-                let src = base.add(y * self.w);
-                let dst = self.fb.add(y * self.stride) as *mut u32;
-                core::ptr::copy_nonoverlapping(src, dst, self.w);
+                let s0 = y * self.w;
+                let d0 = y * self.stride_px;
+                if s0 + self.w <= under.len() && d0 + self.w <= self.fb.len() {
+                    for x in 0..self.w {
+                        self.fb[d0 + x].set(under[s0 + x]);
+                    }
+                }
+            }
+            return;
+        }
+
+        paint_blobs(&mut *under, self.w, w, h);
+        BACKDROP_VALID.store(true, Ordering::Relaxed);
+        for y in 0..self.h {
+            let s0 = y * self.w;
+            let d0 = y * self.stride_px;
+            if s0 + self.w <= under.len() && d0 + self.w <= self.fb.len() {
+                for x in 0..self.w {
+                    self.fb[d0 + x].set(under[s0 + x]);
+                }
             }
         }
     }
@@ -338,12 +335,23 @@ impl Screen {
         let sy_min = (y as i32 + 1) << 4;
         let sx_max = (x as i32 + wi - 2).max(x as i32 + 1) << 4;
         let sy_max = (y as i32 + hi - 2).max(y as i32 + 1) << 4;
+        let interior_alpha = if lit { 18 } else { 10 };
         for ly in 0..hi {
             for lx in 0..wi {
                 let cx = lx - hx;
                 let cy = ly - hy;
                 let qx = cx.abs() - bx;
                 let qy = cy.abs() - by;
+                let ax = x as i32 + lx;
+                let ay = y as i32 + ly;
+                if qx <= 0 && qy <= 0 {
+                    let inward = r - qx.max(qy);
+                    if inward >= rim {
+                        let body = mix(self.under_px(ax, ay), 0x00F6F8FF, interior_alpha);
+                        self.put_px(ax as usize, ay as usize, body);
+                        continue;
+                    }
+                }
                 let ox = qx.max(0);
                 let oy = qy.max(0);
                 let outside = isqrt(ox * ox + oy * oy);
@@ -361,10 +369,8 @@ impl Screen {
                 } else {
                     (0, sgn_y * 256)
                 };
-                let ax = x as i32 + lx;
-                let ay = y as i32 + ly;
                 let mut body = if inward >= rim {
-                    mix(self.under_px(ax, ay), 0x00F6F8FF, if lit { 18 } else { 10 })
+                    mix(self.under_px(ax, ay), 0x00F6F8FF, interior_alpha)
                 } else {
                     let t = rim - inward;
                     let bend = t * t * 2 / (rim * rim);
@@ -424,17 +430,25 @@ impl Screen {
         let hi = h as i32;
         let r = (radius as i32).min(wi / 2).min(hi / 2);
         for ly in 0..hi {
+            let ay = y as i32 + ly;
+            let row_mid = ly >= 2 && ly < hi - 2;
             for lx in 0..wi {
+                let ax = x as i32 + lx;
+                if row_mid && lx >= r && lx < wi - r {
+                    let body = mix(self.under_px(ax, ay), tint, amount);
+                    self.put_px(ax as usize, ay as usize, body);
+                    continue;
+                }
                 if !inside_round(lx, ly, wi, hi, r) {
                     continue;
                 }
-                let src = self.under_px(x as i32 + lx, y as i32 + ly);
+                let src = self.under_px(ax, ay);
                 let mut body = mix(src, tint, amount);
                 let depth = edge_depth(lx, ly, wi, hi, r);
                 if depth <= 1 {
                     body = mix(body, edge, if depth == 0 { edge_a } else { edge_a / 3 });
                 }
-                self.put_px(x + lx as usize, y + ly as usize, body);
+                self.put_px(ax as usize, ay as usize, body);
             }
         }
     }
@@ -480,15 +494,13 @@ impl Screen {
 }
 
 // ----------------------------------------------------------------------
+#[inline(always)]
 pub fn mix(a: u32, b: u32, t: i32) -> u32 {
-    let t = t.clamp(0, 256);
+    let t = t.clamp(0, 256) as u32;
     let inv = 256 - t;
-    let ch = |shift: u32| -> u32 {
-        let ca = ((a >> shift) & 0xFF) as i32;
-        let cb = ((b >> shift) & 0xFF) as i32;
-        ((ca * inv + cb * t) >> 8) as u32
-    };
-    (ch(16) << 16) | (ch(8) << 8) | ch(0)
+    let rb = (((a & 0x00FF_00FF) * inv + (b & 0x00FF_00FF) * t) >> 8) & 0x00FF_00FF;
+    let g = (((a & 0x0000_FF00) >> 8) * inv + ((b & 0x0000_FF00) >> 8) * t) & 0x0000_FF00;
+    rb | g
 }
 
 /// One jello disc. Position is in 256ths of a pixel. `share` is its portion of
@@ -525,16 +537,16 @@ pub struct Blob {
 }
 
 pub const BLOB_N: usize = 7;
-pub static mut BLOB_COUNT: usize = 7;
+pub static BLOB_COUNT: AtomicUsize = AtomicUsize::new(7);
 
 pub fn nb() -> usize {
-    unsafe { BLOB_COUNT.clamp(1, BLOB_N) }
+    BLOB_COUNT.load(Ordering::Relaxed).clamp(1, BLOB_N)
 }
 pub const BLOB_PAL: [u32; 8] = [
     0x00FF4A3A, 0x00FF9A2A, 0x00FFE14A, 0x0032D06A, 0x0028C8E0, 0x003A6AFF, 0x00A040F0, 0x00FF4A9A,
 ];
 
-pub static mut BLOBS: [Blob; BLOB_N] = [Blob {
+static BLOBS: crate::BssCell<[Blob; BLOB_N]> = crate::BssCell::new([Blob {
     x: 0,
     y: 0,
     vx: 0,
@@ -560,20 +572,20 @@ pub static mut BLOBS: [Blob; BLOB_N] = [Blob {
     squeeze: 0,
     ca: 0x003A6AFF,
     cb: 0x0028C8E0,
-}; BLOB_N];
-pub static mut BLOBS_READY: bool = false;
-pub static mut RNG: u32 = 1;
+}; BLOB_N]);
+pub static BLOBS_READY: AtomicBool = AtomicBool::new(false);
+pub static RNG: AtomicU32 = AtomicU32::new(1);
 
 pub fn rnd() -> u32 {
-    unsafe {
-        let mut x = RNG;
+    {
+        let mut x = RNG.load(Ordering::Relaxed);
         x ^= x << 13;
         x ^= x >> 17;
         x ^= x << 5;
         if x == 0 {
             x = 0x6E8D_12A3;
         }
-        RNG = x;
+        RNG.store(x, Ordering::Relaxed);
         x
     }
 }
@@ -673,11 +685,11 @@ pub fn pick_target(w: i32, h: i32, x: i32, y: i32) -> (i32, i32) {
 }
 
 pub fn load_blobs() -> [Blob; BLOB_N] {
-    unsafe { BLOBS }
+    *BLOBS.borrow()
 }
 
 pub fn store_blobs(v: [Blob; BLOB_N]) {
-    unsafe { BLOBS = v; }
+    *BLOBS.borrow_mut() = v;
 }
 
 pub fn seed_rng() {
@@ -688,16 +700,16 @@ pub fn seed_rng() {
             s = 1;
         }
     }
-    unsafe {
-        RNG = s;
+    {
+        RNG.store(s, Ordering::Relaxed);
     }
 }
 
 pub fn seed_blobs(w: i32, h: i32) {
     seed_rng();
     let n = 7;
-    unsafe {
-        BLOB_COUNT = n;
+    {
+        BLOB_COUNT.store(n, Ordering::Relaxed);
     }
     let shares = random_shares(n);
     let mut used = [false; 8];
@@ -767,10 +779,10 @@ pub fn seed_blobs(w: i32, h: i32) {
         packed[i].wander = 48 + (rnd() % 40) as i32;
     }
     store_blobs(packed);
-    unsafe {
-        BLOBS_READY = true;
+    {
+        BLOBS_READY.store(true, Ordering::Relaxed);
     }
-    apply_look(unsafe { LOOK_I });
+    apply_look(LOOK_I.load(Ordering::Relaxed));
 }
 
 /// One sphere. `inv_r2` is (256 << 16) / r², so the falloff is integer-only.
@@ -793,34 +805,48 @@ pub struct Spill {
 
 pub const FIELD_GW: usize = 65;
 pub const FIELD_GH: usize = 81;
-pub static mut FIELD_NET: [i16; FIELD_GW * FIELD_GH] = [0; FIELD_GW * FIELD_GH];
-pub static mut FIELD_ID: [i8; FIELD_GW * FIELD_GH] = [0; FIELD_GW * FIELD_GH];
+static FIELD_NET: crate::BssCell<[i16; FIELD_GW * FIELD_GH]> =
+    crate::BssCell::new([0; FIELD_GW * FIELD_GH]);
+static FIELD_ID: crate::BssCell<[i8; FIELD_GW * FIELD_GH]> =
+    crate::BssCell::new([0; FIELD_GW * FIELD_GH]);
 /// Coarse cells each disc owned last frame. The equalizer reads this.
-pub static mut LAST_AREA: [i32; BLOB_N] = [690, 720, 680, 710, 670, 700, 680];
+static LAST_AREA: crate::BssCell<[i32; BLOB_N]> =
+    crate::BssCell::new([690, 720, 680, 710, 670, 700, 680]);
 pub const TARGET_AREA: [i32; BLOB_N] = [690, 720, 680, 710, 670, 700, 680];
 
-pub static mut UNDER: [u32; 256 * 320] = [0; 256 * 320];
+static UNDER: crate::BssCell<[u32; 256 * 320]> = crate::BssCell::new([0; 256 * 320]);
 
 /// Counts backdrop frames so the unsharp pass can run on alternate ones.
-pub static mut SHARP_TICK: u32 = 0;
+pub static SHARP_TICK: AtomicU32 = AtomicU32::new(0);
 
 /// When true, the backdrop is reused instead of rebuilt. Set by the main loop on
 /// frames where the blobs have not moved, because rebuilding a pixel-identical
 /// layer every frame is the difference between charging and draining here.
-static mut BACKDROP_STATIC: bool = false;
+static BACKDROP_STATIC: AtomicBool = AtomicBool::new(false);
+static CALM_MOTION: AtomicBool = AtomicBool::new(false);
+
+pub fn set_calm_motion(calm: bool) {
+    {
+        CALM_MOTION.store(calm, Ordering::Relaxed);
+    }
+}
+
+pub fn calm_motion() -> bool {
+    CALM_MOTION.load(Ordering::Relaxed)
+}
 
 /// Whether UNDER currently holds a painted backdrop.
-static mut BACKDROP_VALID: bool = false;
+static BACKDROP_VALID: AtomicBool = AtomicBool::new(false);
 
 /// Tell the backdrop painter that the blobs are not moving this frame.
 pub fn set_backdrop_static(on: bool) {
-    unsafe { BACKDROP_STATIC = on };
+    { BACKDROP_STATIC.store(on, Ordering::Relaxed); }
 }
 
 /// Invalidate the cached backdrop. Needed after anything that changes the blob
 /// set itself, such as a skin change, so a stale layer is not reused.
 pub fn invalidate_backdrop() {
-    unsafe { BACKDROP_VALID = false };
+    { BACKDROP_VALID.store(false, Ordering::Relaxed); }
 }
 
 /// Unsharp the disc layer. `k` is in 1/256: 44 is a light touch, 90 is a
@@ -835,37 +861,35 @@ pub fn sharpen_under(w: i32, h: i32, k: i32) {
     let mut prev = [0u32; 256];
     let mut cur = [0u32; 256];
     let mut nxt = [0u32; 256];
-    unsafe {
-        let u = core::ptr::addr_of_mut!(UNDER) as *mut u32;
+    let mut u = UNDER.borrow_mut();
+    for x in 0..wi {
+        prev[x] = u[x];
+        cur[x] = u[wi + x];
+    }
+    for y in 1..hi - 1 {
         for x in 0..wi {
-            prev[x] = *u.add(x);
-            cur[x] = *u.add(wi + x);
+            nxt[x] = u[(y + 1) * wi + x];
         }
-        for y in 1..hi - 1 {
-            for x in 0..wi {
-                nxt[x] = *u.add((y + 1) * wi + x);
+        for x in 0..wi {
+            let c = cur[x];
+            let l = if x > 0 { cur[x - 1] } else { c };
+            let r = if x + 1 < wi { cur[x + 1] } else { c };
+            let mut out = 0u32;
+            for shift in [16u32, 8, 0] {
+                let cc = ((c >> shift) & 0xFF) as i32;
+                let ll = ((l >> shift) & 0xFF) as i32;
+                let rr = ((r >> shift) & 0xFF) as i32;
+                let uu = ((prev[x] >> shift) & 0xFF) as i32;
+                let dd = ((nxt[x] >> shift) & 0xFF) as i32;
+                // 4-neighbour Laplacian, scaled into the pixel's own range.
+                let lap = (4 * cc - ll - rr - uu - dd) * k / 256;
+                let v = (cc + lap).clamp(0, 255) as u32;
+                out |= v << shift;
             }
-            for x in 0..wi {
-                let c = cur[x];
-                let l = if x > 0 { cur[x - 1] } else { c };
-                let r = if x + 1 < wi { cur[x + 1] } else { c };
-                let mut out = 0u32;
-                for shift in [16u32, 8, 0] {
-                    let cc = ((c >> shift) & 0xFF) as i32;
-                    let ll = ((l >> shift) & 0xFF) as i32;
-                    let rr = ((r >> shift) & 0xFF) as i32;
-                    let uu = ((prev[x] >> shift) & 0xFF) as i32;
-                    let dd = ((nxt[x] >> shift) & 0xFF) as i32;
-                    // 4-neighbour Laplacian, scaled into the pixel's own range.
-                    let lap = (4 * cc - ll - rr - uu - dd) * k / 256;
-                    let v = (cc + lap).clamp(0, 255) as u32;
-                    out |= v << shift;
-                }
-                *u.add(y * wi + x) = out;
-            }
-            prev = cur;
-            cur = nxt;
+            u[y * wi + x] = out;
         }
+        prev = cur;
+        cur = nxt;
     }
 }
 
@@ -931,13 +955,21 @@ pub fn spill_at(spills: &[Spill], n: usize, x: i32, y: i32, w: i32, h: i32) -> F
     let mut third_f = 0i32;
     for i in 0..n {
         let l = &spills[i].a;
-        let dx = ((x - l.x) * l.sx) >> 7;
-        let dy = ((y - l.y) * l.sy) >> 7;
+        let adx = (x - l.x).abs();
+        if adx >= 170 {
+            continue;
+        }
+        let ady = (y - l.y).abs();
+        if ady >= 170 {
+            continue;
+        }
+        let dx = (adx * l.sx) >> 7;
+        let dy = (ady * l.sy) >> 7;
         let d2 = dx * dx + dy * dy;
         if l.r2 <= 1 || d2 >= l.r2 {
             continue;
         }
-        let f = 256 - (((d2 as i64) * (l.inv_r2 as i64)) >> 16) as i32;
+        let f = 256 - (((d2 as u32) * (l.inv_r2 as u32)) >> 16) as i32;
         if f <= 0 {
             continue;
         }
@@ -972,7 +1004,7 @@ pub fn spill_at(spills: &[Spill], n: usize, x: i32, y: i32, w: i32, h: i32) -> F
         third_f = wy;
     }
     let fillet = (K_CORNER - (second_f - third_f)).max(0);
-    let runner = second_f + (fillet * fillet) / (4 * K_CORNER);
+    let runner = second_f + ((fillet * fillet) * 390 >> 16);
     let seam = best_f - runner - SEAM_GAP;
     let outer = best_f - T_OUTER;
     FieldHit {
@@ -1067,37 +1099,36 @@ pub const LOOKS: [Look; 5] = [
     },
 ];
 
-pub static mut LOOK_I: usize = 0;
-pub static mut LOOK_BG: u32 = rgb(6, 12, 22);
-pub static mut LOOK_RIM: u32 = rgb(210, 245, 255);
+pub static LOOK_I: AtomicUsize = AtomicUsize::new(0);
+pub static LOOK_BG: AtomicU32 = AtomicU32::new(rgb(6, 12, 22));
+pub static LOOK_RIM: AtomicU32 = AtomicU32::new(rgb(210, 245, 255));
 
 pub fn look_bg() -> u32 {
-    unsafe { LOOK_BG }
+    LOOK_BG.load(Ordering::Relaxed)
 }
 
 pub fn look_rim() -> u32 {
-    unsafe { LOOK_RIM }
+    LOOK_RIM.load(Ordering::Relaxed)
 }
 
 /// Recolors the seven discs and the backdrop. Positions and motion stay.
 pub fn apply_look(idx: usize) {
     let idx = idx % LOOKS.len();
     let look = &LOOKS[idx];
-    unsafe {
-        LOOK_I = idx;
-        LOOK_BG = look.bg;
-        LOOK_RIM = look.rim;
-        if BLOBS_READY {
-            for i in 0..BLOB_N {
-                BLOBS[i].ca = look.blobs[i];
-                BLOBS[i].cb = look.blobs[i];
-                BLOBS[i].ink = look.blobs[i];
-            }
-            // The colours just changed, so any cached backdrop is the old
-            // palette. Without this the new look would not appear until the
-            // blobs happened to move.
-            BACKDROP_VALID = false;
+    LOOK_I.store(idx, Ordering::Relaxed);
+    LOOK_BG.store(look.bg, Ordering::Relaxed);
+    LOOK_RIM.store(look.rim, Ordering::Relaxed);
+    if BLOBS_READY.load(Ordering::Relaxed) {
+        let mut blobs = BLOBS.borrow_mut();
+        for i in 0..BLOB_N {
+            blobs[i].ca = look.blobs[i];
+            blobs[i].cb = look.blobs[i];
+            blobs[i].ink = look.blobs[i];
         }
+        // The colours just changed, so any cached backdrop is the old
+        // palette. Without this the new look would not appear until the
+        // blobs happened to move.
+        BACKDROP_VALID.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1114,7 +1145,7 @@ fn read_setting(_path: &[u8], _buf: &mut [u8]) -> usize {
 
 #[cfg(target_os = "linux")]
 fn write_setting(path: &[u8], bytes: &[u8]) {
-    unsafe {
+    {
         let fd = crate::open(
             path,
             crate::O_WRONLY | crate::O_CREAT | crate::O_TRUNC | crate::O_CLOEXEC,
@@ -1216,7 +1247,19 @@ pub fn snap_lobe(x: i32, y: i32, r: i32, sx: i32, sy: i32) -> LobeSnap {
 /// One sphere per disc. Solid tiles shade by interpolating the corner
 /// thickness. Only a seam tile walks its pixels. The coarse grid also
 /// counts how much of the screen each disc owns.
-pub fn paint_blobs(fb: *mut u8, stride: usize, w: i32, h: i32) {
+struct RampStore {
+    cache: [[u32; 128]; BLOB_N],
+    key: [(u32, u32, u32); BLOB_N],
+    ready: [bool; BLOB_N],
+}
+
+static RAMP: crate::BssCell<RampStore> = crate::BssCell::new(RampStore {
+    cache: [[0; 128]; BLOB_N],
+    key: [(0, 0, 0); BLOB_N],
+    ready: [false; BLOB_N],
+});
+
+fn paint_blobs(fb: &mut [u32], stride_px: usize, w: i32, h: i32) {
     let n = nb();
     let base = look_bg();
     let rim = look_rim();
@@ -1231,97 +1274,95 @@ pub fn paint_blobs(fb: *mut u8, stride: usize, w: i32, h: i32) {
         },
         ramp: [base; 128],
     }; BLOB_N];
-    unsafe {
-        let t = BLOB_TICK;
-        for i in 0..n {
-            let b = BLOBS[i];
-            let breathe = sin_q((t >> 2) + (i as i32) * 59) * 5 / 256;
-            let ra = (b.rx + breathe + (b.squeeze >> 8)).clamp(114, 156);
-            let sq = sin_q((t >> 2) + (i as i32) * 41) * 12 / 256;
-            spills[i] = Spill {
-                a: snap_lobe(b.x >> 8, b.y >> 8, ra, 122 + sq, 128 - sq),
-                ramp: liquid_ramp(b.ink, base, rim),
-            };
+    let t = BLOB_TICK.load(Ordering::Relaxed);
+    let blobs = BLOBS.borrow();
+    let mut ramps = RAMP.borrow_mut();
+    for i in 0..n {
+        let b = blobs[i];
+        let breathe = sin_q((t >> 2) + (i as i32) * 59) * 5 / 256;
+        let ra = (b.rx + breathe + (b.squeeze >> 8)).clamp(114, 156);
+        let sq = sin_q((t >> 2) + (i as i32) * 41) * 12 / 256;
+        let key = (b.ink, base, rim);
+        if !ramps.ready[i] || ramps.key[i] != key {
+            ramps.cache[i] = liquid_ramp(b.ink, base, rim);
+            ramps.key[i] = key;
+            ramps.ready[i] = true;
         }
-        let nx = w / 4;
-        let ny = h / 4;
-        let nets = core::ptr::addr_of_mut!(FIELD_NET) as *mut i16;
-        let ids = core::ptr::addr_of_mut!(FIELD_ID) as *mut i8;
-        let mut area = [0i32; BLOB_N];
-        for gy in 0..=ny {
-            let y = (gy * 4).min(h - 1);
-            for gx in 0..=nx {
-                let x = (gx * 4).min(w - 1);
-                let hit = spill_at(&spills, n, x, y, w, h);
-                let slot = gy as usize * FIELD_GW + gx as usize;
-                *ids.add(slot) = hit.id as i8;
-                *nets.add(slot) = hit.net.clamp(-30000, 30000) as i16;
-                if hit.id >= 0 && hit.net > 0 {
-                    area[hit.id as usize] += 1;
-                }
-            }
-        }
-        LAST_AREA = area;
-        let put = |x: i32, y: i32, c: u32| {
-            let row = fb.add((y as usize) * stride) as *mut u32;
-            *row.add(x as usize) = c;
+        spills[i] = Spill {
+            a: snap_lobe(b.x >> 8, b.y >> 8, ra, 122 + sq, 128 - sq),
+            ramp: ramps.cache[i],
         };
-        for ty in 0..ny {
-            let y0 = ty * 4;
-            for tx in 0..nx {
-                let x0 = tx * 4;
-                let slot = |gy: i32, gx: i32| gy as usize * FIELD_GW + gx as usize;
-                let n00 = *nets.add(slot(ty, tx)) as i32;
-                let n10 = *nets.add(slot(ty, tx + 1)) as i32;
-                let n01 = *nets.add(slot(ty + 1, tx)) as i32;
-                let n11 = *nets.add(slot(ty + 1, tx + 1)) as i32;
-                let i00 = *ids.add(slot(ty, tx)) as i32;
-                let i10 = *ids.add(slot(ty, tx + 1)) as i32;
-                let i01 = *ids.add(slot(ty + 1, tx)) as i32;
-                let i11 = *ids.add(slot(ty + 1, tx + 1)) as i32;
-                if n00 <= -24 && n10 <= -24 && n01 <= -24 && n11 <= -24 {
-                    for y in y0..y0 + 4 {
-                        for x in x0..x0 + 4 {
-                            put(x, y, base);
-                        }
-                    }
-                } else if i00 >= 0 && i00 == i10 && i00 == i01 && i00 == i11 && n00 >= 24
-                    && n10 >= 24
-                    && n01 >= 24
-                    && n11 >= 24
-                {
-                    let ramp = &spills[i00 as usize].ramp;
-                    for ly in 0..4 {
-                        let wy1 = ly;
-                        let wy0 = 4 - wy1;
-                        for lx in 0..4 {
-                            let wx1 = lx;
-                            let wx0 = 4 - wx1;
-                            let net = (n00 * wx0 * wy0
-                                + n10 * wx1 * wy0
-                                + n01 * wx0 * wy1
-                                + n11 * wx1 * wy1)
-                                >> 4;
-                            let idx = net.clamp(0, 127) as usize;
-                            put(x0 + lx, y0 + ly, ramp[idx]);
-                        }
-                    }
-                } else {
-                    for y in y0..y0 + 4 {
-                        for x in x0..x0 + 4 {
-                            let hit = spill_at(&spills, n, x, y, w, h);
-                            put(x, y, shade_spill(&spills, hit.id, hit.second_id, hit.second_f, hit.net));
-                        }
-                    }
-                }
+    }
+    drop(ramps);
+    drop(blobs);
+    let nx = w / 4;
+    let ny = h / 4;
+    let mut nets = FIELD_NET.borrow_mut();
+    let mut ids = FIELD_ID.borrow_mut();
+    let mut area = [0i32; BLOB_N];
+    for gy in 0..=ny {
+        let y = (gy * 4).min(h - 1);
+        for gx in 0..=nx {
+            let x = (gx * 4).min(w - 1);
+            let hit = spill_at(&spills, n, x, y, w, h);
+            let slot = gy as usize * FIELD_GW + gx as usize;
+            ids[slot] = hit.id as i8;
+            nets[slot] = hit.net.clamp(-30000, 30000) as i16;
+            if hit.id >= 0 && hit.net > 0 {
+                area[hit.id as usize] += 1;
             }
         }
-        if w % 4 != 0 || h % 4 != 0 {
-            let x_done = nx * 4;
-            let y_done = ny * 4;
-            for y in 0..h {
-                for x in 0..w {
-                    if x >= x_done || y >= y_done {
+    }
+    *LAST_AREA.borrow_mut() = area;
+    let mut put = |x: i32, y: i32, c: u32| {
+        let idx = (y as usize) * stride_px + x as usize;
+        if idx < fb.len() {
+            fb[idx] = c;
+        }
+    };
+    for ty in 0..ny {
+        let y0 = ty * 4;
+        for tx in 0..nx {
+            let x0 = tx * 4;
+            let slot = |gy: i32, gx: i32| gy as usize * FIELD_GW + gx as usize;
+            let n00 = nets[slot(ty, tx)] as i32;
+            let n10 = nets[slot(ty, tx + 1)] as i32;
+            let n01 = nets[slot(ty + 1, tx)] as i32;
+            let n11 = nets[slot(ty + 1, tx + 1)] as i32;
+            let i00 = ids[slot(ty, tx)] as i32;
+            let i10 = ids[slot(ty, tx + 1)] as i32;
+            let i01 = ids[slot(ty + 1, tx)] as i32;
+            let i11 = ids[slot(ty + 1, tx + 1)] as i32;
+            if n00 <= -10 && n10 <= -10 && n01 <= -10 && n11 <= -10 {
+                for y in y0..y0 + 4 {
+                    for x in x0..x0 + 4 {
+                        put(x, y, base);
+                    }
+                }
+            } else if i00 >= 0 && i00 == i10 && i00 == i01 && i00 == i11 && n00 >= 10
+                && n10 >= 10
+                && n01 >= 10
+                && n11 >= 10
+            {
+                let ramp = &spills[i00 as usize].ramp;
+                for ly in 0..4 {
+                    let wy1 = ly;
+                    let wy0 = 4 - wy1;
+                    for lx in 0..4 {
+                        let wx1 = lx;
+                        let wx0 = 4 - wx1;
+                        let net = (n00 * wx0 * wy0
+                            + n10 * wx1 * wy0
+                            + n01 * wx0 * wy1
+                            + n11 * wx1 * wy1)
+                            >> 4;
+                        let idx = net.clamp(0, 127) as usize;
+                        put(x0 + lx, y0 + ly, ramp[idx]);
+                    }
+                }
+            } else {
+                for y in y0..y0 + 4 {
+                    for x in x0..x0 + 4 {
                         let hit = spill_at(&spills, n, x, y, w, h);
                         put(x, y, shade_spill(&spills, hit.id, hit.second_id, hit.second_f, hit.net));
                     }
@@ -1329,9 +1370,21 @@ pub fn paint_blobs(fb: *mut u8, stride: usize, w: i32, h: i32) {
             }
         }
     }
+    if w % 4 != 0 || h % 4 != 0 {
+        let x_done = nx * 4;
+        let y_done = ny * 4;
+        for y in 0..h {
+            for x in 0..w {
+                if x >= x_done || y >= y_done {
+                    let hit = spill_at(&spills, n, x, y, w, h);
+                    put(x, y, shade_spill(&spills, hit.id, hit.second_id, hit.second_f, hit.net));
+                }
+            }
+        }
+    }
 }
 
-pub static mut BLOB_TICK: i32 = 0;
+pub static BLOB_TICK: AtomicI32 = AtomicI32::new(0);
 
 /// Seven spheres. A disc that owned too little of the screen last frame swells
 /// back toward its share. Neighbors closer than 106px roll aside, and anything
@@ -1339,11 +1392,11 @@ pub static mut BLOB_TICK: i32 = 0;
 pub fn blob_physics(w: i32, h: i32) {
     let mut b = load_blobs();
     let n = nb();
-    let t = unsafe {
-        BLOB_TICK = BLOB_TICK.wrapping_add(1);
-        BLOB_TICK
+    let t = {
+        BLOB_TICK.store(BLOB_TICK.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+        BLOB_TICK.load(Ordering::Relaxed)
     };
-    let area = unsafe { LAST_AREA };
+    let area = *LAST_AREA.borrow();
     const FREQ_X: [i32; BLOB_N] = [3, 5, 4, 6, 3, 5, 4];
     const FREQ_Y: [i32; BLOB_N] = [4, 3, 5, 4, 6, 4, 3];
 
@@ -1461,7 +1514,7 @@ pub fn blob_physics(w: i32, h: i32) {
 }
 
 pub fn step_blobs(w: i32, h: i32) {
-    let ready = unsafe { BLOBS_READY };
+    let ready = { BLOBS_READY.load(Ordering::Relaxed) };
     if !ready {
         seed_blobs(w, h);
         return;
@@ -1618,10 +1671,10 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
 
 // ----------------------------------------------------------------------
 /// One full sweep of the liquid light. Written once per painted frame.
-pub static mut WAVE: i32 = 0;
+pub static WAVE: AtomicI32 = AtomicI32::new(0);
 
 pub fn wave() -> i32 {
-    unsafe { WAVE }
+    WAVE.load(Ordering::Relaxed)
 }
 
 /// -256..256, smooth, no libm. `phase` is a position on a 256-step circle.
@@ -1851,7 +1904,9 @@ pub fn row_panel(sc: &Screen, skin: Skin, x: usize, y: usize, w: usize, h: usize
             if lit {
                 sc.glass(x, y, w, h, h / 2, true);
             } else {
-                sc.glass(x, y, w, h, h / 2, false);
+                // `veil` reads directly from `UNDER` and overwrites every pixel
+                // in the row, so calling `glass(..., false)` first was pure
+                // wasted work (and the main cause of Menu screen lag).
                 sc.veil(x, y, w, h, h / 2, 0x000A121C, 52, 0x00506E86, 40);
             }
         }
@@ -2051,6 +2106,44 @@ const GLYPH_MSG: [&[u8]; 16] = [
     b"....##..........",
     b"...##...........",
     b"................",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_CAMERA: [&[u8]; 16] = [
+    b"................",
+    b"................",
+    b".....######.....",
+    b"....########....",
+    b".##############.",
+    b".####..##..####.",
+    b".###..####..###.",
+    b".###.##..##.###.",
+    b".###.##..##.###.",
+    b".###..####..###.",
+    b".####..##..####.",
+    b".##############.",
+    b".##############.",
+    b"................",
+    b"................",
+    b"................",
+];
+
+const GLYPH_PHOTOS: [&[u8]; 16] = [
+    b"................",
+    b"................",
+    b".##############.",
+    b".#............#.",
+    b".#..##........#.",
+    b".#..##........#.",
+    b".#........##..#.",
+    b".#...#...####.#.",
+    b".#..###.######..",
+    b".#.###########..",
+    b".##############.",
+    b".##############.",
+    b".##############.",
     b"................",
     b"................",
     b"................",
@@ -2299,15 +2392,17 @@ pub fn date_buf(st: &Status, dbuf: &mut [u8]) -> usize {
 /// SETTINGS holds the configuration screens now -- SYSTEM, DISPLAY and LOG live
 /// *inside* it -- so the menu is two apps and one door, not five peers. It is
 /// drawn apart from the apps for that reason; see `draw_menu`.
-pub const MENU: [&[u8]; 4] = [
+pub const MENU: [&[u8]; 6] = [
     b"CALL",
     b"CONTACTS",
     b"TEXT",
+    b"CAMERA",
+    b"PHOTOS",
     b"SETTINGS",
 ];
 
 /// Index of SETTINGS in `MENU`, the row drawn apart from the others.
-pub const MENU_SETTINGS: usize = 3;
+pub const MENU_SETTINGS: usize = 5;
 
 /// Rows a list page can show at once on the 320 px panel.
 pub const LIST_VIEW: usize = 4;
@@ -2408,6 +2503,8 @@ fn menu_glyph(i: usize) -> [&'static [u8]; 16] {
         0 => GLYPH_PHONE,
         1 => GLYPH_PERSON,
         2 => GLYPH_MSG,
+        3 => GLYPH_CAMERA,
+        4 => GLYPH_PHOTOS,
         _ => GLYPH_GEAR,
     }
 }
@@ -2427,41 +2524,38 @@ pub fn draw_menu(sc: &Screen, st: &Status, sel: usize, skin: Skin) {
         Skin::Razr => RAZR_TEXT,
     };
     let _ = st;
-    say_c(sc, skin, 44, b"MENU", 3, title);
+    say_c(sc, skin, 38, b"MENU", 3, title);
 
-    let y0 = 78usize;
-    let rh = 40usize;
-    let step = 46usize;
+    let y0 = 60usize;
+    let rh = 32usize;
+    let step = 35usize;
 
     // The apps, in order.
     for i in 0..MENU_SETTINGS {
         let y = y0 + i * step;
         list_row(sc, skin, y, rh, MENU[i], i == sel);
         let ic = if i == 0 { GOOD } else { ink(skin, i == sel) };
-        draw_glyph(sc, 22, y + 12, menu_glyph(i), ic);
+        draw_glyph(sc, 22, y + 8, menu_glyph(i), ic);
     }
 
-    // SETTINGS sits apart. The gap is a full row plus a breath -- two rows of
-    // empty space would read as a missing entry, and a divider alone would put
-    // it back in the same list. A hairline rule at the top of the gap names the
-    // separation without competing with the row itself.
-    let sep_y = y0 + MENU_SETTINGS * step + 14;
+    // SETTINGS sits apart.
+    let sep_y = y0 + MENU_SETTINGS * step + 6;
     let rule = match skin {
         Skin::Og => 0x00304858,
         Skin::Razr => 0x00406080,
         Skin::Liquid => 0x00304C64,
     };
     sc.rect(28, sep_y, sc.w - 56, 1, rule);
-    let set_y = sep_y + 20;
+    let set_y = sep_y + 8;
     list_row(sc, skin, set_y, rh, MENU[MENU_SETTINGS], sel == MENU_SETTINGS);
-    draw_glyph(sc, 22, set_y + 12, GLYPH_GEAR, ink(skin, sel == MENU_SETTINGS));
+    draw_glyph(sc, 22, set_y + 8, GLYPH_GEAR, ink(skin, sel == MENU_SETTINGS));
 
     if skin != Skin::Razr {
         let hint = match skin {
             Skin::Og => OG_DIM,
             _ => DIM,
         };
-        say_c(sc, skin, 300, b"<> CLOCK   OK OPEN", 1, hint);
+        say_c(sc, skin, 298, b"<> CLOCK   OK OPEN", 1, hint);
     }
 }
 
@@ -2488,7 +2582,7 @@ pub struct SettingDef {
     pub kind: SettingKind,
 }
 
-pub const SETTINGS: [SettingDef; 13] = [
+pub const SETTINGS: [SettingDef; 16] = [
     SettingDef { label: b"BRIGHTNESS", kind: SettingKind::Slider },
     SettingDef { label: b"VOLUME", kind: SettingKind::Slider },
     SettingDef { label: b"RINGER", kind: SettingKind::Cycle },
@@ -2498,7 +2592,10 @@ pub const SETTINGS: [SettingDef; 13] = [
     SettingDef { label: b"COLOR", kind: SettingKind::Cycle },
     SettingDef { label: b"CELLULAR", kind: SettingKind::Cycle },
     SettingDef { label: b"AIRPLANE", kind: SettingKind::Cycle },
+    SettingDef { label: b"USB DRIVE", kind: SettingKind::Cycle },
     SettingDef { label: b"WI-FI", kind: SettingKind::Action },
+    SettingDef { label: b"SET TIME", kind: SettingKind::Action },
+    SettingDef { label: b"FLASHLIGHT", kind: SettingKind::Action },
     // The screens that used to be menu peers. They are configuration, not
     // apps, so they live here; the menu keeps only what you use.
     SettingDef { label: b"SYSTEM", kind: SettingKind::Action },
@@ -2507,7 +2604,7 @@ pub const SETTINGS: [SettingDef; 13] = [
 ];
 
 /// First row that opens a screen rather than changing a value.
-pub const SET_FIRST_LINK: usize = 10;
+pub const SET_FIRST_LINK: usize = 11;
 
 pub const SET_N: usize = SETTINGS.len();
 pub const SET_VIEW: usize = LIST_VIEW;
@@ -2527,6 +2624,7 @@ pub fn draw_settings(
     sel: usize,
     cell_on: bool,
     airplane: bool,
+    usb_drive: bool,
 ) {
     draw_status_bar(sc, st, skin);
     let title = match skin {
@@ -2546,7 +2644,9 @@ pub fn draw_settings(
     let r = crate::ringer::name(st.ringer);
     vlen[2] = copy(r, &mut vbuf[2]);
 
-    let tone = crate::chime::ring_name(crate::chime::ring_selected());
+    let mut tone_buf = [0u8; 20];
+    let tone_len = crate::chime::ring_name_copy(crate::chime::ring_selected(), &mut tone_buf);
+    let tone = &tone_buf[..tone_len];
     let n_tone = crate::chime::ring_count();
     let mut k = copy(tone, &mut vbuf[3]);
     if n_tone > 1 {
@@ -2568,7 +2668,8 @@ pub fn draw_settings(
 
     vlen[7] = copy(if cell_on { b"ON" } else { b"OFF" }, &mut vbuf[7]);
     vlen[8] = copy(if airplane { b"ON" } else { b"OFF" }, &mut vbuf[8]);
-    vlen[9] = copy(b"--", &mut vbuf[9]);
+    vlen[9] = copy(if usb_drive { b"ON" } else { b"OFF" }, &mut vbuf[9]);
+    vlen[10] = copy(b"--", &mut vbuf[10]);
 
     let y0 = 78usize;
     let rh = 40usize;
@@ -2680,7 +2781,16 @@ pub fn draw_pages(sc: &Screen, skin: Skin, page: usize, n: usize) {
     }
 }
 
-pub fn draw_system(sc: &Screen, st: &Status, note: &[u8], skin: Skin, row: usize, look_i: usize) {    draw_status_bar(sc, st, skin);
+pub fn draw_system(
+    sc: &Screen,
+    st: &Status,
+    note: &[u8],
+    skin: Skin,
+    row: usize,
+    look_i: usize,
+    confirm: u8,
+) {
+    draw_status_bar(sc, st, skin);
     let title = match skin {
         Skin::Og => OG_ACCENT,
         Skin::Liquid => FG,
@@ -2768,21 +2878,21 @@ pub fn draw_system(sc: &Screen, st: &Status, note: &[u8], skin: Skin, row: usize
     say(sc, skin, 24, y, &buf[..k], 1, body(skin));
     y += 13;
 
-    // Charge current, the honest answer to "is it fast charging". Signed, in mA,
-    // because a "charging" status with a negative current is the exact case that
-    // wasted hours on this device before.
-    let mut k = copy(b"CHG ", &mut buf);
+    // Charge (+) and drain (-) current shown separately in mA. The MT6357
+    // gauge reports net battery current (`current_now`), so positive lights `+`
+    // green and negative lights `-` red.
     let ma = st.cur_ua / 1000;
-    if ma >= 0 {
-        k += copy(b"+", &mut buf[k..]);
-        k += fmt_u64(ma as u64, &mut buf[k..]);
-    } else {
-        k += copy(b"-", &mut buf[k..]);
-        k += fmt_u64((-ma) as u64, &mut buf[k..]);
-    }
+    let in_ma = if ma > 0 { ma as u64 } else { 0 };
+    let out_ma = if ma < 0 { (-ma) as u64 } else { 0 };
+    say(sc, skin, 24, y, b"PWR", 1, body(skin));
+    let mut k = copy(b"+", &mut buf);
+    k += fmt_u64(in_ma, &mut buf[k..]);
     k += copy(b"mA", &mut buf[k..]);
-    say(sc, skin, 24, y, &buf[..k], 1,
-        if ma > 0 { GOOD } else { BAD });
+    say(sc, skin, 54, y, &buf[..k], 1, if in_ma > 0 { GOOD } else { DIM });
+    let mut k = copy(b"-", &mut buf);
+    k += fmt_u64(out_ma, &mut buf[k..]);
+    k += copy(b"mA", &mut buf[k..]);
+    say(sc, skin, 136, y, &buf[..k], 1, if out_ma > 0 { BAD } else { DIM });
     y += 13;
 
     // What actually got mounted. Without this line every modem failure is
@@ -2799,16 +2909,26 @@ pub fn draw_system(sc: &Screen, st: &Status, note: &[u8], skin: Skin, row: usize
     k += copy(if st.mnt & 8 != 0 { b"yes" } else { b"no" }, &mut buf[k..]);
     say(sc, skin, 24, y, &buf[..k], 1, body(skin));
 
-    // Two actions on their own rows. Full width so the key that opens the row
-    // is the key that fires it, with no doubt about which one is armed.
-    let ay = 250usize;
-    row_panel(sc, skin, 12, ay, sc.w - 24, 26, row == 2);
-    say(sc, skin, 28, ay + 5, b"FASTBOOT", 2, ink(skin, row == 2));
-    row_panel(sc, skin, 12, ay + 28, sc.w - 24, 26, row == 3);
-    say(sc, skin, 28, ay + 33, b"SAVE SHOT", 2, ink(skin, row == 3));
+    // Compact 2x2 action grid: RESTART, POWER OFF, FASTBOOT, SAVE SHOT.
+    let ay = 236usize;
+    let bw = (sc.w - 30) / 2;
+    let rx0 = 12usize;
+    let rx1 = 12 + bw + 6;
+    row_panel(sc, skin, rx0, ay, bw, 28, row == 2);
+    say(sc, skin, rx0 + 10, ay + 10, b"RESTART", 1, ink(skin, row == 2));
+    row_panel(sc, skin, rx1, ay, bw, 28, row == 3);
+    say(sc, skin, rx1 + 10, ay + 10, b"POWER OFF", 1, if row == 3 { BAD } else { ink(skin, false) });
+    row_panel(sc, skin, rx0, ay + 32, bw, 28, row == 4);
+    say(sc, skin, rx0 + 10, ay + 42, b"FASTBOOT", 1, ink(skin, row == 4));
+    row_panel(sc, skin, rx1, ay + 32, bw, 28, row == 5);
+    say(sc, skin, rx1 + 10, ay + 42, b"SAVE SHOT", 1, ink(skin, row == 5));
 
-    if !note.is_empty() {
-        say_c(sc, skin, 306, note, 1, ink(skin, false));
+    if confirm == 1 {
+        say_c(sc, skin, 304, b"OK: RESTART? BACK=NO", 1, WARN);
+    } else if confirm == 2 {
+        say_c(sc, skin, 304, b"OK: POWER OFF? BACK=NO", 1, BAD);
+    } else if !note.is_empty() {
+        say_c(sc, skin, 304, note, 1, ink(skin, false));
     }
 }
 
@@ -2828,21 +2948,21 @@ pub fn draw_display(
     };
     say_c(sc, skin, 46, b"DISPLAY", 3, title);
 
-    // Three rows, one selection. Before this the arrows meant "brightness" and
-    // OK meant "sound", which is a rule you have to be told; now the arrows
-    // always act on the row that is lit, the way the other screens work.
-    // All three end above y = 292, where the RAZR skin draws its key bar.
-    let brightness_y = 90usize;
-    let sound_y = 158usize;
-    let ringer_y = 218usize;
-    row_panel(sc, skin, 12, brightness_y - 10, sc.w - 24, 70, row == 0);
-    row_panel(sc, skin, 12, sound_y, sc.w - 24, 52, row == 1);
-    row_panel(sc, skin, 12, ringer_y, sc.w - 24, 52, row == 2);
+    // Four rows, one selection. All four end at y = 280, above y = 292 where
+    // the RAZR skin draws its key bar.
+    let brightness_y = 84usize;
+    let sound_y = 142usize;
+    let ringer_y = 190usize;
+    let motion_y = 238usize;
+    row_panel(sc, skin, 12, 78, sc.w - 24, 58, row == 0);
+    row_panel(sc, skin, 12, sound_y, sc.w - 24, 42, row == 1);
+    row_panel(sc, skin, 12, ringer_y, sc.w - 24, 42, row == 2);
+    row_panel(sc, skin, 12, motion_y, sc.w - 24, 42, row == 3);
 
     say(sc, skin, 28, brightness_y + 2, b"BRIGHTNESS", 2, body(skin));
 
     let bx = 28usize;
-    let by = brightness_y + 30;
+    let by = 108usize;
     let bw = sc.w - 56;
     let bh = 18usize;
     let track = match skin {
@@ -2861,32 +2981,45 @@ pub fn draw_display(
     }
     let mut buf = [0u8; 24];
     let n = fmt_u64(bright.max(0) as u64, &mut buf);
-    say(sc, skin, bx + bw + 6 - n * 6, by + 20, &buf[..n], 1, body(skin));
+    say(sc, skin, bx + bw + 6 - n * 6, brightness_y + 6, &buf[..n], 1, body(skin));
 
     // The flip chime switch. It plays only when the ringer is on Sound too, as
     // the Android service did; this switch silences it on top of that. It is
     // here rather than on SYSTEM because it is a device setting like the light.
-    say(sc, skin, 28, sound_y + 19, b"FLIP SOUND", 2, body(skin));
+    say(sc, skin, 28, sound_y + 14, b"FLIP SOUND", 2, body(skin));
     let pill_w = 74usize;
     let px = sc.w - 28 - pill_w;
-    sc.round_rect(px, sound_y + 16, pill_w, 20, 10,
+    sc.round_rect(px, sound_y + 11, pill_w, 20, 10,
                   if sound { 0x00EAF8FF } else { 0x001A2430 });
     let word: &[u8] = if sound { b"ON" } else { b"OFF" };
     let wx = px + (pill_w - word.len() * 6) / 2;
-    say(sc, skin, wx, sound_y + 23, word, 1,
+    say(sc, skin, wx, sound_y + 18, word, 1,
         if sound { 0x00101820 } else { 0x00A8B8C8 });
 
     // The ringer, stock's three modes. The pill dims as the phone gets quieter.
-    say(sc, skin, 28, ringer_y + 19, b"RINGER", 2, body(skin));
+    say(sc, skin, 28, ringer_y + 14, b"RINGER", 2, body(skin));
     let (pill_c, word_c) = match st.ringer {
         crate::ringer::SOUND => (0x00EAF8FF, 0x00101820),
         crate::ringer::VIBRATE => (0x007890A8, 0x00101820),
         _ => (0x001A2430, 0x00A8B8C8),
     };
-    sc.round_rect(px, ringer_y + 16, pill_w, 20, 10, pill_c);
+    sc.round_rect(px, ringer_y + 11, pill_w, 20, 10, pill_c);
     let word = crate::ringer::name(st.ringer);
     let wx = px + (pill_w - word.len() * 6) / 2;
-    say(sc, skin, wx, ringer_y + 23, word, 1, word_c);
+    say(sc, skin, wx, ringer_y + 18, word, 1, word_c);
+
+    // Motion mode: SMOOTH (30 fps at full drift) or CALM (15 fps at half
+    // drift speed so orbs glide slowly instead of jumping two steps/frame).
+    say(sc, skin, 28, motion_y + 14, b"MOTION", 2, body(skin));
+    let calm = calm_motion();
+    let (mpill_c, mword_c, mword): (u32, u32, &[u8]) = if calm {
+        (0x007890A8, 0x00101820, b"CALM")
+    } else {
+        (0x00EAF8FF, 0x00101820, b"SMOOTH")
+    };
+    sc.round_rect(px, motion_y + 11, pill_w, 20, 10, mpill_c);
+    let wx = px + (pill_w - mword.len() * 6) / 2;
+    say(sc, skin, wx, motion_y + 18, mword, 1, mword_c);
 }
 
 pub fn draw_phone(sc: &Screen, st: &Status, number: &[u8], note: &[u8], skin: Skin) {
@@ -2914,6 +3047,7 @@ pub fn draw_phone(sc: &Screen, st: &Status, number: &[u8], note: &[u8], skin: Sk
     say_c(sc, skin, 188, note, 2, ink(skin, false));
     // The green key dials. The handset is the cue for that key.
     draw_glyph(sc, sc.w / 2 - 8, 230, GLYPH_PHONE, GOOD);
+    say_c(sc, skin, 282, b"UP/DN RECENTS  CALL DIAL", 1, quiet_color(skin));
 }
 
 /// Everything the four contact/message screens need to draw themselves. Passed as
@@ -2944,6 +3078,18 @@ pub struct AppView<'a> {
     /// Why the last save or send was refused, drawn on the screen it happened on.
     pub e_note: &'a [u8],
     pub c_note: &'a [u8],
+    /// Whether USB mass storage is currently active (SETTINGS -> USB DRIVE).
+    pub usb_drive: bool,
+    /// T9 search digits on CONTACTS.
+    pub c_query: &'a [u8],
+    /// Call history selection.
+    pub r_sel: usize,
+    pub r_top: usize,
+    /// Manual time set values [year, month, day, hour, min] and focused row.
+    pub ts_vals: [i32; 5],
+    pub ts_row: usize,
+    /// SYSTEM confirm prompt (0=none, 1=restart, 2=power off).
+    pub sys_confirm: u8,
 }
 
 pub const APP_EMPTY: AppView<'static> = AppView {
@@ -2963,7 +3109,22 @@ pub const APP_EMPTY: AppView<'static> = AppView {
     upper: false,
     e_note: &[],
     c_note: &[],
+    usb_drive: false,
+    c_query: &[],
+    r_sel: 0,
+    r_top: 0,
+    ts_vals: [2026, 1, 1, 12, 0],
+    ts_row: 0,
+    sys_confirm: 0,
 };
+
+pub fn paint_bg(sc: &Screen, skin: Skin) {
+    match skin {
+        Skin::Og => sc.clear(OG_BG),
+        Skin::Liquid => sc.paint_backdrop(),
+        Skin::Razr => paint_razr(sc),
+    }
+}
 
 pub fn draw_app(
     sc: &Screen,
@@ -3008,11 +3169,7 @@ pub fn draw_app(
     menu_off: i32,
     apps: &AppView<'_>,
 ) {
-    match skin {
-        Skin::Og => sc.clear(OG_BG),
-        Skin::Liquid => sc.paint_backdrop(),
-        Skin::Razr => paint_razr(sc),
-    }
+    paint_bg(sc, skin);
     // A call owns the screen: it is the one thing on this phone that must not be
     // reachable only by backing out of a menu first.
     if call.phase.is_some() {
@@ -3065,12 +3222,18 @@ pub fn draw_app(
             // opens it and BACK returns to the menu.
             ScreenId::Settings => draw_settings(
                 sc, st, bright, vol, sound, skin, look_i, set_row, cell_on, airplane,
+                apps.usb_drive,
             ),
-            ScreenId::System => draw_system(sc, st, note, skin, sys_row, look_i),
+            ScreenId::System => draw_system(
+                sc, st, note, skin, sys_row, look_i, apps.sys_confirm,
+            ),
             ScreenId::Display => draw_display(sc, st, bright, skin, sound, disp_row),
             ScreenId::Phone => draw_phone(sc, st, number, note, skin),
             ScreenId::Log => draw_log(sc, skin, text, log_scroll),
-            ScreenId::Contacts => draw_contacts(sc, st, skin, apps.c_sel, apps.c_top),
+            ScreenId::Contacts => draw_contacts(sc, st, skin, apps.c_sel, apps.c_top, apps.c_query),
+            ScreenId::Recents => draw_recents(sc, st, skin, apps.r_sel, apps.r_top),
+            ScreenId::TimeSet => draw_time_set(sc, st, skin, apps.ts_vals, apps.ts_row),
+            ScreenId::Flashlight => draw_flashlight(sc),
             ScreenId::Contact => draw_contact(sc, st, skin, apps.c_idx, apps.c_row),
             ScreenId::ContactEdit => draw_contact_edit(
                 sc,
@@ -3116,6 +3279,10 @@ pub fn draw_app(
                 apps.t_top,
                 apps.c_note,
             ),
+            ScreenId::Camera
+            | ScreenId::Photos
+            | ScreenId::PhotoView
+            | ScreenId::VideoPlay => {}
         }
     }
     if skin == Skin::Razr {
@@ -3545,6 +3712,574 @@ pub enum ScreenId {
     Compose,
     /// Kept for the old menu entry; now the same screen as Threads.
     Text,
+    /// Live camera viewfinder and full-size photo shutter.
+    Camera,
+    /// Saved photos and videos list from `/mnt/photos`.
+    Photos,
+    /// Full-screen photo viewer with Liquid Glass HUD.
+    PhotoView,
+    /// Full-screen MJPEG AVI video player with audio.
+    VideoPlay,
+    /// Manual RTC/wall-clock setter.
+    TimeSet,
+    /// Call history (incoming / outgoing / missed).
+    Recents,
+    /// Full-white screen flashlight at backlight 255.
+    Flashlight,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CamMode {
+    Photo,
+    Video,
+    Smooth,
+}
+
+fn cam_label(sc: &Screen, skin: Skin, x: usize, y: usize, s: &[u8], color: u32) {
+    say(sc, skin, x, y + 1, s, 1, 0x00080C14);
+    say(sc, skin, x, y, s, 1, color);
+}
+
+/// Draw the live camera viewfinder (240x320 RGB888) with floating Liquid Glass
+/// chrome that refracts the live feed directly via `UNDER`.
+/// Called directly from `main.rs` so the UI skips `paint_backdrop()`.
+pub fn draw_camera(
+    sc: &Screen,
+    skin: Skin,
+    preview: &[u32; 240 * 320],
+    mode: CamMode,
+    rec: bool,
+    rec_secs: i64,
+    status: &[u8],
+    grid_on: bool,
+    level_deg_x10: Option<i16>,
+) {
+    let pw = sc.w.min(240);
+    let ph = sc.h.min(320);
+    {
+        let mut under = UNDER.borrow_mut();
+        for y in 0..ph {
+            let d0 = y * sc.stride_px;
+            let s0 = y * 240;
+            if d0 + pw <= sc.fb.len() && s0 + pw <= preview.len() {
+                for x in 0..pw {
+                    sc.fb[d0 + x].set(preview[s0 + x]);
+                }
+            }
+            // Copy into UNDER only behind the top/bottom Liquid Glass pill bands.
+            if (y < 60 || y >= 224) && y * sc.w + pw <= under.len() && s0 + pw <= preview.len() {
+                under[y * sc.w..y * sc.w + pw].copy_from_slice(&preview[s0..s0 + pw]);
+            }
+        }
+        BACKDROP_VALID.store(false, Ordering::Relaxed);
+    }
+
+    // Preview-only rule-of-thirds grid (never drawn into PREVIEW or saved files).
+    if grid_on {
+        let blend_px = |x: usize, y: usize, color: u32, alpha: u32| {
+            if x >= pw || y >= ph {
+                return;
+            }
+            let idx = y * sc.stride_px + x;
+            if idx < sc.fb.len() {
+                let dst = sc.fb[idx].get();
+                let inv = 256 - alpha;
+                let r = (((dst >> 16) & 0xff) * inv + ((color >> 16) & 0xff) * alpha) >> 8;
+                let g = (((dst >> 8) & 0xff) * inv + ((color >> 8) & 0xff) * alpha) >> 8;
+                let b = ((dst & 0xff) * inv + (color & 0xff) * alpha) >> 8;
+                sc.fb[idx].set((r << 16) | (g << 8) | b);
+            }
+        };
+        let mut y = 0usize;
+        while y < ph {
+            blend_px(80, y, 0x00FFFFFF, 90);
+            blend_px(160, y, 0x00FFFFFF, 90);
+            y += 1;
+        }
+        let mut x = 0usize;
+        while x < pw {
+            blend_px(x, 106, 0x00FFFFFF, 90);
+            blend_px(x, 213, 0x00FFFFFF, 90);
+            x += 1;
+        }
+    }
+
+    // Preview-only gravity level line (hidden when no accelerometer or phone flat).
+    if let Some(deg10) = level_deg_x10 {
+        // sin(a) * 256 for a = 0..45 deg (integer lookup table, 1 deg step).
+        const SIN_LUT: [i32; 46] = [
+            0, 4, 9, 13, 18, 22, 27, 31, 36, 40, 44, 49, 53, 58, 62, 66,
+            71, 75, 79, 83, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124,
+            128, 132, 136, 139, 143, 147, 150, 154, 157, 161, 164, 168, 171,
+            175, 178, 181,
+        ];
+        let blend_px = |x: i32, y: i32, color: u32, alpha: u32| {
+            if x < 0 || y < 0 || x >= pw as i32 || y >= ph as i32 {
+                return;
+            }
+            let idx = y as usize * sc.stride_px + x as usize;
+            if idx < sc.fb.len() {
+                let dst = sc.fb[idx].get();
+                let inv = 256 - alpha;
+                let r = (((dst >> 16) & 0xff) * inv + ((color >> 16) & 0xff) * alpha) >> 8;
+                let g = (((dst >> 8) & 0xff) * inv + ((color >> 8) & 0xff) * alpha) >> 8;
+                let b = ((dst & 0xff) * inv + (color & 0xff) * alpha) >> 8;
+                sc.fb[idx].set((r << 16) | (g << 8) | b);
+            }
+        };
+        // Fixed horizontal reference ticks at (76..86, 160) and (154..164, 160).
+        let mut tx = 76i32;
+        while tx <= 86 {
+            blend_px(tx, 160, 0x00FFFFFF, 150);
+            tx += 1;
+        }
+        tx = 154;
+        while tx <= 164 {
+            blend_px(tx, 160, 0x00FFFFFF, 150);
+            tx += 1;
+        }
+        let d = deg10.clamp(-450, 450);
+        let ad = ((d.abs() + 5) / 10).clamp(0, 45) as usize;
+        let sin_q8 = if d >= 0 { SIN_LUT[ad] } else { -SIN_LUT[ad] };
+        let cos_q8 = SIN_LUT.get(45).copied().unwrap_or(181);
+        let cos_v = if ad == 0 {
+            256
+        } else {
+            // Integer sqrt(256^2 - sin^2)
+            let target = 65536 - sin_q8 * sin_q8;
+            let mut r = cos_q8.max(1);
+            let mut it = 0;
+            while it < 6 {
+                r = (r + target / r) >> 1;
+                it += 1;
+            }
+            r
+        };
+        let is_level = d.abs() <= 15;
+        let col = if is_level { GOOD } else { 0x00FFFFFF };
+        let alpha = if is_level { 220 } else { 180 };
+        let mut t = -32i32;
+        while t <= 32 {
+            let lx = 120 + ((t * cos_v) >> 8);
+            let ly = 160 + ((t * sin_q8) >> 8);
+            blend_px(lx, ly, col, alpha);
+            blend_px(lx, ly + 1, col, alpha);
+            t += 1;
+        }
+    }
+
+    // Top-left floating glass pill: PHOTO, VIDEO, or REC MM:SS.
+    sc.glass(8, 8, 88, 24, 12, false);
+    sc.outline(8, 8, 88, 24, 12, 1, 0x00FFFFFF, 70);
+    if rec {
+        sc.round_rect(16, 16, 8, 8, 4, BAD);
+        let s = rec_secs.max(0) as u64;
+        let mm = (s / 60) % 100;
+        let ss = s % 60;
+        let t: [u8; 9] = [
+            b'R',
+            b'E',
+            b'C',
+            b' ',
+            b'0' + (mm / 10) as u8,
+            b'0' + (mm % 10) as u8,
+            b':',
+            b'0' + (ss / 10) as u8,
+            b'0' + (ss % 10) as u8,
+        ];
+        cam_label(sc, skin, 28, 16, &t, BAD);
+    } else if mode == CamMode::Photo {
+        sc.round_rect(16, 17, 6, 6, 3, 0x0090E0FF);
+        let tw = text_w(skin, b"PHOTO", 1);
+        let tx = 26 + (64usize.saturating_sub(tw)) / 2;
+        cam_label(sc, skin, tx, 16, b"PHOTO", 0x00FFFFFF);
+    } else {
+        sc.round_rect(16, 17, 6, 6, 3, BAD);
+        let tw = text_w(skin, b"VIDEO", 1);
+        let tx = 26 + (64usize.saturating_sub(tw)) / 2;
+        cam_label(sc, skin, tx, 16, b"VIDEO", 0x00FFFFFF);
+    }
+
+    // Top-right floating glass pill: shown only in VIDEO / SMOOTH modes so
+    // PHOTO stays uncluttered.
+    if mode != CamMode::Photo {
+        sc.glass(134, 8, 98, 24, 12, true);
+        sc.outline(134, 8, 98, 24, 12, 1, 0x00FFFFFF, 90);
+        if mode == CamMode::Smooth {
+            sc.round_rect(142, 17, 6, 6, 3, GOOD);
+            let tw = text_w(skin, b"720P 60", 1);
+            let tx = 152 + (74usize.saturating_sub(tw)) / 2;
+            cam_label(sc, skin, tx, 16, b"720P 60", GOOD);
+        } else {
+            sc.round_rect(142, 17, 6, 6, 3, OG_ACCENT);
+            let tw = text_w(skin, b"2MP 30", 1);
+            let tx = 152 + (74usize.saturating_sub(tw)) / 2;
+            cam_label(sc, skin, tx, 16, b"2MP 30", 0x00FFFFFF);
+        }
+    }
+
+    // Compact `# GRID` glass pill indicator (top-right in PHOTO, below mode pill in VIDEO/SMOOTH).
+    let (gy, gh, gr) = if mode == CamMode::Photo {
+        (8usize, 24usize, 12usize)
+    } else {
+        (36usize, 22usize, 11usize)
+    };
+    sc.glass(154, gy, 78, gh, gr, grid_on);
+    sc.outline(154, gy, 78, gh, gr, 1, 0x00FFFFFF, if grid_on { 160 } else { 70 });
+    let gw = text_w(skin, b"# GRID", 1);
+    cam_label(
+        sc,
+        skin,
+        154 + (78usize.saturating_sub(gw)) / 2,
+        gy + (gh.saturating_sub(8)) / 2,
+        b"# GRID",
+        if grid_on { GOOD } else { 0x00FFFFFF },
+    );
+
+    // Optional transient toast glass pill above bottom dock.
+    if !status.is_empty() {
+        let tw = text_w(skin, status, 1);
+        let bw = (tw + 24).clamp(80, sc.w.saturating_sub(16));
+        let bx = (sc.w.saturating_sub(bw)) / 2;
+        sc.glass(bx, 228, bw, 24, 12, true);
+        sc.outline(bx, 228, bw, 24, 12, 1, 0x00FFFFFF, 110);
+        let tx = bx + (bw.saturating_sub(tw)) / 2;
+        cam_label(sc, skin, tx, 236, status, 0x00FFFFFF);
+    }
+
+    // Bottom floating Liquid Glass dock.
+    // Bottom-left mini glass pill: shows what pressing `*` switches to next.
+    sc.glass(10, 274, 78, 24, 12, false);
+    sc.outline(10, 274, 78, 24, 12, 1, 0x00FFFFFF, 70);
+    let next_lbl: &[u8] = match mode {
+        CamMode::Photo => b"* VIDEO",
+        CamMode::Video => b"* SMOOTH",
+        CamMode::Smooth => b"* PHOTO",
+    };
+    let mw = text_w(skin, next_lbl, 1);
+    cam_label(
+        sc,
+        skin,
+        10 + (78usize.saturating_sub(mw)) / 2,
+        282,
+        next_lbl,
+        0x00FFFFFF,
+    );
+
+    // Center circular Liquid Glass shutter / record button.
+    sc.glass(98, 264, 44, 44, 22, true);
+    sc.outline(98, 264, 44, 44, 22, 2, 0x00FFFFFF, 210);
+    let is_video = mode != CamMode::Photo;
+    sc.round_rect(
+        105,
+        271,
+        30,
+        30,
+        15,
+        if is_video || rec { BAD } else { 0x00F4F8FF },
+    );
+    if rec {
+        sc.round_rect(114, 280, 12, 12, 2, 0x00FFFFFF);
+    } else if is_video {
+        let rw = text_w(skin, b"REC", 1);
+        say(
+            sc,
+            skin,
+            105 + (30usize.saturating_sub(rw)) / 2,
+            282,
+            b"REC",
+            1,
+            0x00FFFFFF,
+        );
+    } else {
+        let ow = text_w(skin, b"OK", 1);
+        say(
+            sc,
+            skin,
+            105 + (30usize.saturating_sub(ow)) / 2,
+            282,
+            b"OK",
+            1,
+            0x00182230,
+        );
+    }
+
+    // Bottom-right mini glass pill: BACK.
+    sc.glass(152, 274, 78, 24, 12, false);
+    sc.outline(152, 274, 78, 24, 12, 1, 0x00FFFFFF, 70);
+    let bw = text_w(skin, b"BACK", 1);
+    cam_label(
+        sc,
+        skin,
+        152 + (78usize.saturating_sub(bw)) / 2,
+        282,
+        b"BACK",
+        0x00FFFFFF,
+    );
+}
+
+fn fmt_size_compact(bytes: u32, out: &mut [u8; 8]) -> usize {
+    if bytes >= 1_048_576 {
+        let tenths = (bytes as u64 * 10) / 1_048_576;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        let mut n = fmt_u64(whole, out);
+        out[n] = b'.';
+        n += 1;
+        out[n] = b'0' + frac as u8;
+        n += 1;
+        out[n] = b'M';
+        n + 1
+    } else if bytes >= 1024 {
+        let kb = bytes as u64 / 1024;
+        let n = fmt_u64(kb, out);
+        out[n] = b'K';
+        n + 1
+    } else {
+        let n = fmt_u64(bytes as u64, out);
+        out[n] = b'B';
+        n + 1
+    }
+}
+
+fn rgb565_to_888(c: u16) -> u32 {
+    let r = ((c >> 11) & 0x1f) as u32;
+    let g = ((c >> 5) & 0x3f) as u32;
+    let b = (c & 0x1f) as u32;
+    let r8 = (r << 3) | (r >> 2);
+    let g8 = (g << 2) | (g >> 4);
+    let b8 = (b << 3) | (b >> 2);
+    (r8 << 16) | (g8 << 8) | b8
+}
+
+/// iPhone-style 3x3 thumbnail grid for `/mnt/photos` (photos + videos).
+pub fn draw_photos(
+    sc: &Screen,
+    st: &Status,
+    thumbs: &[Option<&[u16; 72 * 72]>; 9],
+    is_vid: &[bool; 9],
+    count: usize,
+    sel: usize,
+    top_row: usize,
+    skin: Skin,
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    say(sc, skin, 12, 46, b"PHOTOS", 2, head);
+
+    if count == 0 {
+        say_c(sc, skin, 150, b"NO PHOTOS", 2, dim);
+        say_c(sc, skin, 298, b"BACK=OUT", 1, dim);
+        return;
+    }
+
+    let mut cb = [0u8; 16];
+    let mut cn = fmt_u64((sel + 1) as u64, &mut cb);
+    cb[cn] = b'/';
+    cn += 1;
+    cn += fmt_u64(count as u64, &mut cb[cn..]);
+    let cw = text_w(skin, &cb[..cn], 1);
+    say(sc, skin, sc.w.saturating_sub(12 + cw), 49, &cb[..cn], 1, dim);
+
+    let xs: [usize; 3] = [6, 84, 162];
+    let ys: [usize; 3] = [66, 144, 222];
+    let tw = 72usize;
+    let th = 72usize;
+
+    let mut slot = 0usize;
+    while slot < 9 {
+        let idx = top_row * 3 + slot;
+        if idx >= count {
+            break;
+        }
+        let col = slot % 3;
+        let row = slot / 3;
+        let tx = xs[col];
+        let ty = ys[row];
+        if let Some(buf) = thumbs[slot] {
+            for py in 0..th {
+                let d0 = (ty + py) * sc.stride_px;
+                let src_row = py * tw;
+                for px in 0..tw {
+                    // Subtle 3 px rounded corner cutout.
+                    let in_corner = (px < 2 || px >= tw - 2) && (py < 2 || py >= th - 2);
+                    if in_corner {
+                        continue;
+                    }
+                    let di = d0 + tx + px;
+                    if di < sc.fb.len() {
+                        sc.fb[di].set(rgb565_to_888(buf[src_row + px]));
+                    }
+                }
+            }
+        } else {
+            sc.round_rect(tx, ty, tw, th, 4, 0x00182434);
+            let tag: &[u8] = if is_vid[slot] { b"VID" } else { b"PNG" };
+            say(sc, skin, tx + 22, ty + 32, tag, 1, dim);
+        }
+        if is_vid[slot] {
+            sc.round_rect(tx + tw - 28, ty + th - 14, 26, 12, 3, 0x00101824);
+            say(sc, skin, tx + tw - 25, ty + th - 12, b"VID", 1, 0x00FFFFFF);
+        }
+        if idx == sel {
+            sc.outline(tx.saturating_sub(2), ty.saturating_sub(2), tw + 4, th + 4, 6, 2, 0x0080E8FF, 255);
+            sc.outline(tx, ty, tw, th, 4, 1, 0x00FFFFFF, 200);
+        } else {
+            sc.outline(tx, ty, tw, th, 4, 1, 0x00FFFFFF, 60);
+        }
+        slot += 1;
+    }
+
+    say_c(sc, skin, 300, b"ARROWS MOVE  OK VIEW  BACK", 1, dim);
+}
+
+/// Full-bleed 240x320 photo viewer with toggleable floating Liquid Glass HUD.
+pub fn draw_photo_view(
+    sc: &Screen,
+    skin: Skin,
+    buf: &[u32; 240 * 320],
+    name: &[u8],
+    idx: usize,
+    total: usize,
+    size: u32,
+    show_hud: bool,
+    ok: bool,
+) {
+    let pw = sc.w.min(240);
+    let ph = sc.h.min(320);
+    {
+        let mut under = UNDER.borrow_mut();
+        for y in 0..ph {
+            let d0 = y * sc.stride_px;
+            let s0 = y * 240;
+            if ok {
+                if d0 + pw <= sc.fb.len() && s0 + pw <= buf.len() {
+                    for x in 0..pw {
+                        sc.fb[d0 + x].set(buf[s0 + x]);
+                    }
+                }
+                if (y < 36 || y >= 276) && y * sc.w + pw <= under.len() && s0 + pw <= buf.len() {
+                    under[y * sc.w..y * sc.w + pw].copy_from_slice(&buf[s0..s0 + pw]);
+                }
+            } else {
+                if d0 + pw <= sc.fb.len() {
+                    for x in 0..pw {
+                        sc.fb[d0 + x].set(0x000A0E14);
+                    }
+                }
+                if (y < 36 || y >= 276) && y * sc.w + pw <= under.len() {
+                    for x in 0..pw {
+                        under[y * sc.w + x] = 0x000A0E14;
+                    }
+                }
+            }
+        }
+        BACKDROP_VALID.store(false, Ordering::Relaxed);
+    }
+
+    if !ok {
+        say_c(sc, skin, 152, b"DECODE ERROR", 2, BAD);
+    }
+
+    if !show_hud {
+        return;
+    }
+
+    // Top Liquid Glass pill: filename, index, compact size.
+    sc.glass(8, 8, sc.w - 16, 24, 12, true);
+    sc.outline(8, 8, sc.w - 16, 24, 12, 1, 0x00FFFFFF, 90);
+    let shown = if name.len() > 14 { &name[..14] } else { name };
+    cam_label(sc, skin, 18, 16, shown, 0x00FFFFFF);
+    let mut meta = [0u8; 24];
+    let mut mn = fmt_u64((idx + 1) as u64, &mut meta);
+    meta[mn] = b'/';
+    mn += 1;
+    mn += fmt_u64(total.max(1) as u64, &mut meta[mn..]);
+    meta[mn] = b' ';
+    mn += 1;
+    let mut sb = [0u8; 8];
+    let sn = fmt_size_compact(size, &mut sb);
+    meta[mn..mn + sn].copy_from_slice(&sb[..sn]);
+    mn += sn;
+    let mw = text_w(skin, &meta[..mn], 1);
+    cam_label(sc, skin, sc.w.saturating_sub(18 + mw), 16, &meta[..mn], 0x00D8ECFF);
+
+    // Bottom Liquid Glass hint pill.
+    sc.glass(10, 286, sc.w - 20, 24, 12, false);
+    sc.outline(10, 286, sc.w - 20, 24, 12, 1, 0x00FFFFFF, 80);
+    let hint = b"< PREV   OK HUD   NEXT >";
+    let hw = text_w(skin, hint, 1);
+    cam_label(sc, skin, (sc.w.saturating_sub(hw)) / 2, 294, hint, 0x00FFFFFF);
+}
+
+/// Full-bleed 240x320 video player screen with Liquid Glass HUD.
+pub fn draw_video_play(
+    sc: &Screen,
+    skin: Skin,
+    buf: &[u32; 240 * 320],
+    name: &[u8],
+    cur_sec: u32,
+    total_sec: u32,
+    paused: bool,
+    eof: bool,
+) {
+    let pw = sc.w.min(240);
+    let ph = sc.h.min(320);
+    {
+        let mut under = UNDER.borrow_mut();
+        for y in 0..ph {
+            let d0 = y * sc.stride_px;
+            let s0 = y * 240;
+            if d0 + pw <= sc.fb.len() && s0 + pw <= buf.len() {
+                for x in 0..pw {
+                    sc.fb[d0 + x].set(buf[s0 + x]);
+                }
+            }
+            if (y < 36 || y >= 276) && y * sc.w + pw <= under.len() && s0 + pw <= buf.len() {
+                under[y * sc.w..y * sc.w + pw].copy_from_slice(&buf[s0..s0 + pw]);
+            }
+        }
+        BACKDROP_VALID.store(false, Ordering::Relaxed);
+    }
+
+    // Top pill: filename + MM:SS / MM:SS.
+    sc.glass(8, 8, sc.w - 16, 24, 12, true);
+    sc.outline(8, 8, sc.w - 16, 24, 12, 1, 0x00FFFFFF, 90);
+    let shown = if name.len() > 14 { &name[..14] } else { name };
+    cam_label(sc, skin, 18, 16, shown, 0x00FFFFFF);
+    let cm = (cur_sec / 60) % 100;
+    let cs = cur_sec % 60;
+    let tm = (total_sec / 60) % 100;
+    let ts = total_sec % 60;
+    let t: [u8; 11] = [
+        b'0' + (cm / 10) as u8,
+        b'0' + (cm % 10) as u8,
+        b':',
+        b'0' + (cs / 10) as u8,
+        b'0' + (cs % 10) as u8,
+        b'/',
+        b'0' + (tm / 10) as u8,
+        b'0' + (tm % 10) as u8,
+        b':',
+        b'0' + (ts / 10) as u8,
+        b'0' + (ts % 10) as u8,
+    ];
+    let tw = text_w(skin, &t, 1);
+    cam_label(sc, skin, sc.w.saturating_sub(18 + tw), 16, &t, 0x00D8ECFF);
+
+    // Bottom pill.
+    sc.glass(10, 286, sc.w - 20, 24, 12, false);
+    sc.outline(10, 286, sc.w - 20, 24, 12, 1, 0x00FFFFFF, 80);
+    let hint = if eof {
+        b"ENDED   BACK TO PHOTOS".as_slice()
+    } else if paused {
+        b"PAUSED   OK PLAY   BACK".as_slice()
+    } else {
+        b"OK PAUSE   BACK".as_slice()
+    };
+    let hw = text_w(skin, hint, 1);
+    cam_label(sc, skin, (sc.w.saturating_sub(hw)) / 2, 294, hint, 0x00FFFFFF);
 }
 
 pub fn copy(src: &[u8], dst: &mut [u8]) -> usize {
@@ -3705,15 +4440,34 @@ fn panel_row(sc: &Screen, skin: Skin, y: usize, lit: bool) {
 
 /// The address book list. Index `contacts::count()` is the "+ NEW CONTACT" row,
 /// so adding is a list entry rather than a hidden key.
-pub fn draw_contacts(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usize) {
+pub fn draw_contacts(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    sel: usize,
+    top: usize,
+    query: &[u8],
+) {
     draw_status_bar(sc, st, skin);
     let head = head_color(skin);
     let dim = quiet_color(skin);
-    let n = crate::contacts::count();
+    let n = crate::contacts::filtered_count(query);
     say(sc, skin, 12, 34, b"CONTACTS", 2, head);
     let mut cb = [0u8; 8];
     let cn = fmt_u64(n as u64, &mut cb);
     say(sc, skin, sc.w - 18 - text_w(skin, &cb[..cn], 1), 40, &cb[..cn], 1, dim);
+
+    let y_start = if !query.is_empty() {
+        let mut qb = [0u8; 24];
+        let mut qk = copy(b"T9: ", &mut qb);
+        let take = query.len().min(16);
+        qb[qk..qk + take].copy_from_slice(&query[..take]);
+        qk += take;
+        say(sc, skin, 14, 54, &qb[..qk], 1, GOOD);
+        68usize
+    } else {
+        58usize
+    };
 
     let rows = LIST_VIEW;
     let mut r = 0usize;
@@ -3722,27 +4476,135 @@ pub fn draw_contacts(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usiz
         if i > n {
             break;
         }
-        let y = 58 + r * 40;
+        let y = y_start + r * 40;
         panel_row(sc, skin, y, i == sel);
         if i == n {
             say(sc, skin, 26, y + 11, b"+ NEW CONTACT", 1, head);
-        } else if let Some(c) = crate::contacts::get(i) {
-            let letter = avatar_letter(c.name());
-            draw_avatar(sc, 24, y + 5, 24, letter, crate::contacts::hue(c.name()));
-            say(sc, skin, 56, y + 6, c.name(), 1, body(skin));
-            let mut nb = [0u8; 20];
-            let nn = fmt_number(c.number(), &mut nb);
-            say(sc, skin, 56, y + 20, &nb[..nn], 1, dim);
-            if c.fav {
-                sc.text(sc.w - 26, y + 9, b"*", 2, WARN);
+        } else if let Some(ri) = crate::contacts::filtered_index(query, i) {
+            if let Some(c) = crate::contacts::get(ri) {
+                let letter = avatar_letter(c.name());
+                draw_avatar(sc, 24, y + 5, 24, letter, crate::contacts::hue(c.name()));
+                say(sc, skin, 56, y + 6, c.name(), 1, body(skin));
+                let mut nb = [0u8; 20];
+                let nn = fmt_number(c.number(), &mut nb);
+                say(sc, skin, 56, y + 20, &nb[..nn], 1, dim);
+                if c.fav {
+                    sc.text(sc.w - 26, y + 9, b"*", 2, WARN);
+                }
             }
         }
         r += 1;
     }
     if n == 0 {
-        say_c(sc, skin, 226, b"NO CONTACTS YET", 1, dim);
+        say_c(
+            sc,
+            skin,
+            226,
+            if query.is_empty() { b"NO CONTACTS YET" } else { b"NO MATCHES" },
+            1,
+            dim,
+        );
     }
-    say_c(sc, skin, 272, b"OK=OPEN  CALL=DIAL  BACK=OUT", 1, dim);
+    say_c(sc, skin, 272, b"0-9 SEARCH  OK OPEN  CALL DIAL", 1, dim);
+}
+
+/// Recent calls list (`OUT` / `IN` / `MISS`).
+pub fn draw_recents(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usize) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let n = crate::recents::count();
+    say(sc, skin, 12, 34, b"RECENTS", 2, head);
+    let mut cb = [0u8; 8];
+    let cn = fmt_u64(n as u64, &mut cb);
+    say(sc, skin, sc.w - 18 - text_w(skin, &cb[..cn], 1), 40, &cb[..cn], 1, dim);
+
+    let rows = 5usize;
+    let mut r = 0usize;
+    while r < rows {
+        let i = top + r;
+        if i >= n {
+            break;
+        }
+        let y = 58 + r * 40;
+        panel_row(sc, skin, y, i == sel);
+        if let Some(rec) = crate::recents::get(i) {
+            let (tag, col): (&[u8], u32) = match rec.kind {
+                crate::recents::KIND_OUT => (b"OUT", GOOD),
+                crate::recents::KIND_IN => (b"IN", head),
+                _ => (b"MISS", BAD),
+            };
+            say(sc, skin, 20, y + 6, tag, 1, col);
+            let mut label_buf = [0u8; 28];
+            let take = if let Some(ci) = crate::contacts::find(rec.number()) {
+                if let Some(c) = crate::contacts::get(ci) {
+                    let t = c.name().len().min(18);
+                    label_buf[..t].copy_from_slice(&c.name()[..t]);
+                    t
+                } else {
+                    let t = rec.number().len().min(18);
+                    label_buf[..t].copy_from_slice(&rec.number()[..t]);
+                    t
+                }
+            } else {
+                let t = rec.number().len().min(18);
+                label_buf[..t].copy_from_slice(&rec.number()[..t]);
+                t
+            };
+            say(sc, skin, 54, y + 6, &label_buf[..take], 1, body(skin));
+            say(sc, skin, 54, y + 20, rec.number(), 1, dim);
+        }
+        r += 1;
+    }
+    if n == 0 {
+        say_c(sc, skin, 160, b"NO RECENT CALLS", 1, dim);
+    }
+    say_c(sc, skin, 286, b"OK/CALL DIAL  BACK", 1, dim);
+}
+
+/// Manual time set screen (`YEAR`, `MONTH`, `DAY`, `HOUR`, `MIN`).
+pub fn draw_time_set(sc: &Screen, st: &Status, skin: Skin, vals: [i32; 5], row: usize) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    say_c(sc, skin, 42, b"SET TIME", 2, head);
+    const LABELS: [&[u8]; 5] = [b"YEAR", b"MONTH", b"DAY", b"HOUR", b"MIN"];
+    let mut i = 0usize;
+    while i < 5 {
+        let y = 78 + i * 38;
+        let lit = i == row;
+        row_panel(sc, skin, 16, y, sc.w - 32, 32, lit);
+        say(sc, skin, 28, y + 10, LABELS[i], 1, ink(skin, lit));
+        let mut vb = [0u8; 16];
+        let mut vk = 0usize;
+        if lit {
+            vb[vk] = b'<';
+            vk += 1;
+            vb[vk] = b' ';
+            vk += 1;
+        }
+        let v = vals[i].max(0) as u64;
+        if i == 0 {
+            vk += fmt_u64(v, &mut vb[vk..]);
+        } else {
+            vk += fmt_pad2(v, &mut vb[vk..]);
+        }
+        if lit {
+            vb[vk] = b' ';
+            vk += 1;
+            vb[vk] = b'>';
+            vk += 1;
+        }
+        let vw = text_w(skin, &vb[..vk], 1);
+        say(sc, skin, sc.w - 28 - vw, y + 10, &vb[..vk], 1, ink(skin, lit));
+        i += 1;
+    }
+    say_c(sc, skin, 286, b"L/R ADJ  OK SAVE  BACK", 1, dim);
+}
+
+/// Full-white screen flashlight (backlight 255 controlled by `main.rs`).
+pub fn draw_flashlight(sc: &Screen) {
+    sc.clear(0x00FFFFFF);
 }
 
 /// One contact: identity and the four actions.
@@ -3787,7 +4649,73 @@ pub fn draw_contact(sc: &Screen, st: &Status, skin: Skin, idx: usize, row: usize
     let _ = head;
 }
 
-/// Name/number entry. `field` 0 = name, 1 = number, 2 = SAVE.
+/// Name/number entry with spatial two-tap neighbor-key overlay for the NAME field.
+pub fn draw_contact_edit_ime(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    title: &[u8],
+    name: &[u8],
+    number: &[u8],
+    field: usize,
+    upper: bool,
+    note: &[u8],
+    overlay_key: u16,
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    say_c(sc, skin, 44, title, 1, head);
+    say(
+        sc,
+        skin,
+        sc.w.saturating_sub(36),
+        44,
+        if upper { b"ABC" } else { b"abc" },
+        1,
+        if upper { 0x0080E8FF } else { dim },
+    );
+
+    let label = |y: usize, s: &[u8], lit: bool| {
+        panel_row(sc, skin, y, lit);
+        say(sc, skin, 24, y + 5, s, 1, if lit { head } else { dim });
+    };
+    label(60, b"NAME", field == 0);
+    let mut nb = [0u8; 20];
+    copy(name, &mut nb);
+    say(sc, skin, 24, 74, &nb[..name.len().min(20)], 1, body(skin));
+    if field == 0 {
+        sc.rect(26 + text_w(skin, &name[..name.len().min(20)], 1), 72, 2, 10, head);
+    }
+
+    label(106, b"NUMBER", field == 1);
+    say(sc, skin, 24, 120, number, 1, body(skin));
+    if field == 1 {
+        sc.rect(26 + text_w(skin, number, 1), 118, 2, 10, head);
+    }
+
+    let y = 156;
+    panel_row(sc, skin, y, field == 2);
+    say_c(sc, skin, y + 10, b"SAVE CONTACT", 1, if field == 2 { head } else { body(skin) });
+
+    if !note.is_empty() {
+        say_c(sc, skin, 198, note, 1, BAD);
+    }
+    if field == 0 {
+        say_c(sc, skin, 286, b"TAP=KEY  HOLD=0-9  #=DEL  *=ABC", 1, dim);
+    } else if field == 1 {
+        say_c(sc, skin, 286, b"0-9 DIGIT  *=+  #=DEL  UP/DN", 1, dim);
+    } else {
+        say_c(sc, skin, 286, b"OK=SAVE CONTACT   UP/DN=FIELD", 1, dim);
+    }
+    say_c(sc, skin, 299, b"UP/DN=FIELD  BACK=CANCEL", 1, dim);
+
+    if field == 0 && overlay_key != 0 {
+        draw_spatial_overlay(sc, skin, overlay_key, upper);
+    }
+}
+
+/// Legacy wrapper kept for non-IME callers.
 pub fn draw_contact_edit(
     sc: &Screen,
     st: &Status,
@@ -3798,39 +4726,7 @@ pub fn draw_contact_edit(
     field: usize,
     note: &[u8],
 ) {
-    draw_status_bar(sc, st, skin);
-    let head = head_color(skin);
-    let dim = quiet_color(skin);
-    say_c(sc, skin, 32, title, 1, head);
-
-    let mut label = |y: usize, s: &[u8], lit: bool| {
-        panel_row(sc, skin, y, lit);
-        say(sc, skin, 24, y + 5, s, 1, if lit { head } else { dim });
-    };
-    label(58, b"NAME", field == 0);
-    let mut nb = [0u8; 20];
-    copy(name, &mut nb);
-    say(sc, skin, 24, 72, &nb[..name.len().min(20)], 1, body(skin));
-    if field == 0 {
-        sc.rect(26 + text_w(skin, &name[..name.len().min(20)], 1), 70, 1, 10, head);
-    }
-
-    label(104, b"NUMBER", field == 1);
-    say(sc, skin, 24, 118, number, 1, body(skin));
-    if field == 1 {
-        sc.rect(26 + text_w(skin, number, 1), 116, 1, 10, head);
-    }
-
-    let y = 156;
-    panel_row(sc, skin, y, field == 2);
-    say_c(sc, skin, y + 10, b"SAVE CONTACT", 1, if field == 2 { head } else { body(skin) });
-
-    say_c(sc, skin, 232, b"1-9 MULTI-TAP 0 SPACE", 1, dim);
-    say_c(sc, skin, 246, b"*=CASE  LEFT=DEL  UP/DN=FIELD", 1, dim);
-    say_c(sc, skin, 272, b"OK=SAVE WHEN ON SAVE", 1, dim);
-    if !note.is_empty() {
-        say_c(sc, skin, 200, note, 1, BAD);
-    }
+    draw_contact_edit_ime(sc, st, skin, title, name, number, field, false, note, 0);
 }
 
 // -------------------------------------------------------------------- messages
@@ -3850,24 +4746,22 @@ pub fn draw_threads(sc: &Screen, st: &Status, skin: Skin, sel: usize, top: usize
     let mut r = 0usize;
     while r < rows {
         let i = top + r;
-        if i > n + 1 {
+        if i > n {
             break;
         }
         let y = 58 + r * 40;
         panel_row(sc, skin, y, i == sel);
         if i == n {
             say(sc, skin, 26, y + 11, b"+ NEW MESSAGE", 1, head);
-        } else if i == n + 1 {
-            say(sc, skin, 26, y + 11, b"CHECK FOR MESSAGES", 1, head);
         } else if let Some(m) = crate::messaging::get(idxs[i]) {
             let mut nb = [0u8; 20];
             let nn = fmt_number(m.peer(), &mut nb);
-            let label = crate::contacts::label(m.peer(), &nb[..nn]);
+            let mut lb = [0u8; 20];
+            let ln = crate::contacts::label_copy(m.peer(), &nb[..nn], &mut lb);
+            let label = &lb[..ln];
             let letter = avatar_letter(label);
             draw_avatar(sc, 24, y + 5, 24, letter, crate::contacts::hue(label));
-            let mut lb = [0u8; 20];
-            let ln = copy(label, &mut lb);
-            say(sc, skin, 56, y + 6, &lb[..ln], 1, body_c);
+            say(sc, skin, 56, y + 6, label, 1, body_c);
             let mut sb = [0u8; 26];
             let mut sn = 0usize;
             if m.out {
@@ -3900,15 +4794,14 @@ pub fn draw_thread(
     draw_status_bar(sc, st, skin);
     let head = head_color(skin);
     let dim = quiet_color(skin);
-    let body_c = body(skin);
     let mut nb = [0u8; 20];
     let nn = fmt_number(peer, &mut nb);
-    let label = crate::contacts::label(peer, &nb[..nn]);
+    let mut lb = [0u8; 20];
+    let ln = crate::contacts::label_copy(peer, &nb[..nn], &mut lb);
+    let label = &lb[..ln];
     let letter = avatar_letter(label);
     draw_avatar(sc, 14, 30, 26, letter, crate::contacts::hue(label));
-    let mut lb = [0u8; 20];
-    let ln = copy(label, &mut lb);
-    say(sc, skin, 48, 36, &lb[..ln], 2, head);
+    say(sc, skin, 48, 36, label, 2, head);
 
     // Collect this peer's messages, newest last, then take the window that ends
     // `scroll` from the bottom.
@@ -3923,26 +4816,80 @@ pub fn draw_thread(
             }
         }
     }
-    let per = 5usize;
     let end = n.saturating_sub(scroll);
-    let start = end.saturating_sub(per);
+    let mut start = end;
+    let mut used = 0usize;
+    while start > 0 {
+        let k = start - 1;
+        let Some(m) = crate::messaging::get(mine[k]) else { break };
+        let tlen = m.text().len();
+        let bh = if tlen > 44 { 44 } else if tlen > 22 { 32 } else { 20 };
+        let need = bh + if m.out && k + 1 == n { 12 } else { 6 };
+        if start < end && used + need > 180 {
+            break;
+        }
+        used += need;
+        start = k;
+    }
     let mut y = 66usize;
     for k in start..end {
         if let Some(m) = crate::messaging::get(mine[k]) {
             let text = m.text();
-            let shown = text.get(..22).unwrap_or(text);
-            let tw = text_w(skin, shown, 1) + 12;
+            let l1 = text.get(..22).unwrap_or(text);
+            let l2 = if text.len() > 22 {
+                let rest = &text[22..];
+                rest.get(..22).unwrap_or(rest)
+            } else {
+                b""
+            };
+            let l3 = if text.len() > 44 {
+                let rest = &text[44..];
+                rest.get(..22).unwrap_or(rest)
+            } else {
+                b""
+            };
+            let tw1 = text_w(skin, l1, 1);
+            let tw2 = if !l2.is_empty() { text_w(skin, l2, 1) } else { 0 };
+            let tw3 = if !l3.is_empty() { text_w(skin, l3, 1) } else { 0 };
+            let bw = tw1.max(tw2).max(tw3) + 14;
+            let bh = if !l3.is_empty() {
+                44
+            } else if !l2.is_empty() {
+                32
+            } else {
+                20
+            };
+            if y + bh > 250 {
+                break;
+            }
             let x = if m.out {
-                sc.w.saturating_sub(tw + 8)
+                sc.w.saturating_sub(bw + 8)
             } else {
                 8
             };
-            let fill = if m.out { hsv_rgb(205, 90, 70) } else { hsv_rgb(210, 30, 150) };
-            sc.round_rect(x, y, tw + 8, 20, 8, fill);
-            say(sc, skin, x + 6, y + 6, shown, 1, if m.out { 0x00FFFFFF } else { body_c });
-            y += 26;
-            if y > 250 {
-                break;
+            let fill = if m.out { hsv_rgb(205, 90, 70) } else { 0x001E2E40 };
+            sc.round_rect(x, y, bw, bh, 8, fill);
+            if !m.out {
+                sc.outline(x, y, bw, bh, 8, 1, 0x00FFFFFF, 60);
+            }
+            let ink_c = 0x00FFFFFF;
+            say(sc, skin, x + 7, y + 6, l1, 1, ink_c);
+            if !l2.is_empty() {
+                say(sc, skin, x + 7, y + 18, l2, 1, ink_c);
+            }
+            if !l3.is_empty() {
+                say(sc, skin, x + 7, y + 30, l3, 1, ink_c);
+            }
+            y += bh + 2;
+            // iMessage-style delivery label under the newest outgoing bubble.
+            if m.out && k + 1 == n {
+                let lbl: &[u8] = if m.delivered { b"DELIVERED" } else { b"SENT" };
+                let lc = if m.delivered { 0x0080E8FF } else { dim };
+                let lw = text_w(skin, lbl, 1);
+                say(sc, skin, sc.w.saturating_sub(lw + 10), y, lbl, 1, lc);
+                y += 10;
+            } else {
+                y += 4;
             }
         }
     }
@@ -3950,12 +4897,170 @@ pub fn draw_thread(
         say_c(sc, skin, 160, b"NO MESSAGES", 1, dim);
     }
     if !note.is_empty() {
-        say_c(sc, skin, 250, note, 1, BAD);
+        let nc = if note == b"SENT" || note == b"SENDING..." { 0x0080E8FF } else { BAD };
+        say_c(sc, skin, 250, note, 1, nc);
     }
-    say_c(sc, skin, 272, b"OK=WRITE  UP=OLDER  BACK=OUT", 1, dim);
+    say_c(sc, skin, 272, b"OK=REPLY  UP/DN=SCROLL  BACK", 1, dim);
 }
 
-/// Compose. `text` is the live buffer; the caret is drawn after it.
+/// Compose with predictive bar, quick replies, and spatial two-tap neighbor overlay.
+pub fn draw_compose_ime(
+    sc: &Screen,
+    st: &Status,
+    skin: Skin,
+    peer: &[u8],
+    text: &[u8],
+    upper: bool,
+    note: &[u8],
+    overlay_key: u16,
+    suggestions: &[&[u8]],
+    pred_sel: usize,
+    focus_send: bool,
+    is_quick: bool,
+) {
+    draw_status_bar(sc, st, skin);
+    let head = head_color(skin);
+    let dim = quiet_color(skin);
+    let mut nb = [0u8; 20];
+    let nn = fmt_number(peer, &mut nb);
+    let mut lb = [0u8; 20];
+    let ln = crate::contacts::label_copy(peer, &nb[..nn], &mut lb);
+    let label = &lb[..ln];
+    say(sc, skin, 12, 44, b"TO ", 1, dim);
+    say(sc, skin, 30, 44, label, 1, head);
+    say(
+        sc,
+        skin,
+        sc.w.saturating_sub(36),
+        44,
+        if upper { b"ABC" } else { b"abc" },
+        1,
+        if upper { 0x0080E8FF } else { dim },
+    );
+
+    // Predictive text / quick-reply strip directly above the message field.
+    sc.glass(6, 58, sc.w - 12, 26, 10, false);
+    sc.outline(6, 58, sc.w - 12, 26, 10, 1, 0x00FFFFFF, 70);
+    if !suggestions.is_empty() {
+        let mut sx = 10usize;
+        let sel_idx = pred_sel.min(suggestions.len() - 1);
+        // Start slightly earlier if selected chip would be off-screen.
+        let mut start = 0usize;
+        let mut est = 10usize;
+        for (k, w) in suggestions.iter().enumerate() {
+            let cw = text_w(skin, w, 1) + 12;
+            if k <= sel_idx && est + cw > sc.w - 10 {
+                start = k;
+                est = 10;
+            }
+            est += cw + 4;
+        }
+        let mut k = start;
+        while k < suggestions.len() {
+            let w = suggestions[k];
+            let cw = (text_w(skin, w, 1) + 12).min(sc.w - 20);
+            if sx + cw > sc.w - 8 && k > start {
+                break;
+            }
+            let lit = k == sel_idx && !focus_send;
+            if lit {
+                sc.round_rect(sx, 62, cw, 18, 7, if is_quick { 0x001E4A68 } else { 0x0024587A });
+                sc.outline(sx, 62, cw, 18, 7, 1, 0x0080E8FF, 230);
+            } else {
+                sc.round_rect(sx, 62, cw, 18, 7, 0x00122030);
+            }
+            say(sc, skin, sx + 6, 67, w, 1, if lit { 0x00FFFFFF } else { 0x00B8D0E4 });
+            sx += cw + 4;
+            k += 1;
+        }
+    }
+
+    // Message field.
+    sc.glass(6, 90, sc.w - 12, 90, 12, false);
+    sc.outline(6, 90, sc.w - 12, 90, 12, 1, 0x00FFFFFF, 90);
+    let mut y = 98usize;
+    let mut i = 0usize;
+    while i < text.len() {
+        let end = (i + 24).min(text.len());
+        say(sc, skin, 14, y, &text[i..end], 1, body(skin));
+        y += 13;
+        i = end;
+        if y > 164 {
+            break;
+        }
+    }
+    let line = (text.len() / 24).min(5);
+    let cs = line * 24;
+    let cx = 14 + text_w(skin, &text[cs.min(text.len())..], 1);
+    sc.rect(cx.min(sc.w - 12), 98 + 13 * line, 2, 10, head);
+
+    let mut cb = [0u8; 8];
+    let cn = fmt_u64(text.len() as u64, &mut cb);
+    say(sc, skin, 14, 165, &cb[..cn], 1, dim);
+    say(sc, skin, 14 + text_w(skin, &cb[..cn], 1), 165, b"/120", 1, dim);
+
+    if !note.is_empty() {
+        say(sc, skin, sc.w.saturating_sub(14 + text_w(skin, note, 1)), 165, note, 1, BAD);
+    }
+
+    // SEND button.
+    sc.glass(64, 190, sc.w - 128, 28, 14, focus_send);
+    sc.outline(
+        64,
+        190,
+        sc.w - 128,
+        28,
+        14,
+        if focus_send { 2 } else { 1 },
+        if focus_send { 0x0080E8FF } else { 0x00FFFFFF },
+        if focus_send { 255 } else { 100 },
+    );
+    say_c(sc, skin, 199, b"SEND", 1, if focus_send { 0x00FFFFFF } else { head });
+
+    say_c(sc, skin, 286, b"TAP=KEY  HOLD=0-9  #=DEL  *=ABC", 1, dim);
+    say_c(sc, skin, 299, b"<> PRED  OK=PICK/SEND  BACK", 1, dim);
+
+    // High-contrast spatial two-tap neighbor-key overlay.
+    if overlay_key != 0 {
+        draw_spatial_overlay(sc, skin, overlay_key, upper);
+    }
+}
+
+fn draw_spatial_overlay(sc: &Screen, skin: Skin, overlay_key: u16, upper: bool) {
+    if let Some(ov) = crate::compose_ime::overlay(overlay_key) {
+        let (ox, ow) = match ov.align {
+            crate::compose_ime::Align::Left => (6usize, 156usize),
+            crate::compose_ime::Align::Full => (6usize, 228usize),
+            crate::compose_ime::Align::Right => (78usize, 156usize),
+        };
+        let cell_h = 30usize;
+        let gap = 6usize;
+        let oh = ov.rows as usize * cell_h + (ov.rows as usize + 1) * gap;
+        let oy = 278usize.saturating_sub(oh);
+        sc.round_rect(ox, oy, ow, oh, 12, 0x000A1420);
+        sc.outline(ox, oy, ow, oh, 12, 2, 0x0080E8FF, 255);
+        let cols = ov.cols as usize;
+        let cell_w = (ow - (cols + 1) * gap) / cols;
+        for it in ov.items {
+            let cx = ox + gap + it.grid_col as usize * (cell_w + gap);
+            let cy = oy + gap + it.grid_row as usize * (cell_h + gap);
+            sc.round_rect(cx, cy, cell_w, cell_h, 8, 0x001A2E44);
+            sc.outline(cx, cy, cell_w, cell_h, 8, 1, 0x00B8E4FF, 190);
+            let kl = [it.key_label];
+            say(sc, skin, cx + 6, cy + 11, &kl, 1, 0x0080E8FF);
+            let ch_b = if upper && it.ch.is_ascii_lowercase() {
+                it.ch.to_ascii_uppercase()
+            } else {
+                it.ch
+            };
+            let ls = [ch_b];
+            let lw = text_w(skin, &ls, 2);
+            say(sc, skin, cx + cell_w.saturating_sub(lw + 8), cy + 6, &ls, 2, 0x00FFFFFF);
+        }
+    }
+}
+
+/// Legacy wrapper kept for non-IME callers.
 pub fn draw_compose(
     sc: &Screen,
     st: &Status,
@@ -3965,49 +5070,6 @@ pub fn draw_compose(
     upper: bool,
     note: &[u8],
 ) {
-    draw_status_bar(sc, st, skin);
-    let head = head_color(skin);
-    let dim = quiet_color(skin);
-    let mut nb = [0u8; 20];
-    let nn = fmt_number(peer, &mut nb);
-    let label = crate::contacts::label(peer, &nb[..nn]);
-    say_c(sc, skin, 32, b"TO", 1, dim);
-    say_c(sc, skin, 46, label, 1, head);
-
-    panel_row(sc, skin, 70, false);
-    // Three lines of 20 characters, word-blind (the panel has no room for a
-    // proportional wrap and a split mid-word is easier to follow than a jump).
-    let mut y = 80usize;
-    let mut i = 0usize;
-    while i < text.len() {
-        let end = (i + 20).min(text.len());
-        say(sc, skin, 22, y, &text[i..end], 1, body(skin));
-        y += 12;
-        i = end;
-        if y > 160 {
-            break;
-        }
-    }
-    // Caret: end of the buffer, at the start of the line it lands on. A caret
-    // drawn under the last character would sit above the wrong line as soon as
-    // the text wraps.
-    let line = text.len() / 20;
-    let cs = line * 20;
-    let cx = 22 + text_w(skin, &text[cs..], 1);
-    sc.rect(cx, 80 + 12 * line, 1, 9, head);
-
-    let mut cb = [0u8; 8];
-    let cn = fmt_u64(text.len() as u64, &mut cb);
-    say(sc, skin, 22, 196, &cb[..cn], 1, dim);
-    say(sc, skin, 44, 196, b"/120", 1, dim);
-
-    panel_row(sc, skin, 220, true);
-    say_c(sc, skin, 230, b"SEND", 1, head);
-
-    say_c(sc, skin, 256, if upper { b"CASE: ABC" } else { b"CASE: abc" }, 1, dim);
-    if !note.is_empty() {
-        say_c(sc, skin, 208, note, 1, BAD);
-    }
-    say_c(sc, skin, 270, b"*=CASE  LEFT=DEL  OK=SEND", 1, dim);
-    say_c(sc, skin, 282, b"BACK=OUT", 1, dim);
+    let empty: [&[u8]; 0] = [];
+    draw_compose_ime(sc, st, skin, peer, text, upper, note, 0, &empty, 0, true, false);
 }

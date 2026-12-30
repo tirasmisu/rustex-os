@@ -9,15 +9,20 @@ edition = "2021"
 [[bin]]
 name = "vortex-fb"
 path = "src/main.rs"
+test = false
 
 [[bin]]
 name = "vortex-init"
 path = "src/init.rs"
+test = false
 
 [dependencies]
 
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 panic = "abort"
-opt-level = 2
-lto = false
+opt-level = 3
+lto = "fat"
 codegen-units = 1

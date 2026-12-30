@@ -1,16 +1,16 @@
 # Rustex OS
 
 A phone operating system for the Vortex V3 flip phone, written from the top down
-in Rust — no Linux userspace, no libc, no bionic, no Android framework, no Java.
+in Rust: no Linux userspace, no libc, no bionic, no Android framework, no Java.
 
-The handset is a MediaTek **MT6739** (4× Cortex-A53, armv7, no LPAE) with an
-**MT6357** PMIC, **2 GB** RAM, a **1000 mAh** cell, a 240×320 main panel and a
-128×128 outer panel on the hinge. It has **no touchscreen**: input is a numeric
+The handset is a MediaTek **MT6739** (4x Cortex-A53, armv7, no LPAE) with an
+**MT6357** PMIC, **2 GB** RAM, a **1000 mAh** cell, a 240x320 main panel and a
+128x128 outer panel on the hinge. It has **no touchscreen**: input is a numeric
 keypad, a D-pad, and a hall sensor that reports the hinge.
 
-Everything that displays, charges, talks to the modem and draws the UI is ours.
-The parts that are not ours are closed silicon and closed firmware, and the
-architecture is built around that line rather than against it.
+Everything that displays, charges, talks to the modem, captures media, and draws
+the UI is ours. The parts that are not ours are closed silicon and closed firmware,
+and the architecture is built around that line rather than against it.
 
 ## The one rule
 
@@ -18,8 +18,8 @@ architecture is built around that line rather than against it.
 
 ```
 your UI, your apps, your init, your kernel, your bootloader
-──────────────────────────── your code above this line ────
-vendor HALs, RIL, IMS blobs   (closed — driven, not owned)
+---------------------------- your code above this line ----
+vendor HALs, RIL, IMS blobs   (closed: driven, not owned)
 modem firmware + preloader    (signed silicon, immutable)
 ```
 
@@ -31,65 +31,78 @@ stack makes zero calls. That boundary is the difference between an OS and a bric
 The boundary is also **much higher than it first appears**: the kernel and the
 bootloader are both fully replaceable. See `docs/POSSESSION.md`.
 
-## Status
+## Status (v518)
 
-Two facts define where this project is.
+**The phone runs Rustex OS end to end as a real daily-capable flip phone OS.**
+`vortex-init` is PID 1; both displays, the hinge, the keypad, charging, standby
+power, call audio, SMS, contacts, camera, photos, video, and IPv4/IPv6 cellular
+packet data are driven by our own `no_std` Rust code.
 
-**The phone runs our OS as a real OS.** `vortex-init` is PID 1; the panel, the
-hinge, the keypad, the charger and both displays are driven by our own code.
-Measured on the handset, not estimated:
+- **Adaptive Dual-Display UI (`vortex-fb`)**: Raw ARM syscall renderer driving
+  both the 240x320 main panel and 128x128 outer hinge panel with pipelined
+  non-blocking DBI transfers, adaptive refresh throttling (`20 fps` calm motion,
+  high-speed active sliding, sleep when idle), liquid-glass quick-access bar
+  (volume, brightness, cellular, airplane mode), sliding pager, and T9 keypad
+  compose IME (`compose_ime.rs`).
+- **Deep-Sleep Standby & Battery Efficiency (v511-v518)**: Real suspend/wake via
+  hall-sensor hinge interrupt (`EINT 5`), `MTKFB_POWERON/POWEROFF` panel sleep,
+  dark-on-battery modem URC suppression (`AT+ECSQ=0`, `AT+CSCON=0`, `AT+ECELL=7,0`
+  while keeping incoming call/SMS paging intact), 15-minute healthy PDN backoff,
+  automatic `CpuProfile::Dim` (416 MHz) during idle, skipped PMIC ADC polling
+  outside the System screen, audio codec power-down after chimes/calls, capped
+  tmpfs logs, and fixed DTB `SwitchCharging` (845 mA fast charge).
+- **Cellular Voice, SMS & Data**: Incoming/outgoing call audio (speaker, mute,
+  in-call volume, Sound/Vibrate/Silent ringer modes, stock audio HAL voice path
+  replayed in Rust PID 1), SMS (`messaging.rs`), Contacts with T9 search
+  (`contacts.rs`), Call Recents (`recents.rs`), persistent `nvdata` settings
+  that survive reflashing, and verified end-to-end IPv4/IPv6 cellular packet data.
+- **Camera, Photos & Video**: Bare-metal Rust camera driver (`camera.rs`) +
+  C2599 MIPI raw sensor kernel driver (`kernel-patches/imgsensor/c2599_mipi_raw/`),
+  Camera UI (`cam_ui.rs`), Photos gallery (`photos_ui.rs`), and Video
+  recording/playback (`video_rec.rs`, `video_play.rs`).
 
-- Display: triple-buffered flip through our own kernel ioctl, ~50 fps, both panels.
-- Charging: fast charge proven — 845 mA into the cell, percentage tracking the
-  fuel gauge, DTB charging algorithm fixed from `LinearCharging` to
-  `SwitchCharging` (the documented MTK watchdog).
-- Power: `power` console command reports battery, charge switch and per-daemon CPU.
-- Interface: numeric keypad + D-pad + hinge, 12 keys, every screen reachable.
-
-**Packet data works, end to end, on both families.** Verified on one boot with no
-manual AT commands:
-
-```
-data: tcp 1.1.1.1:80                     connect=0 wrote=52 read=96
-data: reply=[HTTP/1.0 301 Moved Permanently]
-data: path is up
-
-v6: local 2600:0381:c38b:6c3e:f4ef:bdff:feab:df0b/64
-v6: tcp 2606:4700:4700::1111:80          connect=0 read=96
-v6: reply=[HTTP/1.0 301 Moved Permanently]
-v6: path is up
-```
-
-**Cellular voice is not done.** That is the headline remaining milestone, and
-`docs/STATUS.md` states exactly what blocks it and why the previous five theories
-about it were all wrong.
-
-| Area | State |
+| Area | State (v518) |
 | --- | --- |
 | Boot, kernel, ramdisk | working, ours |
-| Main + outer display | working, ours |
-| Keypad, D-pad, hinge, chime | working, ours |
-| Charging and battery reporting | working, fast charge proven |
-| Modem boot, registration | working — `+CREG: 0,1`, `"AT&T"`, `+CSQ: 10` |
-| PS attach, PDN activation | working — `+CGATT: 1`, `+CGACT: 0,1` / `2,1` |
-| IPv4 / IPv6 packet data | **working, proven with real HTTP** |
-| IMS registration (SIP REGISTER) | not yet |
-| VoLTE voice call | not yet |
-| RCS | not started (SMS first) |
+| Main (240x320) + outer (128x128) display | working, pipelined DBI + adaptive refresh |
+| Keypad, D-pad, hinge wake IRQ, chime | working, ours |
+| Deep-sleep standby & battery efficiency | working, URC mute + 416 MHz idle + fast charge (845 mA) |
+| Modem boot, registration, PDN activation | working (`+CREG`, `+CGATT: 1`, `+CGACT`) |
+| IPv4 / IPv6 packet data | working, proven with real TCP/HTTP |
+| Voice call audio, speaker, mute, ringer modes | working, stock HAL path replayed in PID 1 |
+| SMS, Contacts (T9 search), Call Recents | working, ours |
+| Persistent settings (`nvdata`) | working, survives reflashes |
+| Camera, Photos gallery, Video rec/play | working, C2599 kernel driver + Rust UI |
 
 ## Repo layout
 
 ```
 os/              the OS itself, Rust, no_std, no libc
-  src/init.rs      PID 1: boot, daemons, console, power, modem
+  src/init.rs      PID 1: boot, daemons, console, power, standby, modem, call audio
   src/main.rs      the UI binary (vortex-fb), raw ARM syscalls only
   src/ui.rs        every pixel, shared by handset and desktop emulator
   src/sub.rs       the 128x128 outer display
+  src/motion.rs    adaptive motion and animation timing
   src/modem.rs     AT relay client over /dev/socket/rild-atci
-  src/chime.rs     flip chime
-  src/font*.rs     bitmap fonts (generated — edit the art, not the file)
+  src/sipaka.rs    modem/IMS helper logic
+  src/contacts.rs  contacts store and T9 search
+  src/messaging.rs SMS threads and message UI state
+  src/recents.rs   call history / recents
+  src/compose_ime.rs numeric keypad T9 compose IME
+  src/camera.rs    bare-metal Rust camera driver
+  src/cam_ui.rs    camera viewfinder and capture UI
+  src/photos_ui.rs photos gallery UI
+  src/video_rec.rs video recording pipeline
+  src/video_play.rs video playback pipeline
+  src/chime.rs     flip chime, ringtones, SMS alerts
+  src/ringer.rs    Sound / Vibrate / Silent ringer modes
+  src/font*.rs     bitmap fonts (generated: edit the art, not the file)
 kernel-patches/  our changes against the shipped 4.14.186 tree
-tools/           build, flash, dump and analysis tooling
+  imgsensor/c2599_mipi_raw/  C2599 MIPI raw camera sensor driver
+  sub_lcm/         128x128 outer display driver
+  config/          vortexos kernel config
+emu/             desktop emulator sharing os/src/ui.rs
+tools/           build, flash, dump and analysis tooling (mk-v518.sh)
 firmware/        decoded artifacts from the device (DTB, panel init, defconfig)
 device-dump/     what the phone said while it was still running stock
 logs/            bench evidence: stock logcat/dmesg, CCCI dumps, boot transcripts
@@ -117,37 +130,30 @@ Start here, in this order:
 
 Full index, with reading order: **[`docs/README.md`](docs/README.md)**.
 
-`docs/MODEM-CALLS.md` is deliberately long and deliberately honest. It contains
-the disproven theories with the measurements that killed them, because the most
-expensive thing in this project has been re-believing a theory the hardware had
-already refuted.
-
 ## Building
 
-Toolchain lives in WSL (Ubuntu) with a `armv7-unknown-linux-gnueabihf` Rust
+Toolchain lives in WSL (Ubuntu) with an `armv7-unknown-linux-gnueabihf` Rust
 target and the AOSP `mkbootimg` tool.
 
 ```bash
 # the two binaries: PID 1 and the UI
 bash tools/build-os.sh
 
-# pack the ramdisk (PID 1, UI, fonts, chimes, vxsuper)
+# pack the ramdisk (PID 1, UI, fonts, chimes, ringtones)
 bash tools/build-ramdisk.sh
 
 # build a boot image; every check that has ever caught a bad flash is in here
-bash tools/mk-v286.sh
+bash tools/mk-v518.sh
 ```
 
-`mk-v*.sh` refuses to produce an image unless: the kernel hash matches, the DTB
-still carries the CCCI reserved-memory node and the `SwitchCharging` algorithm,
-the ramdisk carries the freshly built `init` **and** `/vxsuper`, and the display
-binary `/vortex` is byte-identical to the verified one. Each of those guards
-exists because it caught a real failure.
+`mk-v*.sh` refuses to produce an image unless the kernel hash matches, the DTB
+carries the CCCI reserved-memory node and `SwitchCharging` algorithm, and every
+source regression guard passes.
 
 Flash with the bootloader:
 
 ```powershell
-fastboot flash boot build/boot_A.v286.img
+fastboot flash boot build/boot_A.v518.img
 fastboot reboot
 ```
 
@@ -163,7 +169,7 @@ at AT+CSQ      raw AT, one command
 data           IPv4 end-to-end proof (real TCP + HTTP)
 v6             IPv6 end-to-end proof, and the P-CSCF
 pcs            TCP handshake to the P-CSCF on 5060/5061
-power          battery, charge switch, per-daemon CPU
+power          battery, CPU online/cur/max, charge switch, per-daemon CPU
 charge show    charger state and the fast-charge switch
 rild           rild state and who owns the AT channel
 pdnkeep        bearer keeper state

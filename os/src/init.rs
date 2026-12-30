@@ -24,6 +24,7 @@
 #![no_std]
 #![no_main]
 
+#[cfg(target_arch = "arm")]
 use core::arch::asm;
 
 // SIP Digest + AKAv1-MD5. Proof of its arithmetic lives in tools/sipaka-test,
@@ -35,37 +36,72 @@ mod sipaka;
 // ARM EABI: number in r7, arguments in r0-r6, result in r0, `svc 0`.
 
 unsafe fn sys3(n: usize, a: usize, b: usize, c: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c);
+        -1
+    }
 }
 
 unsafe fn sys4(n: usize, a: usize, b: usize, c: usize, d: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r3") d, in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r3") d, in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c, d);
+        -1
+    }
 }
 
 unsafe fn sys5(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r3") d, in("r4") e, in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r3") d, in("r4") e, in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c, d, e);
+        -1
+    }
 }
 
 unsafe fn sys6(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize {
-    let r: isize;
-    asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
-         in("r3") d, in("r4") e, in("r5") f, in("r7") n, options(nostack));
-    r
+    #[cfg(target_arch = "arm")]
+    {
+        let r: isize;
+        asm!("svc 0", inlateout("r0") a as isize => r, in("r1") b, in("r2") c,
+             in("r3") d, in("r4") e, in("r5") f, in("r7") n, options(nostack));
+        return r;
+    }
+    #[cfg(not(target_arch = "arm"))]
+    {
+        let _ = (n, a, b, c, d, e, f);
+        -1
+    }
 }
 
 const SYS_EXIT: usize = 1;
 const SYS_FORK: usize = 2;
 const SYS_EXECVE: usize = 11;
 const SYS_READ: usize = 3;
+use core::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU32, AtomicUsize, Ordering,
+};
 const SYS_WRITE: usize = 4;
 const SYS_CLOSE: usize = 6;
 const SYS_WAIT4: usize = 114;
@@ -75,6 +111,9 @@ const SYS_KILL: usize = 37;
 const SIGKILL: usize = 9;
 const SYS_GETPID: usize = 20;
 const SYS_MOUNT: usize = 21;
+// ARM EABI sync(2). A reboot does not flush dirty FAT pages by itself.
+const SYS_SYNC: usize = 36;
+const SYS_FSYNC: usize = 118;
 const SYS_MKNOD: usize = 14;
 /// dup3(oldfd, newfd, flags). ARM EABI, same number as dup2's slot on x86 would
 /// be -- on 32-bit ARM dup2 is 63 and dup3 is 358.
@@ -189,6 +228,7 @@ const SYS_PIPE2: usize = 359;
 // Identity syscalls, so `ptytest` can reproduce a daemon's privileges. ARM's
 // table: getuid 199, geteuid 201, setuid 213 (there is no setuid32 on EABI).
 const SYS_GETUID: usize = 199;
+#[allow(dead_code)]
 const SYS_GETEUID: usize = 201;
 const SYS_SETUID: usize = 213;
 /// stat64(2). ARM EABI's number for the 64-bit-inode variant, which is the only
@@ -290,7 +330,7 @@ const LOG: &[u8] = b"/tmp/vortex-init.log\0";
 /// NOTE: on this device 0x44410000 is MediaTek's own kernel log store, not
 /// pstore, and /dev/pmsg0 may not exist at all. /dev/kmsg below is the channel
 /// that actually reaches that store, so it is the one to trust.
-static mut PMSG: isize = -1;
+static PMSG: AtomicIsize = AtomicIsize::new(-1);
 
 /// Kernel printk channel. Also the log store at 0x44410000, which survives a
 /// warm reset and is readable over BROM (tools/vxlog.py --brom).
@@ -300,14 +340,14 @@ static mut PMSG: isize = -1;
 /// debugging cycle guessing. Writing here puts our lines in the same ring the
 /// kernel's own [MUSB] messages land in, which is the only evidence available
 /// when USB itself is the thing that is broken.
-static mut KMSG: isize = -1;
+static KMSG: AtomicIsize = AtomicIsize::new(-1);
 
 /// Total bytes handed to /dev/kmsg.
 ///
 /// The ring only keeps the newest ~60 s of lines, and this program writes a lot
 /// during boot. Without a cap our own chatter would evict the kernel's [msdc]
 /// messages, which are the very evidence we are trying to collect.
-static mut KMSG_BYTES: usize = 0;
+static KMSG_BYTES: AtomicUsize = AtomicUsize::new(0);
 const KMSG_BUDGET: usize = 24 * 1024;
 
 /// One pending line for /dev/kmsg.
@@ -321,18 +361,23 @@ const KMSG_BUDGET: usize = 24 * 1024;
 ///
 /// which is unreadable and dropped the numbers entirely. Buffering until the
 /// newline turns each line back into a single record.
-static mut KLINE: [u8; 320] = [0; 320];
-static mut KLEN: usize = 0;
+const KLINE_CAP: usize = 320;
+static KLINE: BssCell<[u8; KLINE_CAP]> = BssCell::new([0; KLINE_CAP]);
+static KLEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Push the pending line, if any, into the kernel ring.
-unsafe fn kmsg_push_line() {
-    if KMSG >= 0 && KLEN > 0 && KMSG_BYTES < KMSG_BUDGET {
-        let room = KMSG_BUDGET - KMSG_BYTES;
-        let n = if KLEN > room { room } else { KLEN };
-        write_fd(KMSG, &KLINE[..n]);
-        KMSG_BYTES += n;
+fn kmsg_push_line() {
+    let kmsg = KMSG.load(Ordering::Relaxed);
+    let klen = KLEN.load(Ordering::Relaxed);
+    let kbytes = KMSG_BYTES.load(Ordering::Relaxed);
+    if kmsg >= 0 && klen > 0 && kbytes < KMSG_BUDGET {
+        let room = KMSG_BUDGET - kbytes;
+        let n = if klen > room { room } else { klen };
+        let kline = KLINE.borrow();
+        write_fd(kmsg, &kline[..n]);
+        KMSG_BYTES.fetch_add(n, Ordering::Relaxed);
     }
-    KLEN = 0;
+    KLEN.store(0, Ordering::Relaxed);
 }
 
 /// Copy every log line into the kernel ring (and pstore, when present).
@@ -340,11 +385,12 @@ unsafe fn kmsg_push_line() {
 /// Done inside say()/say_bytes() rather than at each call site so nothing can
 /// forget, and so a new message is recoverable the moment it is written -- the
 /// crash this is designed for leaves no chance to flush anything later.
-unsafe fn mirror_to_pmsg(b: &[u8]) {
-    if PMSG >= 0 {
-        write_fd(PMSG, b);
+fn mirror_to_pmsg(b: &[u8]) {
+    let pmsg = PMSG.load(Ordering::Relaxed);
+    if pmsg >= 0 {
+        write_fd(pmsg, b);
     }
-    if KMSG < 0 {
+    if KMSG.load(Ordering::Relaxed) < 0 {
         return;
     }
     let mut i = 0usize;
@@ -352,18 +398,23 @@ unsafe fn mirror_to_pmsg(b: &[u8]) {
         let byte = b[i];
         i += 1;
         if byte == b'\n' {
-            KLINE[KLEN] = b'\n';
-            KLEN += 1;
+            {
+                let klen = KLEN.load(Ordering::Relaxed);
+                KLINE.borrow_mut()[klen] = b'\n';
+                KLEN.store(klen + 1, Ordering::Relaxed);
+            }
             kmsg_push_line();
-        } else if KLEN >= KLINE.len() - 2 {
+        } else if KLEN.load(Ordering::Relaxed) >= KLINE_CAP - 2 {
             // Overlong line: emit what fits rather than split a number across
             // records. Nothing here is longer than 320 bytes.
             kmsg_push_line();
-            KLINE[KLEN] = byte;
-            KLEN += 1;
+            let klen = KLEN.load(Ordering::Relaxed);
+            KLINE.borrow_mut()[klen] = byte;
+            KLEN.store(klen + 1, Ordering::Relaxed);
         } else {
-            KLINE[KLEN] = byte;
-            KLEN += 1;
+            let klen = KLEN.load(Ordering::Relaxed);
+            KLINE.borrow_mut()[klen] = byte;
+            KLEN.store(klen + 1, Ordering::Relaxed);
         }
     }
 }
@@ -393,8 +444,8 @@ fn cstr(s: &[u8]) -> *const u8 {
 /// only to the console that shows nothing. Remembering the last say() target
 /// lets the single-fd helpers mirror as well, and the `fd == SINK_OUT` test keeps
 /// high-rate telemetry samples (written straight to the tty) out of the ring.
-static mut SINK_OUT: isize = -1;
-static mut SINK_LOG: isize = -1;
+static SINK_OUT: AtomicIsize = AtomicIsize::new(-1);
+static SINK_LOG: AtomicIsize = AtomicIsize::new(-1);
 
 /// One line assembled for the next `write(2)`.
 ///
@@ -410,88 +461,93 @@ static mut SINK_LOG: isize = -1;
 /// A longer one is split across writes rather than truncated, which is exactly
 /// what the old code did for every fragment: nothing is dropped, only the write
 /// boundaries move.
-static mut LINE: [u8; 1024] = [0; 1024];
-static mut LINE_LEN: usize = 0;
+const LINE_CAP: usize = 1024;
+static LINE: BssCell<[u8; LINE_CAP]> = BssCell::new([0; LINE_CAP]);
+static LINE_LEN: AtomicUsize = AtomicUsize::new(0);
 /// Sinks the pending line belongs to. A line can legitimately mix them -- e.g.
 /// `put_num(log, ..)` inside a `say(out, log, ..)` line writes the number to the
 /// file only -- so a change of destination flushes instead of merging the two.
-static mut LINE_FD: isize = -1;
-static mut LINE_LOG: isize = -1;
-static mut LINE_MIRROR: bool = false;
+static LINE_FD: AtomicIsize = AtomicIsize::new(-1);
+static LINE_LOG: AtomicIsize = AtomicIsize::new(-1);
+static LINE_MIRROR: AtomicBool = AtomicBool::new(false);
 
 /// Push the pending line to its sinks. Safe to call with nothing pending.
 ///
 /// Callers that write through `write_fd` directly (out2, put_dec, the logd sink)
 /// must call this first: a direct write while a fragment is still buffered would
 /// overtake it, and the ordering is part of the output.
-unsafe fn line_flush() {
-    let n = LINE_LEN;
-    if n > 0 {
-        let s = core::slice::from_raw_parts((&raw const LINE) as *const u8, n);
-        if LINE_FD >= 0 {
-            write_fd(LINE_FD, s);
+fn line_flush() {
+    {
+        let n = LINE_LEN.load(Ordering::Relaxed);
+        if n > 0 {
+            let line = LINE.borrow();
+            let s = &line[..n];
+            if LINE_FD.load(Ordering::Relaxed) >= 0 {
+                write_fd(LINE_FD.load(Ordering::Relaxed), s);
+            }
+            if LINE_LOG.load(Ordering::Relaxed) >= 0 && LINE_LOG.load(Ordering::Relaxed) != LINE_FD.load(Ordering::Relaxed) {
+                write_fd(LINE_LOG.load(Ordering::Relaxed), s);
+            }
+            if LINE_MIRROR.load(Ordering::Relaxed) {
+                mirror_to_pmsg(s);
+            }
         }
-        if LINE_LOG >= 0 && LINE_LOG != LINE_FD {
-            write_fd(LINE_LOG, s);
-        }
-        if LINE_MIRROR {
-            mirror_to_pmsg(s);
-        }
+        LINE_LEN.store(0, Ordering::Relaxed);
+        LINE_FD.store(-1, Ordering::Relaxed);
+        LINE_LOG.store(-1, Ordering::Relaxed);
+        LINE_MIRROR.store(false, Ordering::Relaxed);
     }
-    LINE_LEN = 0;
-    LINE_FD = -1;
-    LINE_LOG = -1;
-    LINE_MIRROR = false;
 }
 
 /// Append `b` to the pending line, flushing when the line ends.
-unsafe fn line_put(fd: isize, log: isize, mirror: bool, b: &[u8]) {
+fn line_put(fd: isize, log: isize, mirror: bool, b: &[u8]) {
     if fd < 0 && log < 0 && !mirror {
         return;
     }
-    if LINE_LEN > 0 && (LINE_FD != fd || LINE_LOG != log || LINE_MIRROR != mirror) {
+    if LINE_LEN.load(Ordering::Relaxed) > 0 && (LINE_FD.load(Ordering::Relaxed) != fd || LINE_LOG.load(Ordering::Relaxed) != log || LINE_MIRROR.load(Ordering::Relaxed) != mirror) {
         line_flush();
     }
-    LINE_FD = fd;
-    LINE_LOG = log;
-    LINE_MIRROR = mirror;
+    LINE_FD.store(fd, Ordering::Relaxed);
+    LINE_LOG.store(log, Ordering::Relaxed);
+    LINE_MIRROR.store(mirror, Ordering::Relaxed);
     let mut i = 0usize;
     while i < b.len() {
-        if LINE_LEN == LINE.len() {
+        if LINE_LEN.load(Ordering::Relaxed) == LINE_CAP {
             line_flush();
-            LINE_FD = fd;
-            LINE_LOG = log;
-            LINE_MIRROR = mirror;
+            LINE_FD.store(fd, Ordering::Relaxed);
+            LINE_LOG.store(log, Ordering::Relaxed);
+            LINE_MIRROR.store(mirror, Ordering::Relaxed);
         }
         let c = b[i];
-        LINE[LINE_LEN] = c;
-        LINE_LEN += 1;
+        let ll = LINE_LEN.load(Ordering::Relaxed);
+        LINE.borrow_mut()[ll] = c;
+        LINE_LEN.store(ll + 1, Ordering::Relaxed);
         i += 1;
         if c == b'\n' {
             line_flush();
-            LINE_FD = fd;
-            LINE_LOG = log;
-            LINE_MIRROR = mirror;
+            LINE_FD.store(fd, Ordering::Relaxed);
+            LINE_LOG.store(log, Ordering::Relaxed);
+            LINE_MIRROR.store(mirror, Ordering::Relaxed);
         }
     }
 }
 
 /// Write to `fd` and, when that is the console say() last used, to the log file
 /// and the kernel ring as well. Duplicate targets are written once.
-unsafe fn emit(fd: isize, b: &[u8]) {
+fn emit(fd: isize, b: &[u8]) {
     if fd < 0 {
         return;
     }
-    let log = if fd == SINK_OUT && SINK_LOG != fd { SINK_LOG } else { -1 };
-    line_put(fd, log, fd == SINK_OUT, b);
+    let log = if fd == SINK_OUT.load(Ordering::Relaxed) && SINK_LOG.load(Ordering::Relaxed) != fd { SINK_LOG.load(Ordering::Relaxed) } else { -1 };
+    line_put(fd, log, fd == SINK_OUT.load(Ordering::Relaxed), b);
 }
 
 fn put(fd: isize, s: &str) {
-    unsafe { emit(fd, s.as_bytes()) }
+    emit(fd, s.as_bytes())
 }
 
 fn put_u8(fd: isize, b: u8) {
-    unsafe { emit(fd, &[b]) }
+    emit(fd, &[b])
 }
 
 fn put_num(fd: isize, mut v: i64) {
@@ -521,52 +577,94 @@ fn put_num(fd: isize, mut v: i64) {
     }
     let len = buf.len() - i;
     out[o..o + len].copy_from_slice(&buf[i..]);
-    unsafe { emit(fd, &out[..o + len]) }
+    emit(fd, &out[..o + len])
 }
 
 /// Write a whole buffer to fd 1 (stdout) and, when open, the log file.
-unsafe fn say(fd: isize, log: isize, s: &str) {
+fn say(fd: isize, log: isize, s: &str) {
     // Recorded first so the single-fd helpers below mirror to the same places.
-    SINK_OUT = fd;
-    SINK_LOG = log;
-    line_put(fd, if log != fd { log } else { -1 }, true, s.as_bytes());
+    {
+        SINK_OUT.store(fd, Ordering::Relaxed);
+        SINK_LOG.store(log, Ordering::Relaxed);
+        line_put(fd, if log != fd { log } else { -1 }, true, s.as_bytes());
+    }
 }
 
 /// Same as `say`, but for a byte slice that is not valid UTF-8 (directory
 /// entry names, for one).
-unsafe fn say_bytes(fd: isize, log: isize, b: &[u8]) {
-    SINK_OUT = fd;
-    SINK_LOG = log;
-    line_put(fd, if log != fd { log } else { -1 }, true, b);
+fn say_bytes(fd: isize, log: isize, b: &[u8]) {
+    {
+        SINK_OUT.store(fd, Ordering::Relaxed);
+        SINK_LOG.store(log, Ordering::Relaxed);
+        line_put(fd, if log != fd { log } else { -1 }, true, b);
+    }
 }
 
 // ---------------------------------------------------------------- ABI glue
 
 #[no_mangle]
-pub extern "C" fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memcpy(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let db = dst as *mut u8;
+    let sb = src as *const u8;
     let mut i = 0;
     while i < n {
-        unsafe { *dst.add(i) = *src.add(i) };
+        *db.add(i) = *sb.add(i);
         i += 1;
     }
     dst
 }
 
 #[no_mangle]
-pub extern "C" fn memset(dst: *mut u8, c: i32, n: usize) -> *mut u8 {
+pub unsafe extern "C" fn memmove(
+    dst: *mut core::ffi::c_void,
+    src: *const core::ffi::c_void,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let d = dst as usize;
+    let s = src as usize;
+    if d <= s || d >= s + n {
+        return memcpy(dst, src, n);
+    }
+    let db = dst as *mut u8;
+    let sb = src as *const u8;
+    let mut i = n;
+    while i > 0 {
+        i -= 1;
+        *db.add(i) = *sb.add(i);
+    }
+    dst
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn memset(
+    dst: *mut core::ffi::c_void,
+    c: i32,
+    n: usize,
+) -> *mut core::ffi::c_void {
+    let db = dst as *mut u8;
     let mut i = 0;
     while i < n {
-        unsafe { *dst.add(i) = c as u8 };
+        *db.add(i) = c as u8;
         i += 1;
     }
     dst
 }
 
 #[no_mangle]
-pub extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+pub unsafe extern "C" fn bcmp(
+    a: *const core::ffi::c_void,
+    b: *const core::ffi::c_void,
+    n: usize,
+) -> i32 {
+    let ab = a as *const u8;
+    let bb = b as *const u8;
     let mut i = 0;
     while i < n {
-        let (x, y) = unsafe { (*a.add(i), *b.add(i)) };
+        let (x, y) = (*ab.add(i), *bb.add(i));
         if x != y {
             return x as i32 - y as i32;
         }
@@ -584,6 +682,7 @@ pub extern "C" fn __aeabi_unwind_cpp_pr2() {}
 #[no_mangle]
 pub extern "C" fn rust_eh_personality() {}
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     // PID 1 must not die, and this builds with panic=abort, so it sleeps rather
@@ -592,8 +691,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     // only ever panics.
     unsafe {
         let _ = sys3(SYS_WRITE, 2, cstr(b"vortex-init: panic\n") as usize, 20);
-        if sys3(SYS_GETPID, 0, 0, 0) > 1 {
-            sys3(SYS_EXIT, 1, 0, 0);
+        if getpid() > 1 {
+            exit_proc(1);
         }
     }
     loop {
@@ -603,15 +702,17 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 // ---------------------------------------------------------------- helpers
 
-unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
+fn write_fd(fd: isize, buf: &[u8]) -> isize {
     let mut done = 0isize;
     while (done as usize) < buf.len() {
-        let n = sys3(
-            SYS_WRITE,
-            fd as usize,
-            buf.as_ptr() as usize + done as usize,
-            buf.len() - done as usize,
-        );
+        let n = unsafe {
+            sys3(
+                SYS_WRITE,
+                fd as usize,
+                buf.as_ptr() as usize + done as usize,
+                buf.len() - done as usize,
+            )
+        };
         if n <= 0 {
             break;
         }
@@ -620,12 +721,15 @@ unsafe fn write_fd(fd: isize, buf: &[u8]) -> isize {
     done
 }
 
-unsafe fn open(path: &[u8], flags: usize, mode: usize) -> isize {
-    sys4(SYS_OPENAT, AT_FDCWD, cstr(path) as usize, flags, mode)
+fn open(path: &[u8], flags: usize, mode: usize) -> isize {
+    if !path.contains(&0) {
+        return -22; // -EINVAL
+    }
+    unsafe { sys4(SYS_OPENAT, AT_FDCWD, cstr(path) as usize, flags, mode) }
 }
 
-unsafe fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
-    sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len())
+fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
+    unsafe { sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) }
 }
 
 /// Copy one regular file, creating or truncating `dst`.
@@ -634,14 +738,14 @@ unsafe fn read_fd(fd: isize, buf: &mut [u8]) -> isize {
 /// `copied` receives the byte count: a copy that succeeds with 0 bytes is
 /// exactly the failure mode this exists to detect, so the caller prints it.
 fn copy_file(src: &[u8], dst: &[u8], copied: &mut i64) -> isize {
-    unsafe {
+    {
         let in_fd = open(src, O_RDONLY, 0);
         if in_fd < 0 {
             return in_fd;
         }
         let out_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0o644);
         if out_fd < 0 {
-            sys3(SYS_CLOSE, in_fd as usize, 0, 0);
+            close_fd(in_fd);
             return out_fd;
         }
         let mut buf = [0u8; 4096];
@@ -663,8 +767,8 @@ fn copy_file(src: &[u8], dst: &[u8], copied: &mut i64) -> isize {
             }
             total += n as i64;
         }
-        sys3(SYS_CLOSE, in_fd as usize, 0, 0);
-        sys3(SYS_CLOSE, out_fd as usize, 0, 0);
+        close_fd(in_fd);
+        close_fd(out_fd);
         *copied = total;
         rc
     }
@@ -672,13 +776,13 @@ fn copy_file(src: &[u8], dst: &[u8], copied: &mut i64) -> isize {
 
 /// Read a small sysfs file and return the bytes actually read.
 fn read_file_bytes(path: &[u8], buf: &mut [u8]) -> usize {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY, 0);
         if fd < 0 {
             return 0;
         }
         let n = read_fd(fd, buf);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if n <= 0 {
             0
         } else {
@@ -729,13 +833,13 @@ fn write_str(path: &[u8], s: &str) -> bool {
 
 /// Same, for bytes that are not UTF-8 or are built at run time.
 fn write_bytes(path: &[u8], b: &[u8]) -> bool {
-    unsafe {
+    {
         let fd = open(path, O_WRONLY, 0);
         if fd < 0 {
             return false;
         }
         let n = write_fd(fd, b);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         n > 0
     }
 }
@@ -746,13 +850,13 @@ fn write_bytes(path: &[u8], b: &[u8]) -> bool {
 /// without O_CREAT because some of them reject the flag, while the state files
 /// under /tmp do not exist yet and must be created.
 fn write_file_create(path: &[u8], b: &[u8]) -> bool {
-    unsafe {
+    {
         let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644);
         if fd < 0 {
             return false;
         }
         let n = write_fd(fd, b);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         n > 0
     }
 }
@@ -788,15 +892,293 @@ fn write_file_atomic(path: &[u8], tmp: &[u8], b: &[u8]) -> bool {
 /// slave those side effects are destructive (see `exists_noopen`). It is right for
 /// regular files and sysfs, where open() is how you learn the node is really there;
 /// it is wrong for a node whose open/close is an event.
-fn exists(path: &[u8]) -> bool {
-    unsafe {
-        let fd = open(path, O_RDONLY, 0);
-        if fd < 0 {
-            return false;
+fn close_fd(fd: isize) {
+    if fd >= 0 {
+        unsafe {
+            let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
-        true
     }
+}
+
+fn unlink_path(path: &[u8]) -> isize {
+    if !path.contains(&0) {
+        return -22;
+    }
+    unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, path.as_ptr() as usize, 0) }
+}
+
+fn lseek_fd(fd: isize, off: isize, whence: usize) -> isize {
+    unsafe { sys3(SYS_LSEEK, fd as usize, off as usize, whence) }
+}
+
+fn fsync_fd(fd: isize) -> isize {
+    unsafe { sys3(SYS_FSYNC, fd as usize, 0, 0) }
+}
+
+fn kill_pid(pid: i32, sig: usize) -> isize {
+    unsafe { sys3(SYS_KILL, pid as usize, sig, 0) }
+}
+
+fn wait4_pid(pid: i32, status: &mut i32, options: usize) -> isize {
+    unsafe {
+        sys4(
+            SYS_WAIT4,
+            pid as usize,
+            (status as *mut i32) as usize,
+            options,
+            0,
+        )
+    }
+}
+
+fn fork_proc() -> isize {
+    unsafe { sys3(SYS_FORK, 0, 0, 0) }
+}
+
+fn exit_proc(code: usize) -> ! {
+    unsafe {
+        let _ = sys3(SYS_EXIT, code, 0, 0);
+    }
+    loop {
+        sleep_ms(1_000);
+    }
+}
+
+fn getpid() -> isize {
+    unsafe { sys3(SYS_GETPID, 0, 0, 0) }
+}
+
+fn poll_one(fd: isize, events: u16, timeout_ms: i32) -> (isize, u16) {
+    let mut pfd: [i32; 2] = [fd as i32, events as i32];
+    let r = unsafe { sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, timeout_ms as usize) };
+    let revents = ((pfd[1] as u32) >> 16) as u16;
+    (r, revents)
+}
+
+fn umount_path(path: &[u8]) -> isize {
+    if !path.contains(&0) {
+        return -22;
+    }
+    unsafe { sys3(SYS_UMOUNT2, path.as_ptr() as usize, 0, 0) }
+}
+
+fn mknod_path(path: &[u8], mode: usize, dev: usize) -> isize {
+    if !path.contains(&0) {
+        return -22;
+    }
+    unsafe { sys3(SYS_MKNOD, path.as_ptr() as usize, mode, dev) }
+}
+
+fn dup3_fd(old: isize, new: isize, flags: usize) -> isize {
+    unsafe { sys3(SYS_DUP3, old as usize, new as usize, flags) }
+}
+
+// ------------------------------------------------ audited safe boundary (BSS + syscalls)
+struct BssCell<T> {
+    state: core::sync::atomic::AtomicI32,
+    val: core::cell::UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Sync for BssCell<T> {}
+
+struct BssRef<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRef<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRef<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct BssRefMut<'a, T> {
+    cell: &'a BssCell<T>,
+}
+
+impl<T> core::ops::Deref for BssRefMut<'_, T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        unsafe { &*self.cell.val.get() }
+    }
+}
+
+impl<T> core::ops::DerefMut for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.cell.val.get() }
+    }
+}
+
+impl<T> Drop for BssRefMut<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.cell.state.store(0, Ordering::Release);
+    }
+}
+
+impl<T> BssCell<T> {
+    const fn new(val: T) -> Self {
+        Self {
+            state: core::sync::atomic::AtomicI32::new(0),
+            val: core::cell::UnsafeCell::new(val),
+        }
+    }
+
+    #[inline(always)]
+    fn borrow(&self) -> BssRef<'_, T> {
+        let mut cur = self.state.load(Ordering::Relaxed);
+        loop {
+            if cur < 0 {
+                panic!("BssCell already mutably borrowed");
+            }
+            match self.state.compare_exchange_weak(
+                cur,
+                cur + 1,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return BssRef { cell: self },
+                Err(next) => cur = next,
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn borrow_mut(&self) -> BssRefMut<'_, T> {
+        if self
+            .state
+            .compare_exchange(0, -1, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            panic!("BssCell borrow_mut conflict");
+        }
+        BssRefMut { cell: self }
+    }
+}
+
+fn socket_fd(domain: usize, ty: usize, proto: usize) -> isize {
+    unsafe { sys3(SYS_SOCKET, domain, ty, proto) }
+}
+
+fn connect_bytes(fd: isize, addr: &[u8]) -> isize {
+    unsafe { sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, addr.len()) }
+}
+
+fn bind_bytes(fd: isize, addr: &[u8]) -> isize {
+    unsafe { sys3(SYS_BIND, fd as usize, addr.as_ptr() as usize, addr.len()) }
+}
+
+fn listen_fd(fd: isize, backlog: usize) -> isize {
+    unsafe { sys3(SYS_LISTEN, fd as usize, backlog, 0) }
+}
+
+fn accept_fd(fd: isize) -> isize {
+    unsafe { sys3(SYS_ACCEPT, fd as usize, 0, 0) }
+}
+
+fn getdents64_fd(fd: isize, buf: &mut [u8]) -> isize {
+    unsafe { sys3(SYS_GETDENTS64, fd as usize, buf.as_mut_ptr() as usize, buf.len()) }
+}
+
+fn clock_gettime_into(clk: usize, ts: &mut [i32; 2]) -> isize {
+    unsafe { sys3(SYS_CLOCK_GETTIME, clk, ts.as_mut_ptr() as usize, 0) }
+}
+
+fn ftruncate_fd(fd: isize, len: usize) -> isize {
+    unsafe { sys3(SYS_FTRUNCATE, fd as usize, len, 0) }
+}
+
+fn symlink_bytes(target: &[u8], linkpath: &[u8]) -> isize {
+    if !target.contains(&0) || !linkpath.contains(&0) {
+        return -22;
+    }
+    unsafe {
+        sys3(
+            SYS_SYMLINKAT,
+            target.as_ptr() as usize,
+            AT_FDCWD,
+            linkpath.as_ptr() as usize,
+        )
+    }
+}
+
+fn readlink_path(path: &[u8], out: &mut [u8]) -> isize {
+    if !path.contains(&0) {
+        return -22;
+    }
+    unsafe {
+        sys4(
+            SYS_READLINKAT,
+            AT_FDCWD,
+            path.as_ptr() as usize,
+            out.as_mut_ptr() as usize,
+            out.len(),
+        )
+    }
+}
+
+fn prctl_set_name(name: &[u8]) {
+    if !name.contains(&0) {
+        return;
+    }
+    unsafe {
+        let _ = sys3(SYS_PRCTL, PR_SET_NAME, name.as_ptr() as usize, 0);
+    }
+}
+
+fn recv_fd(fd: isize, buf: &mut [u8], flags: usize) -> isize {
+    unsafe { sys4(SYS_RECV, fd as usize, buf.as_mut_ptr() as usize, buf.len(), flags) }
+}
+
+fn sync_fs() {
+    unsafe {
+        let _ = sys3(SYS_SYNC, 0, 0, 0);
+    }
+}
+
+fn sleep_ns(sec: i32, nsec: i32) {
+    let ts: [i32; 2] = [sec, nsec];
+    unsafe {
+        let _ = sys3(SYS_NANOSLEEP, ts.as_ptr() as usize, 0, 0);
+    }
+}
+
+fn munmap_raw(addr: isize, len: usize) -> isize {
+    if addr == 0 || (addr as usize) >= (-4095isize) as usize {
+        return 0;
+    }
+    unsafe { sys3(SYS_MUNMAP, addr as usize, len, 0) }
+}
+
+fn ioctl_noarg(fd: isize, req: usize) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, 0) }
+}
+
+fn ioctl_ref<T>(fd: isize, req: usize, val: &mut T) -> isize {
+    unsafe { sys3(SYS_IOCTL, fd as usize, req, val as *mut T as usize) }
+}
+
+fn syslog_read(cmd: usize, buf: &mut [u8]) -> isize {
+    unsafe { sys3(SYS_SYSLOG, cmd, buf.as_mut_ptr() as usize, buf.len()) }
+}
+
+fn exists(path: &[u8]) -> bool {
+    let fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        return false;
+    }
+    close_fd(fd);
+    true
 }
 
 /// Does this path resolve to something, without opening it?
@@ -861,7 +1243,7 @@ fn install_prop_shim() -> bool {
 /// as slices into a scratch buffer, so nothing is copied and no allocation is
 /// needed -- init runs before any allocator is useful.
 fn dir_each(path: &[u8], mut f: impl FnMut(&[u8])) -> bool {
-    let fd = unsafe { open(path, O_RDONLY | O_DIRECTORY, 0) };
+    let fd = { open(path, O_RDONLY | O_DIRECTORY, 0) };
     if fd < 0 {
         return false;
     }
@@ -870,7 +1252,7 @@ fn dir_each(path: &[u8], mut f: impl FnMut(&[u8])) -> bool {
     let mut buf = [0u8; 1024];
     let mut total = 0usize;
     loop {
-        let n = unsafe { sys3(SYS_GETDENTS64, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
+        let n = { getdents64_fd(fd, &mut buf) };
         if n <= 0 {
             break;
         }
@@ -903,7 +1285,7 @@ fn dir_each(path: &[u8], mut f: impl FnMut(&[u8])) -> bool {
             break;
         }
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     true
 }
 
@@ -926,11 +1308,11 @@ fn has_bytes(hay: &[u8], needle: &[u8]) -> bool {
 /// the path is a symlink and the target is a directory, so a bare open() is the
 /// whole test.
 fn path_ok(path: &[u8]) -> bool {
-    let fd = unsafe { open(path, O_RDONLY, 0) };
+    let fd = { open(path, O_RDONLY, 0) };
     if fd < 0 {
         return false;
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     true
 }
 
@@ -943,7 +1325,7 @@ fn path_ok(path: &[u8]) -> bool {
 /// means the device exists and nothing claimed it (usually a deferred probe on a
 /// supply that never appeared).
 fn bind_report(out: isize, log: isize) {
-    unsafe { say(out, log, "vortex-init: bind ") };
+    { say(out, log, "vortex-init: bind ") };
     let mut any = false;
 
     dir_each(b"/sys/bus/platform/devices\0", |name| {
@@ -956,8 +1338,8 @@ fn bind_report(out: isize, log: isize) {
             return;
         }
         any = true;
-        unsafe { say_bytes(out, log, b" ") };
-        unsafe { say_bytes(out, log, name) };
+        { say_bytes(out, log, b" ") };
+        { say_bytes(out, log, name) };
 
         // Build "<devices>/<name>/driver" and test it.
         let mut p = [0u8; 160];
@@ -977,13 +1359,13 @@ fn bind_report(out: isize, log: isize) {
             p[n] = *b;
             n += 1;
         }
-        unsafe { say_bytes(out, log, if path_ok(&p[..n]) { b"+" } else { b"-" }) };
+        { say_bytes(out, log, if path_ok(&p[..n]) { b"+" } else { b"-" }) };
     });
 
     if !any {
-        unsafe { say(out, log, " (no msdc/pwrap/pmic devices at all)") };
+        { say(out, log, " (no msdc/pwrap/pmic devices at all)") };
     }
-    unsafe { say(out, log, "\n") };
+    { say(out, log, "\n") };
 }
 
 /// Print the kernel's deferred-probe list.
@@ -996,12 +1378,12 @@ fn bind_report(out: isize, log: isize) {
 fn dump_deferred(out: isize, log: isize) {
     let mut b = [0u8; 384];
     let n = read_file_bytes(b"/sys/kernel/debug/devices_deferred\0", &mut b);
-    unsafe { say(out, log, "vortex-init: deferred ") };
+    { say(out, log, "vortex-init: deferred ") };
     if n == 0 {
         // Distinguishes "debugfs is not mounted/available" from "nothing is
         // deferred", which are the same empty string to a naive reader.
         let mounted = path_ok(b"/sys/kernel/debug\0");
-        unsafe { say(out, log, if mounted { "(none)\n" } else { "(no debugfs)\n" }) };
+        { say(out, log, if mounted { "(none)\n" } else { "(no debugfs)\n" }) };
         return;
     }
     let mut s = n;
@@ -1009,7 +1391,7 @@ fn dump_deferred(out: isize, log: isize) {
         s -= 1;
     }
     if s == 0 {
-        unsafe { say(out, log, "(none)\n") };
+        { say(out, log, "(none)\n") };
         return;
     }
     // Every deferred device is one line; 6 lines is plenty and keeps the log
@@ -1020,15 +1402,15 @@ fn dump_deferred(out: isize, log: isize) {
     while i <= s && lines < 6 {
         if i == s || b[i] == b'\n' {
             if i > start {
-                unsafe { say_bytes(out, log, b"\n  ") };
-                unsafe { say_bytes(out, log, &b[start..i.min(start + 64)]) };
+                { say_bytes(out, log, b"\n  ") };
+                { say_bytes(out, log, &b[start..i.min(start + 64)]) };
                 lines += 1;
             }
             start = i + 1;
         }
         i += 1;
     }
-    unsafe { say(out, log, "\n") };
+    { say(out, log, "\n") };
 }
 
 /// Print name, enable state and voltage for each regulator that registered.
@@ -1038,7 +1420,7 @@ fn dump_deferred(out: isize, log: isize) {
 /// only place that distinction is visible. Entries are capped so a machine with
 /// sixty rails cannot push the block list out of the log.
 fn dump_regulators(out: isize, log: isize) {
-    unsafe { say(out, log, "vortex-init: rails\n") };
+    { say(out, log, "vortex-init: rails\n") };
     let mut count = 0usize;
     let mut any = false;
     dir_each(b"/sys/class/regulator\0", |entry| {
@@ -1085,8 +1467,8 @@ fn dump_regulators(out: isize, log: isize) {
 
         any = true;
         count += 1;
-        unsafe { say_bytes(out, log, b"  ") };
-        unsafe { say_bytes(out, log, &name[..nl.min(24)]) };
+        { say_bytes(out, log, b"  ") };
+        { say_bytes(out, log, &name[..nl.min(24)]) };
 
         // state: "enabled" or "disabled" -- the single most useful field, and a
         // string rather than a number, so it is read as bytes.
@@ -1105,13 +1487,13 @@ fn dump_regulators(out: isize, log: isize) {
             while sl > 0 && (st[sl - 1] == b'\n' || st[sl - 1] == b'\r') {
                 sl -= 1;
             }
-            unsafe { say_bytes(out, log, b" ") };
-            unsafe { say_bytes(out, log, &st[..sl.min(16)]) };
+            { say_bytes(out, log, b" ") };
+            { say_bytes(out, log, &st[..sl.min(16)]) };
         }
-        unsafe { say(out, log, "\n") };
+        { say(out, log, "\n") };
     });
     if !any {
-        unsafe { say(out, log, "  (no regulators registered)\n") };
+        { say(out, log, "  (no regulators registered)\n") };
     }
 }
 
@@ -1143,7 +1525,7 @@ fn storage_up() -> bool {
 /// The default window is 4608 bytes -> 6144 base64 chars, deliberately under the 8 KB
 /// that `cat` established as a safe console output size.
 fn b64_dump(tty: isize, arg: &[u8]) {
-    unsafe {
+    {
         let mut i = 0usize;
         while i < arg.len() && arg[i] == b' ' {
             i += 1;
@@ -1192,9 +1574,9 @@ fn b64_dump(tty: isize, arg: &[u8]) {
             return;
         }
         if off > 0 {
-            let sk = sys3(SYS_LSEEK, fd as usize, off as usize, 0);
+            let sk = lseek_fd(fd, off as isize, 0);
             if sk != off as isize {
-                sys3(SYS_CLOSE, fd as usize, 0, 0);
+                close_fd(fd);
                 write_fd(tty, b"b64: seek failed\n");
                 return;
             }
@@ -1208,7 +1590,7 @@ fn b64_dump(tty: isize, arg: &[u8]) {
             }
             got += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if got == 0 {
             write_fd(tty, b"#eof\n");
             return;
@@ -1281,29 +1663,29 @@ fn b64_dump(tty: isize, arg: &[u8]) {
 /// failure. getdents64 is the only way to tell them apart from inside init, and
 /// it costs a page of buffer.
 fn dump_dir(out: isize, log: isize, path: &[u8], label: &str) {
-    unsafe { say(out, log, "vortex-init: ls ") };
+    { say(out, log, "vortex-init: ls ") };
     put_str(out, log, label);
-    unsafe { say(out, log, " = ") };
+    { say(out, log, " = ") };
 
     let mut count = 0usize;
     let opened = dir_each(path, |name| {
         if count > 0 {
-            unsafe { say_bytes(out, log, b" ") };
+            { say_bytes(out, log, b" ") };
         }
-        unsafe { say_bytes(out, log, name) };
+        { say_bytes(out, log, name) };
         count += 1;
     });
 
     if !opened {
-        unsafe { say(out, log, "(cannot open)\n") };
+        { say(out, log, "(cannot open)\n") };
         return;
     }
 
     let mut m = [0u8; 16];
     let n = fmt_u64(count as u64, &mut m);
-    unsafe { say(out, log, " (") };
-    unsafe { say_bytes(out, log, &m[..n]) };
-    unsafe { say(out, log, " entries)\n") };
+    { say(out, log, " (") };
+    { say_bytes(out, log, &m[..n]) };
+    { say(out, log, " entries)\n") };
 }
 
 /// Ignore SIGPIPE for PID 1 and everything it forks.
@@ -1353,15 +1735,15 @@ fn cap_log(fd: isize, cap: usize) -> bool {
     if fd < 0 {
         return false;
     }
-    unsafe {
-        let end = sys3(SYS_LSEEK, fd as usize, 0, 2);
+    {
+        let end = lseek_fd(fd, (0) as isize, 2);
         if end <= cap as isize {
             return false;
         }
-        if sys3(SYS_FTRUNCATE, fd as usize, 0, 0) < 0 {
+        if ftruncate_fd(fd, 0) < 0 {
             return false;
         }
-        sys3(SYS_LSEEK, fd as usize, 0, 0);
+        lseek_fd(fd, (0) as isize, 0);
         write_fd(fd, TRUNC_MARK);
     }
     true
@@ -1382,11 +1764,11 @@ fn cap_log(fd: isize, cap: usize) -> bool {
 /// reading the text.
 fn start_logd_sink(tty: isize, log: isize) {
     const SOCK_PATH: &[u8] = b"/dev/socket/logdw\0";
-    unsafe {
+    {
         // A stale node from a previous run makes bind fail with EADDRINUSE.
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(SOCK_PATH) as usize, 0);
+        unlink_path(SOCK_PATH);
 
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_DGRAM, 0);
+        let fd = socket_fd(AF_UNIX, SOCK_DGRAM, 0);
         if fd < 0 {
             return;
         }
@@ -1401,12 +1783,12 @@ fn start_logd_sink(tty: isize, log: isize) {
             addr[i + 2] = path[i];
             i += 1;
         }
-        if sys3(SYS_BIND, fd as usize, addr.as_ptr() as usize, addr.len()) < 0 {
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if bind_bytes(fd, &addr) < 0 {
+            close_fd(fd);
             return;
         }
 
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+        let pid = fork_proc();
         if pid != 0 {
             return; // parent keeps booting
         }
@@ -1428,13 +1810,7 @@ fn start_logd_sink(tty: isize, log: isize) {
         // every datagram would be a syscall per vendor log line.
         let mut since_cap = 0u32;
         loop {
-            let n = sys4(
-                SYS_RECV,
-                fd as usize,
-                buf.as_mut_ptr() as usize,
-                buf.len(),
-                0,
-            );
+            let n = recv_fd(fd, &mut buf, 0,);
             if n <= 0 {
                 sleep_ms(20);
                 continue;
@@ -1464,48 +1840,361 @@ fn start_logd_sink(tty: isize, log: isize) {
 /// `+CMT:` carries the sender. The next line that is not another modem URC is
 /// the body. Nothing here opens an AT port: rild owns that queue, and a second
 /// reader takes bytes out of its replies.
+fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' {
+        Some(b - b'0')
+    } else if b >= b'a' && b <= b'f' {
+        Some(10 + b - b'a')
+    } else if b >= b'A' && b <= b'F' {
+        Some(10 + b - b'A')
+    } else {
+        None
+    }
+}
+
+fn decode_gsm7_bytes(data: &[u8], septet_count: usize, skip_septets: usize, out: &mut [u8]) -> usize {
+    let mut n = 0usize;
+    let mut i = skip_septets;
+    let mut escaped = false;
+    while i < septet_count && n < out.len() {
+        let bit_pos = i * 7;
+        let byte_idx = bit_pos >> 3;
+        let bit_off = bit_pos & 7;
+        if byte_idx >= data.len() {
+            break;
+        }
+        let mut val = (data[byte_idx] >> bit_off) & 0x7f;
+        if bit_off > 1 && byte_idx + 1 < data.len() {
+            val |= (data[byte_idx + 1] << (8 - bit_off)) & 0x7f;
+        }
+        let ch = val & 0x7f;
+        i += 1;
+        if escaped {
+            escaped = false;
+            out[n] = match ch {
+                0x0a => b' ',
+                0x14 => b'^',
+                0x28 => b'{',
+                0x29 => b'}',
+                0x2f => b'\\',
+                0x3c => b'[',
+                0x3d => b'~',
+                0x3e => b']',
+                0x40 => b'|',
+                0x65 => b'E',
+                _ => b'?',
+            };
+            n += 1;
+            continue;
+        }
+        if ch == 0x1b {
+            escaped = true;
+            continue;
+        }
+        out[n] = match ch {
+            0x00 => b'@',
+            0x02 => b'$',
+            0x11 => b'_',
+            0x0d | 0x0a => b' ',
+            0x24 => b'$',
+            0x20..=0x7e => ch,
+            _ => b'?',
+        };
+        n += 1;
+    }
+    n
+}
+
+fn push_ascii_tag(out: &mut [u8], pos: &mut usize, tag: &[u8]) {
+    if *pos + tag.len() <= out.len() {
+        out[*pos..*pos + tag.len()].copy_from_slice(tag);
+        *pos += tag.len();
+    } else if *pos < out.len() {
+        out[*pos] = b'*';
+        *pos += 1;
+    }
+}
+
+fn sms_decode_pdu(hex: &[u8], peer_out: &mut [u8; 20], text_out: &mut [u8; 160]) -> Option<(usize, usize)> {
+    if hex.len() < 24 || (hex.len() & 1) != 0 {
+        return None;
+    }
+    let mut raw = [0u8; 256];
+    let rlen = hex.len() / 2;
+    if rlen > raw.len() {
+        return None;
+    }
+    let mut i = 0usize;
+    while i < rlen {
+        let hi = hex_nibble(hex[i * 2])?;
+        let lo = hex_nibble(hex[i * 2 + 1])?;
+        raw[i] = (hi << 4) | lo;
+        i += 1;
+    }
+    let mut idx = 0usize;
+    let smsc_len = raw[idx] as usize;
+    idx += 1 + smsc_len;
+    if idx + 3 >= rlen {
+        return None;
+    }
+    let fo = raw[idx];
+    // MTI bits [1:0] must be 00 (SMS-DELIVER). Reject SMS-SUBMIT / STATUS-REPORT.
+    if (fo & 0x03) != 0 {
+        return None;
+    }
+    let udhi = (fo & 0x40) != 0;
+    idx += 1;
+    let oa_len = raw[idx] as usize;
+    idx += 1;
+    let oa_ton = raw[idx];
+    idx += 1;
+    let oa_bytes = (oa_len + 1) / 2;
+    if idx + oa_bytes + 10 > rlen {
+        return None;
+    }
+    let oa_raw = &raw[idx..idx + oa_bytes];
+    idx += oa_bytes;
+    let plen = if (oa_ton & 0x70) == 0x50 {
+        decode_gsm7_bytes(oa_raw, (oa_len * 4) / 7, 0, peer_out)
+    } else {
+        let mut p = 0usize;
+        if (oa_ton & 0x70) == 0x10 && p < peer_out.len() {
+            peer_out[p] = b'+';
+            p += 1;
+        }
+        let mut digits = 0usize;
+        let mut b = 0usize;
+        while b < oa_raw.len() && digits < oa_len && p < peer_out.len() {
+            let lo = oa_raw[b] & 0x0f;
+            let hi = (oa_raw[b] >> 4) & 0x0f;
+            if lo < 10 && digits < oa_len && p < peer_out.len() {
+                peer_out[p] = b'0' + lo;
+                p += 1;
+                digits += 1;
+            }
+            if hi < 10 && digits < oa_len && p < peer_out.len() {
+                peer_out[p] = b'0' + hi;
+                p += 1;
+                digits += 1;
+            }
+            b += 1;
+        }
+        p
+    };
+    let _pid = raw[idx];
+    idx += 1;
+    let dcs = raw[idx];
+    idx += 1;
+    idx += 7;
+    if idx >= rlen {
+        return None;
+    }
+    let udl = raw[idx] as usize;
+    idx += 1;
+    let ud = &raw[idx..rlen];
+    // 3GPP TS 23.038 section 4 Data Coding Scheme.
+    let alphabet = if (dcs & 0xc0) == 0x00 {
+        let a = (dcs >> 2) & 0x03;
+        if a == 3 { 0 } else { a }
+    } else if (dcs & 0xf0) == 0xf0 {
+        if (dcs & 0x04) != 0 { 1 } else { 0 }
+    } else if (dcs & 0xf0) == 0xe0 {
+        2
+    } else if (dcs & 0xe0) == 0xc0 {
+        0
+    } else {
+        0
+    };
+    let tlen = if alphabet == 2 {
+        let start = if udhi && !ud.is_empty() { (ud[0] as usize) + 1 } else { 0 };
+        let end = udl.min(ud.len());
+        let mut t = 0usize;
+        let mut j = start;
+        while j + 1 < end && t < text_out.len() {
+            let cu = u16::from_be_bytes([ud[j], ud[j + 1]]);
+            if (0xd800..=0xdbff).contains(&cu)
+                && j + 3 < end
+                && (0xdc00..=0xdfff).contains(&u16::from_be_bytes([ud[j + 2], ud[j + 3]]))
+            {
+                push_ascii_tag(text_out, &mut t, b"[EMOJI]");
+                j += 4;
+                continue;
+            }
+            let ch = match cu {
+                0x0020..=0x007e => cu as u8,
+                0x0009 | 0x000a | 0x000d | 0x00a0 => b' ',
+                0x2018 | 0x2019 => b'\'',
+                0x201c | 0x201d => b'"',
+                0x2013 | 0x2014 => b'-',
+                0x2026 => b'.',
+                _ => b'?',
+            };
+            text_out[t] = ch;
+            t += 1;
+            j += 2;
+        }
+        t
+    } else if alphabet == 1 {
+        let start = if udhi && !ud.is_empty() { (ud[0] as usize) + 1 } else { 0 };
+        let end = udl.min(ud.len());
+        let mut t = 0usize;
+        let mut j = start;
+        while j < end && t < text_out.len() {
+            let b = ud[j];
+            text_out[t] = if (0x20..=0x7e).contains(&b) { b } else { b'?' };
+            t += 1;
+            j += 1;
+        }
+        t
+    } else {
+        let skip = if udhi && !ud.is_empty() {
+            let udh_bytes = (ud[0] as usize) + 1;
+            (udh_bytes * 8 + 6) / 7
+        } else {
+            0
+        };
+        decode_gsm7_bytes(ud, udl, skip, text_out)
+    };
+    if plen > 0 && tlen > 0 {
+        Some((plen, tlen))
+    } else {
+        None
+    }
+}
+
+/// Flip the newest outgoing (`o|`) message to delivered (`d|`) in place without
+/// truncating the mailbox.
+fn sms_mark_file_delivered(path: &[u8]) {
+    let mut buf = [0u8; 8192];
+    let fd = open(path, O_RDWR, 0);
+    if fd < 0 {
+        return;
+    }
+    let size = { lseek_fd(fd, (0) as isize, 2) };
+    if size <= 0 {
+        { close_fd(fd) };
+        return;
+    }
+    let size = size as usize;
+    let start = size.saturating_sub(buf.len());
+    let _ = { lseek_fd(fd, (start) as isize, 0) };
+    let n = read_fd(fd, &mut buf);
+    if n <= 0 {
+        { close_fd(fd) };
+        return;
+    }
+    let n = n as usize;
+    let mut pos = 0usize;
+    if start > 0 {
+        while pos < n && buf[pos] != b'\n' {
+            pos += 1;
+        }
+        if pos < n {
+            pos += 1;
+        }
+    }
+    // Find the last line starting with `o|`.
+    let mut last_o: Option<usize> = None;
+    while pos < n {
+        if pos + 2 <= n && buf[pos] == b'o' && buf[pos + 1] == b'|' {
+            last_o = Some(pos);
+        }
+        while pos < n && buf[pos] != b'\n' {
+            pos += 1;
+        }
+        pos += 1;
+    }
+    if let Some(idx) = last_o {
+        let off = start + idx;
+        if { lseek_fd(fd, (off) as isize, 0) } >= 0 {
+            let _ = write_fd(fd, b"d");
+        }
+    }
+    { close_fd(fd) };
+}
+
+fn sms_mark_last_delivered() {
+    sms_mark_file_delivered(b"/mnt/photos/messages/messages.txt\0");
+    sms_mark_file_delivered(b"/mnt/photos/vortex/sms\0");
+    sms_mark_file_delivered(SMS_STORE);
+}
+
 fn sms_from_log(msg: &[u8]) {
     // Waiting for the body of the text whose header just arrived.
-    static mut WAIT: bool = false;
-    static mut PEER: [u8; 20] = [0; 20];
-    static mut PLEN: usize = 0;
+    static WAIT: AtomicBool = AtomicBool::new(false);
+    static WAIT_PDU: AtomicBool = AtomicBool::new(false);
+    static PEER: BssCell<[u8; 20]> = BssCell::new([0; 20]);
+    static PLEN: AtomicUsize = AtomicUsize::new(0);
+
+    if find_bytes(msg, b"+CDS:").is_some() {
+        sms_mark_last_delivered();
+        return;
+    }
 
     if let Some(i) = find_bytes(msg, b"+CMT:") {
         let mut peer = [0u8; 20];
         let n = sms_quoted_peer(&msg[i..], &mut peer);
-        unsafe {
-            PEER = peer;
-            PLEN = n;
-            WAIT = n > 0;
+        if n > 0 {
+            *PEER.borrow_mut() = peer;
+            PLEN.store(n, Ordering::Relaxed);
+            WAIT.store(true, Ordering::Relaxed);
+            WAIT_PDU.store(false, Ordering::Relaxed);
+        } else {
+            WAIT.store(false, Ordering::Relaxed);
+            WAIT_PDU.store(true, Ordering::Relaxed);
         }
         return;
     }
-    let waiting = unsafe { WAIT };
-    if !waiting {
+    let waiting = WAIT.load(Ordering::Relaxed);
+    let waiting_pdu = WAIT_PDU.load(Ordering::Relaxed);
+    if !waiting && !waiting_pdu {
         return;
     }
     // Another URC means the body was lost. Drop the half-read text rather than
     // store a status line as if it were the message.
     if find_bytes(msg, b"AT< +").is_some() || msg.first() == Some(&b'+') {
-        unsafe { WAIT = false };
+        WAIT.store(false, Ordering::Relaxed);
+        WAIT_PDU.store(false, Ordering::Relaxed);
         return;
     }
     let body = sms_log_body(msg);
     if body.is_empty() {
         return;
     }
-    let plen = unsafe { PLEN };
-    let peer = unsafe { PEER };
-    unsafe {
-        sms_store_append(true, &peer[..plen], body);
-        WAIT = false;
+    if waiting_pdu {
+        let is_hex = body.len() >= 24
+            && (body.len() & 1) == 0
+            && body.iter().all(|&b| b.is_ascii_hexdigit());
+        if !is_hex {
+            if find_bytes(msg, b"AT< ").is_some() {
+                WAIT_PDU.store(false, Ordering::Relaxed);
+            }
+            return;
+        }
+        let mut peer = [0u8; 20];
+        let mut text = [0u8; 160];
+        if let Some((plen, tlen)) = sms_decode_pdu(body, &mut peer, &mut text) {
+            sms_store_append(true, &peer[..plen], &text[..tlen]);
+            WAIT_PDU.store(false, Ordering::Relaxed);
+            write_file_create(b"/tmp/vx-sms-new\0", b"1\n");
+        } else {
+            WAIT_PDU.store(false, Ordering::Relaxed);
+        }
+        return;
     }
+    let plen = PLEN.load(Ordering::Relaxed);
+    let peer = *PEER.borrow();
+    sms_store_append(true, &peer[..plen], body);
+    WAIT.store(false, Ordering::Relaxed);
     write_file_create(b"/tmp/vx-sms-new\0", b"1\n");
 }
 
 fn sms_quoted_peer(msg: &[u8], out: &mut [u8]) -> usize {
     let mut i = 0usize;
     while i < msg.len() && msg[i] != b'"' {
+        if msg[i] == b',' {
+            return 0;
+        }
         i += 1;
     }
     if i >= msg.len() {
@@ -1542,9 +2231,9 @@ fn sms_log_body(msg: &[u8]) -> &[u8] {
 
 /// Tell the console child that a text arrived. Same non-blocking handoff as
 /// `eaic_notify`: the log sink must not open the AT port or wait for a reply.
-fn sms_notify() {
-    unsafe {
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+fn sms_req(cmd: &[u8]) {
+    {
+        let fd = socket_fd(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             return;
         }
@@ -1552,11 +2241,19 @@ fn sms_notify() {
         addr[0] = AF_UNIX as u8;
         let n = cpath_len(REQ_SOCK).min(107);
         addr[2..2 + n].copy_from_slice(&REQ_SOCK[..n]);
-        if sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, 2 + n + 1) == 0 {
-            let _ = write_fd(fd, b"smsin\n");
+        if connect_bytes(fd, &addr[..2 + n + 1]) == 0 {
+            let _ = write_fd(fd, cmd);
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
+}
+
+fn sms_notify() {
+    sms_req(b"smsin\n");
+}
+
+fn sms_notify_cmt() {
+    sms_req(b"smscmt\n");
 }
 
 /// Decode one logd datagram: always into its own file, and to the console only
@@ -1604,8 +2301,8 @@ fn eaic_notify(fields: &[u8]) {
     }
     req[k] = b'\n';
     k += 1;
-    unsafe {
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    {
+        let fd = socket_fd(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             return;
         }
@@ -1613,10 +2310,10 @@ fn eaic_notify(fields: &[u8]) {
         addr[0] = AF_UNIX as u8;
         let n = cpath_len(REQ_SOCK).min(107);
         addr[2..2 + n].copy_from_slice(&REQ_SOCK[..n]);
-        if sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, 2 + n + 1) == 0 {
+        if connect_bytes(fd, &addr[..2 + n + 1]) == 0 {
             let _ = write_fd(fd, &req[..k]);
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
@@ -1660,10 +2357,60 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     if let Some(i) = find_bytes(msg, b"AT< +EAIC:") {
         eaic_notify(&msg[i + 10..]);
     }
-    // The modem is set to deliver the text itself (`AT+CNMI=2,2`). The header
-    // and the body arrive as two log lines, and both are already in rild's log,
-    // so this path never opens the AT port rild is reading.
-    sms_from_log(msg);
+    // Store-and-notify (`AT+CNMI=2,1,0,0,0`): rild logs `+CMTI`,
+    // `SMS_INBOUND_3GPP_CMTI`, or `RFX_MSG_URC_RESPONSE_NEW_SMS_ON_SIM`,
+    // sometimes split across tag and msg. Trigger a PDU-mode fetch from
+    // `/dev/radio/pttynwcmd`. If rild ever reverts CNMI to direct `+CMT:`
+    // (`SMS_INBOUND_3GPP_CMT`, `RFX_MSG_URC_RESPONSE_NEW_SMS`, or `+EIMSCMT`),
+    // send `AT+CNMA=2, 3, "00FF00"` (or `AT+CNMA=2`) so the network retries,
+    // re-assert `AT+CNMI=2,1,0,0,0`, and fetch unread.
+    if find_bytes(tag, b"+CDS:").is_some()
+        || find_bytes(msg, b"+CDS:").is_some()
+        || find_bytes(tag, b"+EIMSCDS").is_some()
+        || find_bytes(msg, b"+EIMSCDS").is_some()
+        || find_bytes(tag, b"RFX_MSG_URC_RESPONSE_NEW_SMS_STATUS_REPORT").is_some()
+        || find_bytes(msg, b"RFX_MSG_URC_RESPONSE_NEW_SMS_STATUS_REPORT").is_some()
+    {
+        sms_mark_last_delivered();
+    }
+    use core::sync::atomic::{AtomicI64, Ordering};
+    static LAST_CMTI_MS: AtomicI64 = AtomicI64::new(0);
+    static LAST_CMT_MS: AtomicI64 = AtomicI64::new(0);
+    if find_bytes(tag, b"+CMTI").is_some()
+        || find_bytes(msg, b"+CMTI").is_some()
+        || find_bytes(tag, b"SMS_INBOUND_3GPP_CMTI").is_some()
+        || find_bytes(msg, b"SMS_INBOUND_3GPP_CMTI").is_some()
+        || find_bytes(tag, b"RFX_MSG_URC_RESPONSE_NEW_SMS_ON_SIM").is_some()
+        || find_bytes(msg, b"RFX_MSG_URC_RESPONSE_NEW_SMS_ON_SIM").is_some()
+    {
+        let t = now_ms();
+        let prev = LAST_CMTI_MS.load(Ordering::Relaxed);
+        if prev == 0 || t - prev >= 500 {
+            LAST_CMTI_MS.store(t, Ordering::Relaxed);
+            sms_notify();
+        }
+    } else if find_bytes(tag, b"+CMT=***").is_some()
+        || find_bytes(msg, b"+CMT=***").is_some()
+        || find_bytes(tag, b"SMS_INBOUND_3GPP_CMT").is_some()
+        || find_bytes(msg, b"SMS_INBOUND_3GPP_CMT").is_some()
+        || ((find_bytes(tag, b"RFX_MSG_URC_RESPONSE_NEW_SMS").is_some()
+            || find_bytes(msg, b"RFX_MSG_URC_RESPONSE_NEW_SMS").is_some())
+            && find_bytes(tag, b"_ON_SIM").is_none()
+            && find_bytes(msg, b"_ON_SIM").is_none()
+            && find_bytes(tag, b"_STATUS_REPORT").is_none()
+            && find_bytes(msg, b"_STATUS_REPORT").is_none())
+        || find_bytes(tag, b"+EIMSCMT").is_some()
+        || find_bytes(msg, b"+EIMSCMT").is_some()
+    {
+        let t = now_ms();
+        let prev = LAST_CMT_MS.load(Ordering::Relaxed);
+        if prev == 0 || t - prev >= 2_000 {
+            LAST_CMT_MS.store(t, Ordering::Relaxed);
+            sms_notify_cmt();
+        }
+    } else if find_bytes(msg, b"***").is_none() {
+        sms_from_log(msg);
+    }
     // Network time arrives here, on the log line, at the moment rild prints it.
     // Applying it later from the saved log would set the clock back to that
     // earlier second.
@@ -1697,15 +2444,18 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     // A single broken socket in the modem agent reprints every few ms, and each
     // line costs a slow 115200-baud write. Collapse runs of the identical
     // message into one line plus an "xN" so the console stays usable.
-    static mut LAST: [u8; 96] = [0; 96];
-    static mut LASTLEN: usize = 0;
-    static mut DUP: u32 = 0;
-    unsafe {
-        let same = msg.len() == LASTLEN && LASTLEN > 0 && {
+    const LAST_CAP: usize = 96;
+    static LAST: BssCell<[u8; LAST_CAP]> = BssCell::new([0; LAST_CAP]);
+    static LASTLEN: AtomicUsize = AtomicUsize::new(0);
+    static DUP: AtomicU32 = AtomicU32::new(0);
+    {
+        let lastlen = LASTLEN.load(Ordering::Relaxed);
+        let same = msg.len() == lastlen && lastlen > 0 && {
+            let last = LAST.borrow();
             let mut eq = true;
             let mut q = 0usize;
-            while q < LASTLEN {
-                if LAST[q] != msg[q] {
+            while q < lastlen {
+                if last[q] != msg[q] {
                     eq = false;
                     break;
                 }
@@ -1714,25 +2464,29 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
             eq
         };
         if same {
-            DUP += 1;
-            if DUP % 200 != 0 {
+            let d = DUP.fetch_add(1, Ordering::Relaxed) + 1;
+            if d % 200 != 0 {
                 return;
             }
             out2(tty, -1, b"\n  (x");
             let mut nb = [0u8; 12];
-            let nn = fmt_u64(DUP as u64, &mut nb);
+            let nn = fmt_u64(d as u64, &mut nb);
             out2(tty, -1, &nb[..nn]);
             out2(tty, -1, b" repeats)\n");
-            DUP = 0;
+            DUP.store(0, Ordering::Relaxed);
             return;
         }
-        LASTLEN = if msg.len() < LAST.len() { msg.len() } else { LAST.len() };
-        let mut q = 0usize;
-        while q < LASTLEN {
-            LAST[q] = msg[q];
-            q += 1;
+        let nlen = if msg.len() < LAST_CAP { msg.len() } else { LAST_CAP };
+        {
+            let mut last = LAST.borrow_mut();
+            let mut q = 0usize;
+            while q < nlen {
+                last[q] = msg[q];
+                q += 1;
+            }
         }
-        DUP = 0;
+        LASTLEN.store(nlen, Ordering::Relaxed);
+        DUP.store(0, Ordering::Relaxed);
     }
 
     let names: [&[u8]; 8] = [b"?", b"?", b"V", b"D", b"I", b"W", b"E", b"F"];
@@ -1772,8 +2526,8 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     // not visible is the same as no reply. `propw vortex.log_verbose 1` restores
     // the old behaviour for a debugging session without a reflash.
     let mut keep_on_tty = true;
-    unsafe {
-        if !LOG_VERBOSE {
+    {
+        if !LOG_VERBOSE.load(Ordering::Relaxed) {
             keep_on_tty = false;
             // The direction marker is the *tag*, not the body. Measured format:
             //
@@ -1824,7 +2578,7 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
     ///
     /// A line longer than the buffer is split across writes rather than cut: a
     /// 2 KB datagram is possible, and the old code could not lose bytes either.
-    unsafe fn logd_line(fd: isize, lead_nl: bool, name: &[u8], tag: &[u8], msg: &[u8]) {
+    fn logd_line(fd: isize, lead_nl: bool, name: &[u8], tag: &[u8], msg: &[u8]) {
         const CAP: usize = 2048;
         let mut b = [0u8; CAP];
         let mut k = 0usize;
@@ -1859,12 +2613,12 @@ fn logd_emit(tty: isize, lfd: isize, buf: &[u8], n: usize) {
         }
     }
 
-    unsafe {
+    {
         // These write through write_fd, so anything say() has buffered has to go
         // first or it would appear after this line.
         line_flush();
         let name = names[(prio & 7) as usize];
-        if lfd >= 0 {
+        if (!noisy || LOG_VERBOSE.load(Ordering::Relaxed)) && lfd >= 0 {
             logd_line(lfd, false, name, tag, msg);
         }
         if !noisy && keep_on_tty && tty >= 0 {
@@ -1936,6 +2690,13 @@ fn ensure_dev_nodes() {
     // could register for voice and still not be able to carry one.
     mkdir(b"/dev/snd\0");
     materialize_class_in(b"/sys/class/sound\0", b"/dev/snd/", 0o666);
+    // Camera nodes. devtmpfs is off, so the sensor, ISP, and codec devices
+    // exist only after their sysfs class names are turned into /dev nodes.
+    materialize_class(b"/sys/class/sensordrv\0", 0o666);
+    materialize_class(b"/sys/class/ispdrv\0", 0o666);
+    materialize_class(b"/sys/class/Vcodec\0", 0o666);
+    materialize_class(b"/sys/class/i2c-dev\0", 0o666);
+    mknod_chr(b"/dev/i2c-1\0", 89, 1);
     mknod_chr(b"/dev/fb0\0", 29, 0);
     mknod_chr(b"/dev/graphics/fb0\0", 29, 0);
     // The keypad, the power key and the hall sensor each take an event node,
@@ -2187,7 +2948,7 @@ fn publish_by_name(out: isize, log: isize) -> u32 {
         link_slot_alias(name, target);
         made += 1;
     }
-    unsafe {
+    {
         say_num(out, log, "vortex-init: by-name published ", made as i32);
         say(out, log, " entries\n");
     }
@@ -2286,13 +3047,13 @@ fn read_blk_dev(name: &str) -> usize {
     sys[n] = 0;
     n += 1;
 
-    let fd = unsafe { open(&sys[..n], O_RDONLY, 0) };
+    let fd = { open(&sys[..n], O_RDONLY, 0) };
     if fd < 0 {
         return 0;
     }
     let mut buf = [0u8; 24];
-    let got = unsafe { read_fd(fd, &mut buf) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let got = { read_fd(fd, &mut buf) };
+    { close_fd(fd) };
     if got <= 0 {
         return 0;
     }
@@ -2355,13 +3116,13 @@ fn mknod_blk_wait(name: &str, path: &[u8], out: isize, log: isize) -> usize {
         tries += 1;
     }
 
-    unsafe { say(out, log, "vortex-init: blk ") };
+    { say(out, log, "vortex-init: blk ") };
     put_str(out, log, name);
     if dev == 0 {
-        unsafe { say(out, log, " MISSING\n") };
+        { say(out, log, " MISSING\n") };
         return 0;
     }
-    unsafe { say(out, log, " dev ") };
+    { say(out, log, " dev ") };
     let mut b = [0u8; 16];
     let mut n = fmt_u64((dev >> 8) as u64 & 0xfff, &mut b);
     b[n] = b':';
@@ -2370,8 +3131,8 @@ fn mknod_blk_wait(name: &str, path: &[u8], out: isize, log: isize) -> usize {
     b[n] = b'\n';
     put(out, core::str::from_utf8(&b[..n + 1]).unwrap_or("?\n"));
 
-    unsafe {
-        sys3(SYS_MKNOD, path.as_ptr() as usize, 0o060600, dev);
+    {
+        mknod_path(path, 0o060600, dev);
     }
     dev
 }
@@ -2379,16 +3140,15 @@ fn mknod_blk_wait(name: &str, path: &[u8], out: isize, log: isize) -> usize {
 /// Symlink for `/dev/block/by-name/<x>`, pointing at the real node by absolute
 /// path. A relative target would resolve against by-name/ and point at nothing.
 fn link(target: &[u8], path: &[u8]) {
-    unsafe {
-        sys3(SYS_SYMLINKAT, target.as_ptr() as usize, AT_FDCWD,
-             path.as_ptr() as usize);
+    {
+        symlink_bytes(target, path);
     }
 }
 
 fn mknod_chr(path: &[u8], major: u32, minor: u32) {
     let dev = ((major as usize) << 8) | (minor as usize);
-    unsafe {
-        sys3(SYS_MKNOD, path.as_ptr() as usize, 0o020666, dev);
+    {
+        mknod_path(path, 0o020666, dev);
     }
 }
 
@@ -2431,6 +3191,7 @@ fn status_eq(s: &Sample, word: &[u8]) -> bool {
 /// `reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF, 0)`.
 fn power_off() -> ! {
     unsafe {
+        sync_fs();
         sys4(SYS_REBOOT, 0xfee1dead, 672274793, 0x4321fedc, 0);
     }
     loop {
@@ -2439,26 +3200,21 @@ fn power_off() -> ! {
 }
 
 fn link_fb() {
-    unsafe {
+    {
         let have = open(b"/dev/graphics/fb0\0", 0, 0);
         if have >= 0 {
-            let _ = sys3(SYS_CLOSE, have as usize, 0, 0);
+            let _ = close_fd(have);
             return;
         }
         let plain = open(b"/dev/fb0\0", 0, 0);
         if plain < 0 {
             return;
         }
-        let _ = sys3(SYS_CLOSE, plain as usize, 0, 0);
+        let _ = close_fd(plain);
         mkdir(b"/dev/graphics\0");
         let target = b"/dev/fb0\0";
         let link = b"/dev/graphics/fb0\0";
-        let _ = sys3(
-            SYS_SYMLINKAT,
-            target.as_ptr() as usize,
-            AT_FDCWD,
-            link.as_ptr() as usize,
-        );
+        let _ = symlink_bytes(target, link);
     }
 }
 
@@ -2510,6 +3266,7 @@ fn mount_flags(dev: &[u8], dir: &[u8], fstype: &[u8], flags: usize) -> isize {
     }
 }
 
+#[allow(dead_code)]
 const MS_RDONLY: usize = 1;
 
 /// mount(2) with a data string, which is where filesystem options live.
@@ -2541,37 +3298,37 @@ fn mount_opts(dev: &[u8], dir: &[u8], fstype: &[u8], data: &[u8], flags: usize) 
 /// ext4/f2fs both put their magic 1024 bytes in: ext4 is 0xEF53 at +1080,
 /// f2fs is 0xF2F52010 at +1024.
 fn probe_fs(out: isize, log: isize, dev: &[u8]) {
-    let fd = unsafe { open(dev, O_RDONLY, 0) };
-    unsafe { say(out, log, "vortex-init: fs probe ") };
+    let fd = { open(dev, O_RDONLY, 0) };
+    { say(out, log, "vortex-init: fs probe ") };
     put_str(out, log, core::str::from_utf8(dev).unwrap_or("?").trim_end_matches('\0'));
     if fd < 0 {
-        unsafe { say(out, log, " cannot open\n") };
+        { say(out, log, " cannot open\n") };
         return;
     }
 
     let mut b = [0u8; 64];
-    let seek = unsafe { sys3(SYS_LSEEK, fd as usize, 1024, 0) };
-    let n = if seek >= 0 { unsafe { read_fd(fd, &mut b) } } else { -1 };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let seek = { lseek_fd(fd, (1024) as isize, 0) };
+    let n = if seek >= 0 { read_fd(fd, &mut b) } else { -1 };
+    { close_fd(fd) };
 
     if n < 58 {
-        unsafe { say(out, log, " unreadable\n") };
+        { say(out, log, " unreadable\n") };
         return;
     }
 
     let f2fs = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     // ext4/superblock magic lives at +0x38 within the 1 KiB boot block.
     let ext4 = u16::from_le_bytes([b[56], b[57]]);
-    unsafe { say(out, log, " ") };
+    { say(out, log, " ") };
     if f2fs == 0xF2F5_2010 {
-        unsafe { say(out, log, "f2fs\n") };
+        { say(out, log, "f2fs\n") };
     } else if ext4 == 0xEF53 {
-        unsafe { say(out, log, "ext4\n") };
+        { say(out, log, "ext4\n") };
     } else {
         // Nothing recognisable: print the bytes so the actual state is visible
         // instead of inferred. All-zero or high-entropy here means encrypted or
         // blank, and that changes the whole approach.
-        unsafe { say(out, log, "UNKNOWN first=") };
+        { say(out, log, "UNKNOWN first=") };
         let mut hb = [0u8; 20];
         let mut hn = 0usize;
         for (i, byte) in b[..8].iter().enumerate() {
@@ -2601,14 +3358,14 @@ fn mount_part(out: isize, log: isize, dev: &[u8], dir: &[u8], kinds: &[&[u8]], f
     while i < kinds.len() {
         let r = mount_flags(dev, dir, kinds[i], flags);
         if r == 0 {
-            unsafe { say(out, log, ok) };
+            { say(out, log, ok) };
             return true;
         }
         // errno is returned negated by the kernel.
         last = -r;
         i += 1;
     }
-    unsafe {
+    {
         say(out, log, bad);
         say(out, log, " (errno ");
         let mut b = [0u8; 8];
@@ -2635,20 +3392,20 @@ fn diag_env(out: isize, log: isize) {
         (&b"/sys/class/leds\0"[..], "sysfs leds"),
         (&b"/dev/block\0"[..], "dev /dev/block"),
     ] {
-        let fd = unsafe { open(path, O_RDONLY, 0) };
+        let fd = { open(path, O_RDONLY, 0) };
         let ok = fd >= 0;
         if ok {
-            unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+            { close_fd(fd) };
         }
-        unsafe { say(out, log, "vortex-init: chk ") };
+        { say(out, log, "vortex-init: chk ") };
         put_str(out, log, label);
-        unsafe { say(out, log, if ok { " ok\n" } else { " MISSING\n" }) };
+        { say(out, log, if ok { " ok\n" } else { " MISSING\n" }) };
     }
 
     // The gauge itself. A readable capacity means power_supply registered.
     let mut b = [0u8; 16];
     let n = read_file_bytes(CAPACITY, &mut b);
-    unsafe { say(out, log, "vortex-init: chk capacity ") };
+    { say(out, log, "vortex-init: chk capacity ") };
     if n > 0 {
         let mut s = 0usize;
         while s < n && b[s] != b'\n' {
@@ -2658,7 +3415,7 @@ fn diag_env(out: isize, log: isize) {
             put(out, t);
         }
     } else {
-        unsafe { say(out, log, "(unreadable)") };
+        { say(out, log, "(unreadable)") };
     }
     put(out, "\n");
 
@@ -2685,11 +3442,11 @@ fn diag_env(out: isize, log: isize) {
     // reason several unrelated symptoms appeared at once.
     let mut mb = [0u8; 512];
     let mn = read_file_bytes(b"/proc/mounts\0", &mut mb);
-    unsafe { say(out, log, "vortex-init: mounts\n") };
+    { say(out, log, "vortex-init: mounts\n") };
     if mn > 0 {
-        unsafe { say_bytes(out, log, &mb[..mn]) };
+        { say_bytes(out, log, &mb[..mn]) };
     } else {
-        unsafe { say(out, log, "  (unreadable)\n") };
+        { say(out, log, "  (unreadable)\n") };
     }
 
     dump_kmsg(out, log);
@@ -2722,7 +3479,7 @@ fn ring_any(line: &[u8], filters: &[&[u8]]) -> bool {
 /// /tmp/md-boot.log` reads the whole story in a few hundred bytes instead of
 /// needing a 96 KB console dump.
 fn md_ring_capture() {
-    let fd = unsafe { open(b"/tmp/md-boot.log\0", O_WRONLY | O_CREAT | O_TRUNC, 0o644) };
+    let fd = { open(b"/tmp/md-boot.log\0", O_WRONLY | O_CREAT | O_TRUNC, 0o644) };
     if fd < 0 {
         return;
     }
@@ -2737,7 +3494,7 @@ fn md_ring_capture() {
         ],
         400,
     );
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
 }
 
 /// A filtered view of the WHOLE printk ring, not the last 3 KB.
@@ -2754,33 +3511,26 @@ fn md_ring_capture() {
 fn ring_grep(fd: isize, filters: &[&[u8]], max_lines: u32) {
     // Static, not stack. The ring on this kernel is much larger than 3 KB and
     // PID 1's stack is 8 KB; a 96 KB local array is a silent death, not a log.
-    static mut RING: [u8; 96 * 1024] = [0; 96 * 1024];
-    let n = unsafe {
-        sys3(
-            SYS_SYSLOG,
-            SYSLOG_ACTION_READ_ALL,
-            (&raw mut RING) as usize,
-            96 * 1024,
-        )
-    };
+    static RING: BssCell<[u8; 96 * 1024]> = BssCell::new([0; 96 * 1024]);
+    let mut ring = RING.borrow_mut();
+    let n = syslog_read(SYSLOG_ACTION_READ_ALL, &mut *ring);
     if n <= 0 {
-        unsafe { write_fd(fd, b"dmesg: unavailable\n") };
+        write_fd(fd, b"dmesg: unavailable\n");
         return;
     }
-    let p = (&raw const RING) as *const u8;
-    let end = n as usize;
+    let end = (n as usize).min(ring.len());
     let mut i = 0usize;
     let mut kept = 0u32;
     while i < end && kept < max_lines {
         let mut j = i;
-        while j < end && unsafe { *p.add(j) } != b'\n' {
+        while j < end && ring[j] != b'\n' {
             j += 1;
         }
-        let line = unsafe { core::slice::from_raw_parts(p.add(i), j - i) };
+        let line = &ring[i..j];
         if !line.is_empty() && ring_any(line, filters) {
             // Prefix and trim: the console echoes what it is sent, so a marker
             // keeps these distinguishable from init's own lines.
-            unsafe {
+            {
                 write_fd(fd, b"K ");
                 let show = line.len().min(150);
                 write_fd(fd, &line[..show]);
@@ -2791,54 +3541,44 @@ fn ring_grep(fd: isize, filters: &[&[u8]], max_lines: u32) {
         i = j + 1;
     }
     if kept == 0 {
-        unsafe { write_fd(fd, b"dmesg: no matching lines\n") };
+        { write_fd(fd, b"dmesg: no matching lines\n") };
     }
 }
 
 fn dump_kmsg(out: isize, log: isize) {
     // Static, not stack: 3 KB on a 8 KB init stack is a real overflow risk.
-    static mut KBUF: [u8; 3072] = [0; 3072];
-    let n = unsafe {
-        sys3(
-            SYS_SYSLOG,
-            SYSLOG_ACTION_READ_ALL,
-            (&raw mut KBUF) as usize,
-            3072,
-        )
-    };
+    static KBUF: BssCell<[u8; 3072]> = BssCell::new([0; 3072]);
+    let mut kbuf = KBUF.borrow_mut();
+    let n = syslog_read(SYSLOG_ACTION_READ_ALL, &mut *kbuf);
     if n <= 0 {
-        unsafe { say(out, log, "vortex-init: kmsg (unavailable)\n") };
+        say(out, log, "vortex-init: kmsg (unavailable)\n");
         return;
     }
 
-    unsafe { say(out, log, "vortex-init: kmsg ->\n") };
+    say(out, log, "vortex-init: kmsg ->\n");
 
-    // Walk the buffer and keep only the interesting lines. A raw pointer into
-    // the static keeps this off the stack; 3 KB of local array on PID 1's stack
-    // is how you get a silent death instead of a log.
-    let p = (&raw const KBUF) as *const u8;
-    let end = n as usize;
+    let end = (n as usize).min(kbuf.len());
     let mut kept = 0usize;
     let mut i = 0usize;
     while i < end && kept < 18 {
         // Find the end of this line.
         let mut j = i;
-        while j < end && unsafe { *p.add(j) } != b'\n' {
+        while j < end && kbuf[j] != b'\n' {
             j += 1;
         }
-        let line = unsafe { core::slice::from_raw_parts(p.add(i), j - i) };
+        let line = &kbuf[i..j];
         if !line.is_empty() && kmsg_interesting(line) {
-            unsafe { say_bytes(out, log, b"  ") };
+            { say_bytes(out, log, b"  ") };
             let show = line.len().min(96);
-            unsafe { say_bytes(out, log, &line[..show]) };
-            unsafe { say_bytes(out, log, b"\n") };
+            { say_bytes(out, log, &line[..show]) };
+            { say_bytes(out, log, b"\n") };
             kept += 1;
         }
         i = j + 1;
     }
 
     if kept == 0 {
-        unsafe { say(out, log, "  (no storage or probe lines)\n") };
+        { say(out, log, "  (no storage or probe lines)\n") };
     }
 }
 
@@ -2940,7 +3680,7 @@ fn mount_android(out: isize, log: isize) {
     if !_data_ok {
         mkdir(b"/data\0");
         let rc = mount(b"tmpfs\0", b"/data\0", b"tmpfs\0");
-        unsafe {
+        {
             say(
                 out,
                 log,
@@ -2993,14 +3733,516 @@ fn mount_android(out: isize, log: isize) {
         // exist, which reads like a missing binary and is not one.
         (&b"/system/bin/linker\0"[..], "system linker"),
     ] {
-        let fd = unsafe { open(path, O_RDONLY, 0) };
+        let fd = { open(path, O_RDONLY, 0) };
         let ok = fd >= 0;
         if ok {
-            unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+            { close_fd(fd) };
         }
-        unsafe { say(out, log, "vortex-init: chk ") };
+        { say(out, log, "vortex-init: chk ") };
         put_str(out, log, label);
-        unsafe { say(out, log, if ok { " ok\n" } else { " MISSING\n" }) };
+        { say(out, log, if ok { " ok\n" } else { " MISSING\n" }) };
+    }
+
+    // Photo volume. mmcblk0p8 is the blank metadata partition, formatted FAT16.
+    // userdata, super, md_udc, and the boot and modem slots stay unmounted here.
+    mount_photos(out, log);
+}
+
+const SYS_UMOUNT2: usize = 52;
+static PHOTOS_ON_SD: AtomicBool = AtomicBool::new(false);
+
+/// Mount the FAT photo volume at /mnt/photos.
+///
+/// Prefers the external microSD partition (`mmcblk1p1`) when already present;
+/// otherwise mounts internal `mmcblk0p8` immediately without stalling boot.
+/// `try_upgrade_photos_to_sd` upgrades `/mnt/photos` once `mmc1` finishes probing.
+fn mount_photos(out: isize, log: isize) {
+    mkdir(b"/mnt\0");
+    mkdir(b"/mnt/photos\0");
+    let sd_dev = read_blk_dev("mmcblk1p1");
+    if sd_dev != 0 {
+        let d0 = read_blk_dev("mmcblk1");
+        if d0 != 0 {
+            {
+                mknod_path(b"/dev/block/mmcblk1\0", 0o060600, d0);
+            }
+        }
+        {
+            mknod_path(b"/dev/block/mmcblk1p1\0", 0o060600, sd_dev);
+        }
+        let r = mount(
+            b"/dev/block/mmcblk1p1\0",
+            b"/mnt/photos\0",
+            b"vfat\0",
+        );
+        if r == 0 {
+            {
+                PHOTOS_ON_SD.store(true, Ordering::Relaxed);
+                say(out, log, "vortex-init: photos mounted on mmcblk1p1\n");
+            }
+            repair_sd_vfat_if_ro(out, log);
+            sync_settings_with_sd(out, log);
+            return;
+        }
+        { say(out, log, "vortex-init: mmcblk1p1 mount failed, falling back\n") };
+    }
+    let r = mount(
+        b"/dev/block/mmcblk0p8\0",
+        b"/mnt/photos\0",
+        b"vfat\0",
+    );
+    {
+        if r == 0 {
+            say(out, log, "vortex-init: photos mounted on mmcblk0p8\n");
+        } else {
+            say(out, log, "vortex-init: photos mount failed\n");
+        }
+    }
+}
+
+/// Upgrade `/mnt/photos` from fallback `mmcblk0p8` to external SD `mmcblk1p1`
+/// once `11240000.msdc` (`mmc1`) finishes probing after early boot.
+/// Mirror all personal data & settings between internal `nvdata` and the
+/// 119 GiB microSD (`/mnt/photos/vortex/settings/`). If a file is missing on
+/// `nvdata` (e.g., after a full wipe/restore) it is restored from SD automatically.
+fn file_size_bytes(path: &[u8]) -> i64 {
+    let fd = { open(path, O_RDONLY, 0) };
+    if fd < 0 {
+        return -1;
+    }
+    let sz = { lseek_fd(fd, (0) as isize, 2) as i64 };
+    { close_fd(fd) };
+    sz
+}
+
+fn read_tail_capped(path: &[u8], buf: &mut [u8]) -> (usize, bool) {
+    let fd = open(path, O_RDONLY, 0);
+    if fd < 0 {
+        return (0, false);
+    }
+    let end = { lseek_fd(fd, (0) as isize, 2) };
+    if end <= 0 {
+        { close_fd(fd) };
+        return (0, false);
+    }
+    let file_len = end as usize;
+    let start = file_len.saturating_sub(buf.len());
+    let _ = { lseek_fd(fd, (start) as isize, 0) };
+    let mut got = 0usize;
+    while got < buf.len() {
+        let r = read_fd(fd, &mut buf[got..]);
+        if r <= 0 {
+            break;
+        }
+        got += r as usize;
+    }
+    { close_fd(fd) };
+    (got, start > 0)
+}
+
+fn sms_line_tail_key(line: &[u8]) -> Option<&[u8]> {
+    if line.len() > 2 && (line[0] == b'o' || line[0] == b'd' || line[0] == b'i') && line[1] == b'|' {
+        Some(&line[2..])
+    } else {
+        None
+    }
+}
+
+fn merge_sms_append_unique(out: &mut [u8], out_len: &mut usize, src: &[u8], skipped_head: bool) {
+    let mut i = 0usize;
+    if skipped_head {
+        while i < src.len() && src[i] != b'\n' {
+            i += 1;
+        }
+        if i < src.len() {
+            i += 1;
+        }
+    }
+    while i < src.len() {
+        let start = i;
+        while i < src.len() && src[i] != b'\n' {
+            i += 1;
+        }
+        let mut line = &src[start..i];
+        i += 1;
+        if line.last() == Some(&b'\r') {
+            line = &line[..line.len() - 1];
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let mut found = false;
+        if let Some(key) = sms_line_tail_key(line) {
+            let mut j = 0usize;
+            while j < *out_len {
+                let ls = j;
+                while j < *out_len && out[j] != b'\n' {
+                    j += 1;
+                }
+                let eline = &out[ls..j];
+                j += 1;
+                if let Some(ekey) = sms_line_tail_key(eline) {
+                    if ekey == key {
+                        if eline[0] == b'o' && line[0] == b'd' {
+                            out[ls] = b'd';
+                        }
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !found && *out_len + line.len() + 1 <= out.len() {
+            out[*out_len..*out_len + line.len()].copy_from_slice(line);
+            *out_len += line.len();
+            out[*out_len] = b'\n';
+            *out_len += 1;
+        }
+    }
+}
+
+fn write_file_sync(path: &[u8], data: &[u8]) -> bool {
+    let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644);
+    if fd < 0 {
+        return false;
+    }
+    let ok = write_fd(fd, data) == data.len() as isize;
+    {
+        let _ = fsync_fd(fd);
+        close_fd(fd);
+    }
+    ok
+}
+
+fn is_mounted(mountpoint: &[u8], dev_substr: &[u8]) -> bool {
+    is_mounted_match(mountpoint, dev_substr, false)
+}
+
+fn is_mount_ro(mountpoint: &[u8]) -> bool {
+    is_mounted_match(mountpoint, b"", true)
+}
+
+fn is_mounted_match(mountpoint: &[u8], dev_substr: &[u8], require_ro: bool) -> bool {
+    static MOUNTS_BUF: BssCell<[u8; 4096]> = BssCell::new([0; 4096]);
+    let fd = open(b"/proc/mounts\0", O_RDONLY, 0);
+    if fd < 0 {
+        return false;
+    }
+    let mut buf = MOUNTS_BUF.borrow_mut();
+    let mut n = 0usize;
+    while n < buf.len() {
+        let r = read_fd(fd, &mut buf[n..]);
+        if r <= 0 {
+            break;
+        }
+        n += r as usize;
+    }
+    { close_fd(fd) };
+    let data = &buf[..n];
+    let mut i = 0usize;
+    while i < data.len() {
+        let start = i;
+        while i < data.len() && data[i] != b'\n' {
+            i += 1;
+        }
+        let line = &data[start..i];
+        i += 1;
+        if (dev_substr.is_empty() || find_bytes(line, dev_substr).is_some())
+            && find_bytes(line, mountpoint).is_some()
+            && (!require_ro || find_bytes(line, b" ro,").is_some())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn repair_sd_vfat_if_ro(out: isize, log: isize) {
+    if !is_mounted(b" /mnt/photos ", b"mmcblk1p1")
+        || !is_mount_ro(b" /mnt/photos ")
+        || !exists(b"/system/bin/fsck_msdos\0")
+    {
+        return;
+    }
+    {
+        let _ = umount_path(b"/mnt/photos\0");
+        let pid = fork_proc();
+        if pid == 0 {
+            let _ = exec_daemon_args(
+                b"/system/bin/fsck_msdos\0",
+                &[b"-y\0", b"/dev/block/mmcblk1p1\0"],
+            );
+            exit_proc(127);
+        }
+        if pid > 0 {
+            let deadline = now_ms() + 30_000;
+            let mut status = 0i32;
+            let mut reaped = false;
+            while now_ms() < deadline {
+                let r = unsafe { sys4(
+                    SYS_WAIT4,
+                    pid as usize,
+                    &mut status as *mut i32 as usize,
+                    1, // WNOHANG
+                    0,
+                ) };
+                if r == pid || r < 0 {
+                    reaped = true;
+                    break;
+                }
+                sleep_ms(100);
+            }
+            if !reaped {
+                let _ = kill_pid((pid) as i32, SIGKILL);
+                let _ = wait4_pid((pid) as i32, &mut status, 0);
+            }
+        }
+    }
+    if mount(b"/dev/block/mmcblk1p1\0", b"/mnt/photos\0", b"vfat\0") == 0 {
+        say(out, log, "vortex-init: repaired ro vfat on mmcblk1p1\n");
+    } else {
+        say(out, log, "vortex-init: mmcblk1p1 remount failed after fsck\n");
+    }
+}
+
+fn sms_line_ts(line: &[u8]) -> i64 {
+    let mut bars = 0usize;
+    let mut i = 0usize;
+    while i < line.len() {
+        if line[i] == b'|' {
+            bars += 1;
+            if bars == 2 {
+                let mut v = 0i64;
+                let mut j = i + 1;
+                while j < line.len() && line[j].is_ascii_digit() {
+                    v = v.saturating_mul(10).saturating_add((line[j] - b'0') as i64);
+                    j += 1;
+                }
+                return v;
+            }
+        }
+        i += 1;
+    }
+    0
+}
+
+fn merge_sms_files(nv: &[u8], sd: &[u8]) -> bool {
+    static SMS_MERGE_A: BssCell<[u8; 16384]> = BssCell::new([0; 16384]);
+    static SMS_MERGE_B: BssCell<[u8; 16384]> = BssCell::new([0; 16384]);
+    static SMS_MERGE_OUT: BssCell<[u8; 24576]> = BssCell::new([0; 24576]);
+    static SMS_MERGE_SORTED: BssCell<[u8; 24576]> = BssCell::new([0; 24576]);
+    static SMS_MERGE_IDX: BssCell<[(usize, usize, i64); 256]> = BssCell::new([(0, 0, 0); 256]);
+    {
+        let mut a_g = SMS_MERGE_A.borrow_mut();
+        let mut b_g = SMS_MERGE_B.borrow_mut();
+        let mut out_g = SMS_MERGE_OUT.borrow_mut();
+        let mut sorted_g = SMS_MERGE_SORTED.borrow_mut();
+        let mut idx_g = SMS_MERGE_IDX.borrow_mut();
+        let a = &mut *a_g;
+        let b = &mut *b_g;
+        let out = &mut *out_g;
+        let sorted = &mut *sorted_g;
+        let idx = &mut *idx_g;
+        let (na, skip_a) = read_tail_capped(nv, a);
+        let (nb, skip_b) = read_tail_capped(sd, b);
+        let mut out_len = 0usize;
+        if na >= nb {
+            merge_sms_append_unique(out, &mut out_len, &a[..na], skip_a);
+            merge_sms_append_unique(out, &mut out_len, &b[..nb], skip_b);
+        } else {
+            merge_sms_append_unique(out, &mut out_len, &b[..nb], skip_b);
+            merge_sms_append_unique(out, &mut out_len, &a[..na], skip_a);
+        }
+        let mut nlines = 0usize;
+        let mut pos = 0usize;
+        let mut tail_start = out_len;
+        while pos < out_len {
+            let ls = pos;
+            while pos < out_len && out[pos] != b'\n' {
+                pos += 1;
+            }
+            let le = pos;
+            pos += 1;
+            if le > ls {
+                if nlines < idx.len() {
+                    idx[nlines] = (ls, le, sms_line_ts(&out[ls..le]));
+                    nlines += 1;
+                } else {
+                    tail_start = ls;
+                    break;
+                }
+            }
+        }
+        let mut i = 1usize;
+        while i < nlines {
+            let key = idx[i];
+            let mut j = i;
+            while j > 0 && idx[j - 1].2 > key.2 {
+                idx[j] = idx[j - 1];
+                j -= 1;
+            }
+            idx[j] = key;
+            i += 1;
+        }
+        let mut slen = 0usize;
+        for entry in &idx[..nlines] {
+            let line = &out[entry.0..entry.1];
+            if slen + line.len() + 1 <= sorted.len() {
+                sorted[slen..slen + line.len()].copy_from_slice(line);
+                slen += line.len();
+                sorted[slen] = b'\n';
+                slen += 1;
+            }
+        }
+        if tail_start < out_len {
+            let rem = &out[tail_start..out_len];
+            let cp = rem.len().min(sorted.len().saturating_sub(slen));
+            sorted[slen..slen + cp].copy_from_slice(&rem[..cp]);
+            slen += cp;
+        }
+        let merged = &sorted[..slen];
+        let mut changed = false;
+        if merged != &a[..na] {
+            if write_file_sync(nv, merged) {
+                changed = true;
+            }
+        }
+        if merged != &b[..nb] {
+            if write_file_sync(sd, merged) {
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn sync_settings_with_sd(out: isize, log: isize) {
+    if !is_mounted(b" /mnt/vendor/nvdata ", b"mmcblk0p6")
+        || !is_mounted(b" /mnt/photos ", b"mmcblk1p1")
+    {
+        return;
+    }
+    mkdir(b"/mnt/photos/contacts\0");
+    mkdir(b"/mnt/photos/messages\0");
+    mkdir(b"/mnt/photos/vortex\0");
+    mkdir(b"/mnt/photos/vortex/settings\0");
+    // Migrate legacy flat SD paths into their organized folders once.
+    let mut mn = 0i64;
+    if !exists(b"/mnt/photos/contacts/contacts.txt\0") && exists(b"/mnt/photos/vortex/contacts\0") {
+        let _ = copy_file(b"/mnt/photos/vortex/contacts\0", b"/mnt/photos/contacts/contacts.txt\0", &mut mn);
+    }
+    if !exists(b"/mnt/photos/messages/messages.txt\0") && exists(b"/mnt/photos/vortex/sms\0") {
+        let _ = copy_file(b"/mnt/photos/vortex/sms\0", b"/mnt/photos/messages/messages.txt\0", &mut mn);
+    }
+    const PAIRS: [(&[u8], &[u8]); 17] = [
+        (b"/mnt/vendor/nvdata/vortex/contacts\0", b"/mnt/photos/contacts/contacts.txt\0"),
+        (b"/mnt/vendor/nvdata/vortex/sms\0", b"/mnt/photos/messages/messages.txt\0"),
+        (b"/mnt/vendor/nvdata/vortex/recents\0", b"/mnt/photos/vortex/settings/recents\0"),
+        (b"/mnt/vendor/nvdata/vortex/skin\0", b"/mnt/photos/vortex/settings/skin\0"),
+        (b"/mnt/vendor/nvdata/vortex/look\0", b"/mnt/photos/vortex/settings/look\0"),
+        (b"/mnt/vendor/nvdata/vortex/ringer\0", b"/mnt/photos/vortex/settings/ringer\0"),
+        (b"/mnt/vendor/nvdata/vortex/volume\0", b"/mnt/photos/vortex/settings/volume\0"),
+        (b"/mnt/vendor/nvdata/vortex/ringtone\0", b"/mnt/photos/vortex/settings/ringtone\0"),
+        (b"/mnt/vendor/nvdata/vortex/silent\0", b"/mnt/photos/vortex/settings/silent\0"),
+        (b"/mnt/vendor/nvdata/vortex/bright\0", b"/mnt/photos/vortex/settings/bright\0"),
+        (b"/mnt/vendor/nvdata/vortex/cam-mode\0", b"/mnt/photos/vortex/settings/cam-mode\0"),
+        (b"/mnt/vendor/nvdata/vortex/tz\0", b"/mnt/photos/vortex/settings/tz\0"),
+        (b"/mnt/vendor/nvdata/vortex/epoch\0", b"/mnt/photos/vortex/settings/epoch\0"),
+        (b"/mnt/vendor/nvdata/vortex/airplane\0", b"/mnt/photos/vortex/settings/airplane\0"),
+        (b"/mnt/vendor/nvdata/vortex/celloff\0", b"/mnt/photos/vortex/settings/celloff\0"),
+        (b"/mnt/vendor/nvdata/vortex/idle-off\0", b"/mnt/photos/vortex/settings/idle-off\0"),
+        (b"/mnt/vendor/nvdata/vortex/idle-auto\0", b"/mnt/photos/vortex/settings/idle-auto\0"),
+    ];
+    mkdir(b"/mnt/vendor/nvdata\0");
+    mkdir(b"/mnt/vendor/nvdata/vortex\0");
+    let mut restored = 0usize;
+    let mut backed = 0usize;
+    for (idx, &(nv, sd)) in PAIRS.iter().enumerate() {
+        let has_nv = exists(nv);
+        let has_sd = exists(sd);
+        let mut n = 0i64;
+        if has_nv && !has_sd {
+            if copy_file(nv, sd, &mut n) == 0 {
+                backed += 1;
+            }
+        } else if !has_nv && has_sd {
+            if copy_file(sd, nv, &mut n) == 0 {
+                restored += 1;
+            }
+        } else if has_nv && has_sd {
+            if idx == 1 {
+                if merge_sms_files(nv, sd) {
+                    backed += 1;
+                }
+            } else if idx == 0 {
+                // For contacts, never overwrite a larger copy with a smaller/stale one.
+                let nv_sz = file_size_bytes(nv);
+                let sd_sz = file_size_bytes(sd);
+                if sd_sz > nv_sz {
+                    if copy_file(sd, nv, &mut n) == 0 {
+                        restored += 1;
+                    }
+                } else if nv_sz > sd_sz {
+                    if copy_file(nv, sd, &mut n) == 0 {
+                        backed += 1;
+                    }
+                }
+            } else if copy_file(nv, sd, &mut n) == 0 {
+                backed += 1;
+            }
+        }
+    }
+    if restored > 0 {
+        restore_settings(out, log);
+    }
+    if is_mount_ro(b" /mnt/photos ") {
+        repair_sd_vfat_if_ro(out, log);
+        if is_mounted(b" /mnt/photos ", b"mmcblk1p1") && !is_mount_ro(b" /mnt/photos ") {
+            let _ = merge_sms_files(
+                b"/mnt/vendor/nvdata/vortex/sms\0",
+                b"/mnt/photos/messages/messages.txt\0",
+            );
+        }
+    }
+    {
+        say(out, log, "vortex-init: sd sync backed=");
+        put_num(out, backed as i64);
+        say(out, log, " restored=");
+        put_num(out, restored as i64);
+        say(out, log, "\n");
+    }
+}
+
+fn try_upgrade_photos_to_sd(out: isize, log: isize) {
+    if PHOTOS_ON_SD.load(Ordering::Relaxed) {
+        return;
+    }
+    let sd_dev = read_blk_dev("mmcblk1p1");
+    if sd_dev == 0 {
+        return;
+    }
+    let d0 = read_blk_dev("mmcblk1");
+    if d0 != 0 {
+        {
+            mknod_path(b"/dev/block/mmcblk1\0", 0o060600, d0);
+        }
+    }
+    {
+        mknod_path(b"/dev/block/mmcblk1p1\0", 0o060600, sd_dev);
+        let _ = umount_path(b"/mnt/photos\0");
+    }
+    let r = mount(b"/dev/block/mmcblk1p1\0", b"/mnt/photos\0", b"vfat\0");
+    if r == 0 {
+        repair_sd_vfat_if_ro(out, log);
+        mkdir(b"/mnt/photos/vortex\0");
+        {
+            PHOTOS_ON_SD.store(true, Ordering::Relaxed);
+            say(out, log, "vortex-init: photos upgraded to mmcblk1p1\n");
+        }
+        sync_settings_with_sd(out, log);
+    } else {
+        let _ = mount(b"/dev/block/mmcblk0p8\0", b"/mnt/photos\0", b"vfat\0");
+        { say(out, log, "vortex-init: mmcblk1p1 upgrade failed\n") };
     }
 }
 
@@ -3042,13 +4284,8 @@ fn publish_apex(out: isize, log: isize) {
         l[ln - 1] = 0;
 
         // The link may already exist from an earlier retry pass; that is success.
-        let mut rc = unsafe {
-            sys3(
-                SYS_SYMLINKAT,
-                t.as_ptr() as usize,
-                AT_FDCWD,
-                l.as_ptr() as usize,
-            )
+        let mut rc = {
+            symlink_bytes(&t, &l)
         };
         if rc < 0 && path_ok(&l[..ln]) {
             rc = 0;
@@ -3060,7 +4297,7 @@ fn publish_apex(out: isize, log: isize) {
         }
     });
 
-    unsafe {
+    {
         say(out, log, "vortex-init: apex links ");
         put_num(out, made as i64);
         say(out, log, " ok, ");
@@ -3074,14 +4311,15 @@ fn publish_apex(out: isize, log: isize) {
 /// A daemon that exits on its own is the normal way a modem stack fails, and
 /// until this existed the only trace was a zombie in `ps` with no exit code and
 /// no message. The status is the one piece of evidence the kernel still has.
-static mut DAEMONS: [(isize, &'static str); 12] = [(0, ""); 12];
+const DAEMONS_CAP: usize = 12;
+static DAEMONS: BssCell<[(isize, &'static str); DAEMONS_CAP]> = BssCell::new([(0, ""); DAEMONS_CAP]);
 
 /// PID of the supervised modem bring-up, or -1. Owned by the console loop:
 /// `mdboot` forks it and returns, the loop reaps it. Kept out of PID 1's own
 /// call stack so a blocking CCCI call can never stop the console.
-static mut MD_BRINGUP: i32 = -1;
+static MD_BRINGUP: AtomicI32 = AtomicI32::new(-1);
 /// When to give up on `MD_BRINGUP` and kill it.
-static mut MD_BRINGUP_DEADLINE: i64 = 0;
+static MD_BRINGUP_DEADLINE: AtomicI64 = AtomicI64::new(0);
 
 /// The telemetry child and the UI child.
 ///
@@ -3089,8 +4327,8 @@ static mut MD_BRINGUP_DEADLINE: i64 = 0;
 /// nothing outside the loop could notice they had exited, and in practice
 /// nothing did. They are statics so `reap_all` can clear them, and an exit is
 /// still noticed exactly once because the loop treats < 0 as "needs respawn".
-static mut GADGET_PID: i32 = -1;
-static mut UI_PID: i32 = -1;
+static GADGET_PID: AtomicI32 = AtomicI32::new(-1);
+static UI_PID: AtomicI32 = AtomicI32::new(-1);
 
 /// The background modem-state probe, or -1.
 ///
@@ -3098,26 +4336,26 @@ static mut UI_PID: i32 = -1;
 /// killed at its deadline. It is a static so `reap_all` can clear it, because a
 /// stale pid here would let the deadline branch `SIGKILL` an unrelated process
 /// after the kernel recycled the number.
-static mut MODEM_PROBE: i32 = -1;
+static MODEM_PROBE: AtomicI32 = AtomicI32::new(-1);
 /// When to give up on `MODEM_PROBE` and kill it.
-static mut MODEM_PROBE_DEADLINE: i64 = 0;
+static MODEM_PROBE_DEADLINE: AtomicI64 = AtomicI64::new(0);
 
 /// How many naps `idle auto` has taken this boot, so the log line can be
 /// throttled without inventing a timestamp.
-static mut SUSPEND_NAPS: u32 = 0;
+static SUSPEND_NAPS: AtomicU32 = AtomicU32::new(0);
 /// How many of those ended before their RTC alarm -- i.e. something woke the AP.
 /// Paired with `suspend_stats/success` in `power`, this separates "slept 288
 /// times a night, ten of them cut short" from "woke every twenty seconds and
 /// never got a full nap in", which are different bugs.
-static mut EARLY_WAKES: u32 = 0;
+static EARLY_WAKES: AtomicU32 = AtomicU32::new(0);
 
 /// Next time the bearer's address/route should be re-checked. See `data_keep`:
 /// the modem downs and rebuilds the ccmni netdev around PDN state, so the
 /// configuration applied at activation does not stay applied.
-static mut DATA_KEEP_NEXT: i64 = 0;
+static DATA_KEEP_NEXT: AtomicI64 = AtomicI64::new(0);
 
 /// Next time the USB gadget's bind should be re-checked. See `gadget_warden`.
-static mut GADGET_CHECK_NEXT: i64 = 0;
+static GADGET_CHECK_NEXT: AtomicI64 = AtomicI64::new(0);
 
 /// Whether this boot is supposed to have a RIL running.
 ///
@@ -3137,7 +4375,7 @@ const RILD_DESIRED: &[u8] = b"/tmp/rild-desired\0";
 /// `rildon` gives it back.
 const RILD_OFF: &[u8] = b"/tmp/rild-off\0";
 /// How many times the main loop has put rild back.
-static mut RILD_RESTARTS: u32 = 0;
+static RILD_RESTARTS: AtomicU32 = AtomicU32::new(0);
 /// Set once the modem stage has handed the channel to the radio sequence.
 ///
 /// `start_modem`'s expensive body -- the 3 s mux wait, `start_ims_stack`,
@@ -3154,9 +4392,9 @@ static mut RILD_RESTARTS: u32 = 0;
 /// scans `/proc` five times and `hold_ims_tty` sleeps. It also burns battery every
 /// iteration, which on this handset is a first-class concern. The flag makes the
 /// defer decision once per boot; a restart of the sequence clears it.
-static mut MODEM_STAGE_DEFERRED: bool = false;
+static MODEM_STAGE_DEFERRED: AtomicBool = AtomicBool::new(false);
 /// Set when the restart budget is spent, so the decision is logged once.
-static mut RILD_GAVE_UP: bool = false;
+static RILD_GAVE_UP: AtomicBool = AtomicBool::new(false);
 /// When to retire the suspend HAL: 0 = not scheduled, -1 = done.
 ///
 /// The HAL is started early because rild's `getService(ISystemSuspend)` blocks
@@ -3165,16 +4403,16 @@ static mut RILD_GAVE_UP: bool = false;
 /// enter suspend, and suspend hangs this SoC until the MT6357 watchdog resets
 /// the board -- v206 measured a reset every ~50 s, and killing the process live
 /// held the boot for 623 s. So it is retired a short while after rild is running.
-static mut SUSPEND_KILL_AT: i64 = 0;
+static SUSPEND_KILL_AT: AtomicI64 = AtomicI64::new(0);
 /// Whether vendor log traffic is echoed on the console as well as /tmp/logd.log.
 ///
 /// Off by default (see logd_emit). rild without a RIL client floods the tty with
 /// one `mRadioIndication == NULL` per indication, which saturates 115200 baud and
 /// makes the console unusable -- a typed command's own echo disappears. Set with
 /// `propw vortex.log_verbose 1` when the full transcript is what you want.
-static mut LOG_VERBOSE: bool = false;
+static LOG_VERBOSE: AtomicBool = AtomicBool::new(false);
 /// Set once the APN/IMS bring-up has run, so it cannot repeat within a boot.
-static mut IMS_BRINGUP_DONE: bool = false;
+static IMS_BRINGUP_DONE: AtomicBool = AtomicBool::new(false);
 
 /// Reap every exited child that nothing is waiting for.
 ///
@@ -3189,39 +4427,40 @@ static mut IMS_BRINGUP_DONE: bool = false;
 ///
 /// Call this only where no synchronous wait4 is in flight: the tracked pids are
 /// cleared here, and their owners treat that exactly like having reaped them.
-unsafe fn reap_all() {
+fn reap_all() {
     loop {
         let mut status: i32 = 0;
         // usize::MAX is (pid_t)-1 on this 32-bit target: "any child".
-        let r = sys4(
+        let r = unsafe { sys4(
             SYS_WAIT4,
             usize::MAX,
             &mut status as *mut i32 as usize,
             WNOHANG,
             0,
-        );
+        ) };
         if r <= 0 {
             break;
         }
         let pid = r as isize;
-        if pid == MD_BRINGUP as isize {
-            MD_BRINGUP = -1;
-        } else if pid == MODEM_PROBE as isize {
+        if pid == MD_BRINGUP.load(Ordering::Relaxed) as isize {
+            MD_BRINGUP.store(-1, Ordering::Relaxed);
+        } else if pid == MODEM_PROBE.load(Ordering::Relaxed) as isize {
             // The background probe finished. Clearing it here is what stops the
             // deadline branch from later killing a recycled pid.
-            MODEM_PROBE = -1;
-        } else if pid == GADGET_PID as isize {
-            GADGET_PID = -1;
-        } else if pid == UI_PID as isize {
-            UI_PID = -1;
+            MODEM_PROBE.store(-1, Ordering::Relaxed);
+        } else if pid == GADGET_PID.load(Ordering::Relaxed) as isize {
+            GADGET_PID.store(-1, Ordering::Relaxed);
+        } else if pid == UI_PID.load(Ordering::Relaxed) as isize {
+            UI_PID.store(-1, Ordering::Relaxed);
         } else {
             // A registered daemon only lands here if it exited between
             // reap_daemons() and this call. Clear the slot so the table cannot
             // fill with pids that are already gone.
+            let mut daemons = DAEMONS.borrow_mut();
             let mut i = 0usize;
-            while i < DAEMONS.len() {
-                if DAEMONS[i].0 == pid {
-                    DAEMONS[i] = (0, "");
+            while i < DAEMONS_CAP {
+                if daemons[i].0 == pid {
+                    daemons[i] = (0, "");
                 }
                 i += 1;
             }
@@ -3230,46 +4469,45 @@ unsafe fn reap_all() {
 }
 
 fn remember_daemon(pid: isize, name: &'static str) {
-    unsafe {
-        let mut i = 0usize;
-        while i < DAEMONS.len() {
-            if DAEMONS[i].0 == 0 {
-                DAEMONS[i] = (pid, name);
-                return;
-            }
-            i += 1;
+    let mut daemons = DAEMONS.borrow_mut();
+    let mut i = 0usize;
+    while i < DAEMONS_CAP {
+        if daemons[i].0 == 0 {
+            daemons[i] = (pid, name);
+            return;
         }
+        i += 1;
     }
 }
 
 /// Report any remembered daemon that has exited, with its status.
 fn reap_daemons(out: isize, log: isize) {
-    unsafe {
+    {
         let mut i = 0usize;
-        while i < DAEMONS.len() {
-            let (pid, name) = DAEMONS[i];
+        while i < DAEMONS_CAP {
+            let (pid, name) = DAEMONS.borrow()[i];
             if pid > 0 {
                 let mut status = 0i32;
-                let r = sys4(
+                let r = unsafe { sys4(
                     SYS_WAIT4,
                     pid as usize,
                     &mut status as *mut i32 as usize,
                     WNOHANG,
                     0,
-                );
+                ) };
                 if r == pid {
                     say(out, log, "vortex-init: daemon ");
                     put_str(out, log, name);
                     say(out, log, " exited, status ");
                     put_num(out, status as i64);
                     put(out, "\n");
-                    DAEMONS[i] = (0, "");
+                    DAEMONS.borrow_mut()[i] = (0, "");
                 } else if r < 0 {
                     // Already reaped elsewhere (start_* does a WNOHANG right after
                     // fork so a daemon that dies instantly is not left as a
                     // zombie). Clear the slot instead of keeping a dead pid
                     // forever, which would leak one entry per restart.
-                    DAEMONS[i] = (0, "");
+                    DAEMONS.borrow_mut()[i] = (0, "");
                 }
             }
             i += 1;
@@ -3315,7 +4553,7 @@ fn dump_procs(tty: isize) {
             clen -= 1;
         }
 
-        unsafe {
+        {
             write_fd(tty, name);
             write_fd(tty, b" ");
             if clen > 0 {
@@ -3363,8 +4601,8 @@ fn run_bounded(path: &[u8], args: &[&[u8]], out: isize, log: isize, name: &str, 
         core::ptr::null(),
     ];
 
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             // Point the child's stdout and stderr at the init log. Without this
             // the tool's own diagnostics go to whatever fd 2 happened to be --
@@ -3372,16 +4610,16 @@ fn run_bounded(path: &[u8], args: &[&[u8]], out: isize, log: isize, name: &str, 
             // tool that failed with a precise reason looked like it failed for
             // no reason at all.
             if log > 2 {
-                sys3(SYS_DUP3, log as usize, 1, 0);
-                sys3(SYS_DUP3, log as usize, 2, 0);
+                dup3_fd(log, (1) as isize, 0);
+                dup3_fd(log, (2) as isize, 0);
             }
-            let _ = sys3(
+            let _ = unsafe { sys3(
                 SYS_EXECVE,
                 path.as_ptr() as usize,
                 argv.as_mut_ptr() as usize,
                 envp.as_mut_ptr() as usize,
-            );
-            sys3(SYS_EXIT, 127, 0, 0);
+            ) };
+            exit_proc(127);
         }
         if pid <= 0 {
             put_str(out, log, "vortex-init: fork failed for ");
@@ -3393,13 +4631,13 @@ fn run_bounded(path: &[u8], args: &[&[u8]], out: isize, log: isize, name: &str, 
         let mut waited = 0i64;
         let mut finished = false;
         loop {
-            let r = sys4(
+            let r = unsafe { sys4(
                 SYS_WAIT4,
                 pid as usize,
                 &mut status as *mut i32 as usize,
                 WNOHANG,
                 0,
-            );
+            ) };
             if r == pid || (r < 0 && r != 0) {
                 // Reaped, or no such child any more. Either way nothing is left
                 // to wait for.
@@ -3413,7 +4651,7 @@ fn run_bounded(path: &[u8], args: &[&[u8]], out: isize, log: isize, name: &str, 
             waited += 40;
         }
         if !finished {
-            sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+            kill_pid((pid) as i32, SIGKILL);
             put_str(out, log, "vortex-init: ");
             put_str(out, log, name);
             put_str(out, log, " timed out after ");
@@ -3462,20 +4700,17 @@ fn mount_cmd(tty: isize, dev: &[u8], dir: &[u8], fstype: &[u8], limit_ms: i64) {
     let (d, t, f) = match (d, t, f) {
         (Some(d), Some(t), Some(f)) => (d, t, f),
         _ => {
-            unsafe { write_fd(tty, b"mount: path too long or empty\n") };
+            { write_fd(tty, b"mount: path too long or empty\n") };
             return;
         }
     };
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             let rc = mount_flags(d, t, f, 0);
             // Exit status carries the errno; 0 is the only success.
             let code = if rc == 0 { 0usize } else { ((-rc) & 0xff) as usize };
-            sys3(SYS_EXIT, code, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(code);
         }
         if pid <= 0 {
             write_fd(tty, b"mount: fork failed\n");
@@ -3485,13 +4720,13 @@ fn mount_cmd(tty: isize, dev: &[u8], dir: &[u8], fstype: &[u8], limit_ms: i64) {
         let mut waited = 0i64;
         let mut finished = false;
         loop {
-            let r = sys4(
+            let r = unsafe { sys4(
                 SYS_WAIT4,
                 pid as usize,
                 &mut status as *mut i32 as usize,
                 WNOHANG,
                 0,
-            );
+            ) };
             if r == pid || r < 0 {
                 finished = true;
                 break;
@@ -3532,11 +4767,11 @@ fn mount_cmd(tty: isize, dev: &[u8], dir: &[u8], fstype: &[u8], limit_ms: i64) {
 /// wrong shape for it. The exec result is reported through a pipe (same trick as
 /// start_daemon) so a binary that dies immediately is not mistaken for a service
 /// that started.
-fn start_bg(path: &[u8], args: &[&[u8]], out: isize, log: isize, clean_stdio: bool) {
+fn start_bg(path: &[u8], args: &[&[u8]], out: isize, log: isize, clean_stdio: bool) -> isize {
     let mut argv: [*const u8; 6] = [core::ptr::null(); 6];
     if args.len() + 1 > argv.len() {
-        unsafe { write_fd(out, b"bg: too many args\n") };
-        return;
+        { write_fd(out, b"bg: too many args\n") };
+        return -1;
     }
     argv[0] = path.as_ptr();
     for (i, a) in args.iter().enumerate() {
@@ -3551,27 +4786,27 @@ fn start_bg(path: &[u8], args: &[&[u8]], out: isize, log: isize, clean_stdio: bo
         core::ptr::null(),
         core::ptr::null(),
     ];
-    unsafe {
+    {
         // One-shot: consumed by this fork only, so a later daemon cannot
         // inherit the interposer by accident.
-        if PRELOAD_NEXT {
+        if PRELOAD_NEXT.load(Ordering::Relaxed) {
             envp[5] = ENV_PRELOAD.as_ptr();
             envp[6] = core::ptr::null();
-            PRELOAD_NEXT = false;
+            PRELOAD_NEXT.store(false, Ordering::Relaxed);
         }
     }
-    unsafe {
+    {
         let mut fds = [0i32; 2];
         // O_NONBLOCK as well as O_CLOEXEC: the read below must not be able to
         // block, because if a fork of PID 1 blocks here the console dies.
-        if sys3(SYS_PIPE2, fds.as_mut_ptr() as usize, O_CLOEXEC | O_NONBLOCK, 0) < 0 {
+        if unsafe { sys3(SYS_PIPE2, fds.as_mut_ptr() as usize, O_CLOEXEC | O_NONBLOCK, 0) } < 0 {
             write_fd(out, b"bg: pipe failed\n");
-            return;
+            return -1;
         }
         let (rd, wr) = (fds[0] as isize, fds[1] as isize);
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+        let pid = fork_proc();
         if pid == 0 {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
+            close_fd(rd);
             // Fill whatever of 0/1/2 we inherited closed -- the mux proved this
             // matters by opening the modem port as fd 0.
             ensure_std_fds();
@@ -3589,34 +4824,31 @@ fn start_bg(path: &[u8], args: &[&[u8]], out: isize, log: isize, clean_stdio: bo
                     // wr carried the exec result; it is O_CLOEXEC and closing
                     // it here would make a failed exec look like a success.
                     if f as isize != wr {
-                        sys3(SYS_CLOSE, f, 0, 0);
+                        close_fd((f) as isize);
                     }
                     f += 1;
                 }
             } else if log > 2 {
                 // The child must not keep the console: it would write its own
                 // diagnostics into the middle of whatever is typed later.
-                sys3(SYS_DUP3, log as usize, 1, 0);
-                sys3(SYS_DUP3, log as usize, 2, 0);
+                dup3_fd(log, (1) as isize, 0);
+                dup3_fd(log, (2) as isize, 0);
             }
-            let rc = sys3(
+            let rc = unsafe { sys3(
                 SYS_EXECVE,
                 path.as_ptr() as usize,
                 argv.as_mut_ptr() as usize,
                 envp.as_mut_ptr() as usize,
-            );
+            ) };
             let code = [(-(rc as i32)).clamp(1, 255) as u8];
             write_fd(wr, &code);
-            sys3(SYS_EXIT, 127, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(127);
         }
-        sys3(SYS_CLOSE, wr as usize, 0, 0);
+        close_fd(wr);
         if pid <= 0 {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
+            close_fd(rd);
             write_fd(out, b"bg: fork failed\n");
-            return;
+            return -1;
         }
         // Same termination trick as start_daemon: O_CLOEXEC closes the write end
         // on a successful exec (read returns 0), and a failed exec writes errno.
@@ -3639,19 +4871,20 @@ fn start_bg(path: &[u8], args: &[&[u8]], out: isize, log: isize, clean_stdio: bo
             sleep_ms(20);
             waited += 20;
         }
-        sys3(SYS_CLOSE, rd as usize, 0, 0);
+        close_fd(rd);
         write_fd(out, b"bg: ");
         if got > 0 {
             write_fd(out, b"exec FAILED, errno ");
             put_num(out, code[0] as i64);
             line_flush();
             write_fd(out, b"\n");
-            return;
+            return -1;
         }
         write_fd(out, b"started, pid ");
         put_num(out, pid as i64);
         line_flush();
         write_fd(out, b"\n");
+        pid
     }
 }
 
@@ -3665,12 +4898,12 @@ const ENV_HOME: &[u8] = b"HOME=/\0";
 /// `install_prop_shim`. Kept as a one-shot flag rather than a sixth parameter
 /// on `start_bg`, because exactly one caller will ever want it and every other
 /// vendor daemon must keep the environment stock's init.rc gives it.
-static mut PRELOAD_NEXT: bool = false;
+static PRELOAD_NEXT: AtomicBool = AtomicBool::new(false);
 const ENV_PRELOAD: &[u8] = b"LD_PRELOAD=/lib/vxprop.so\0";
 
 /// The vendor daemons are dynamically linked. execve lets the kernel load the
 /// interpreter named in the binary (`/system/bin/linker`) once /system is mounted.
-unsafe fn exec_daemon(path: &[u8]) -> isize {
+fn exec_daemon(path: &[u8]) -> isize {
     let mut argv: [*const u8; 2] = [path.as_ptr(), core::ptr::null()];
     let mut envp: [*const u8; 4] = [
         ENV_ROOT.as_ptr(),
@@ -3678,12 +4911,12 @@ unsafe fn exec_daemon(path: &[u8]) -> isize {
         ENV_LD.as_ptr(),
         core::ptr::null(),
     ];
-    sys3(
+    unsafe { sys3(
         SYS_EXECVE,
         path.as_ptr() as usize,
         argv.as_mut_ptr() as usize,
         envp.as_mut_ptr() as usize,
-    )
+    ) }
 }
 
 /// exec with real arguments, for the daemons that need them.
@@ -3692,7 +4925,7 @@ unsafe fn exec_daemon(path: &[u8]) -> isize {
 /// argument strings are already NUL-terminated at their declaration, because
 /// execve wants a C vector and re-terminating them in a scratch buffer is only a
 /// chance to get the length wrong.
-unsafe fn exec_daemon_args(path: &[u8], args: &[&[u8]]) -> isize {
+fn exec_daemon_args(path: &[u8], args: &[&[u8]]) -> isize {
     let mut argv: [*const u8; 10] = [core::ptr::null(); 10];
     argv[0] = path.as_ptr();
     let mut i = 0usize;
@@ -3706,12 +4939,12 @@ unsafe fn exec_daemon_args(path: &[u8], args: &[&[u8]]) -> isize {
         ENV_LD.as_ptr(),
         core::ptr::null(),
     ];
-    sys3(
+    unsafe { sys3(
         SYS_EXECVE,
         path.as_ptr() as usize,
         argv.as_mut_ptr() as usize,
         envp.as_mut_ptr() as usize,
-    )
+    ) }
 }
 
 /// The Android property store, built as a real property *area*.
@@ -3750,31 +4983,33 @@ const PROP_VALUE_MAX: usize = 92;
 const PROP_NAME_LIMIT: usize = 128;
 const SYS_FTRUNCATE: usize = 93;
 
-static mut PA: [u8; PA_SIZE] = [0; PA_SIZE];
-static mut PA_USED: usize = PA_USED_INIT;
+static PA: BssCell<[u8; PA_SIZE]> = BssCell::new([0; PA_SIZE]);
+static PA_USED: AtomicUsize = AtomicUsize::new(PA_USED_INIT);
 
-unsafe fn pa_wr32(off: usize, v: u32) {
-    PA[off] = v as u8;
-    PA[off + 1] = (v >> 8) as u8;
-    PA[off + 2] = (v >> 16) as u8;
-    PA[off + 3] = (v >> 24) as u8;
+fn pa_wr32(off: usize, v: u32) {
+    let mut pa = PA.borrow_mut();
+    pa[off] = v as u8;
+    pa[off + 1] = (v >> 8) as u8;
+    pa[off + 2] = (v >> 16) as u8;
+    pa[off + 3] = (v >> 24) as u8;
 }
 
-unsafe fn pa_rd32(off: usize) -> u32 {
-    PA[off] as u32 | (PA[off + 1] as u32) << 8 | (PA[off + 2] as u32) << 16 | (PA[off + 3] as u32) << 24
+fn pa_rd32(off: usize) -> u32 {
+    let pa = PA.borrow();
+    pa[off] as u32 | (pa[off + 1] as u32) << 8 | (pa[off + 2] as u32) << 16 | (pa[off + 3] as u32) << 24
 }
 
 /// Reserve `size` bytes in the arena and return the *file* offset of the block.
 ///
 /// Internal code indexes the buffer with file offsets, but every offset written
 /// *into* the arena must be data-relative -- see `pa_wr_ptr`.
-unsafe fn pa_alloc(size: usize) -> Option<usize> {
+fn pa_alloc(size: usize) -> Option<usize> {
     let aligned = (size + 3) & !3;
-    if PA_DATA + PA_USED + aligned > PA_SIZE {
+    if PA_DATA + PA_USED.load(Ordering::Relaxed) + aligned > PA_SIZE {
         return None;
     }
-    let off = PA_DATA + PA_USED;
-    PA_USED += aligned;
+    let off = PA_DATA + PA_USED.load(Ordering::Relaxed);
+    PA_USED.fetch_add(aligned, Ordering::Relaxed);
     Some(off)
 }
 
@@ -3787,12 +5022,12 @@ unsafe fn pa_alloc(size: usize) -> Option<usize> {
 /// length, and it reported the property as absent -- while this process, which also
 /// used file offsets, read the same arena back perfectly. A format that only its
 /// author can read is the worst kind of bug: it passes every self-test.
-unsafe fn pa_wr_ptr(field: usize, target: usize) {
+fn pa_wr_ptr(field: usize, target: usize) {
     pa_wr32(field, (target - PA_DATA) as u32);
 }
 
 /// Read a pointer field back into a file offset. 0 stays 0 (`nullptr` to bionic).
-unsafe fn pa_rd_ptr(field: usize) -> usize {
+fn pa_rd_ptr(field: usize) -> usize {
     let v = pa_rd32(field) as usize;
     if v == 0 {
         0
@@ -3819,7 +5054,7 @@ fn pa_cmp(a: &[u8], b: &[u8]) -> i32 {
     0
 }
 
-unsafe fn pa_new_bt(name: &[u8]) -> Option<usize> {
+fn pa_new_bt(name: &[u8]) -> Option<usize> {
     if name.is_empty() || name.len() > PROP_NAME_LIMIT {
         return None;
     }
@@ -3829,16 +5064,19 @@ unsafe fn pa_new_bt(name: &[u8]) -> Option<usize> {
     pa_wr32(off + 8, 0);
     pa_wr32(off + 12, 0);
     pa_wr32(off + 16, 0);
-    let mut i = 0usize;
-    while i < name.len() {
-        PA[off + 20 + i] = name[i];
-        i += 1;
+    {
+        let mut pa = PA.borrow_mut();
+        let mut i = 0usize;
+        while i < name.len() {
+            pa[off + 20 + i] = name[i];
+            i += 1;
+        }
+        pa[off + 20 + name.len()] = 0;
     }
-    PA[off + 20 + name.len()] = 0;
     Some(off)
 }
 
-unsafe fn pa_find_bt(mut cur: usize, name: &[u8], alloc: bool) -> Option<usize> {
+fn pa_find_bt(mut cur: usize, name: &[u8], alloc: bool) -> Option<usize> {
     let mut hops = 0u32;
     loop {
         // A cycle in a hand-built tree would spin PID 1 forever. The depth of a
@@ -3856,7 +5094,7 @@ unsafe fn pa_find_bt(mut cur: usize, name: &[u8], alloc: bool) -> Option<usize> 
         if nl > PROP_NAME_LIMIT || cur + 20 + nl > PA_SIZE {
             return None;
         }
-        let c = pa_cmp(name, &PA[cur + 20..cur + 20 + nl]);
+        let c = pa_cmp(name, &PA.borrow()[cur + 20..cur + 20 + nl]);
         if c == 0 {
             return Some(cur);
         }
@@ -3877,7 +5115,7 @@ unsafe fn pa_find_bt(mut cur: usize, name: &[u8], alloc: bool) -> Option<usize> 
 
 /// Walk the trie for `name`. With `value` given, missing nodes and the
 /// `prop_info` itself are created (bionic's `add`); otherwise this is a pure read.
-unsafe fn pa_lookup(name: &[u8], value: Option<&[u8]>) -> Option<usize> {
+fn pa_lookup(name: &[u8], value: Option<&[u8]>) -> Option<usize> {
     if name.is_empty() || name.len() > PROP_NAME_LIMIT {
         return None;
     }
@@ -3925,36 +5163,41 @@ unsafe fn pa_lookup(name: &[u8], value: Option<&[u8]>) -> Option<usize> {
     }
     let off = pa_alloc(96 + name.len() + 1)?;
     pa_wr32(off, (v.len() as u32) << 24);
-    let mut i = 0usize;
-    while i < v.len() {
-        PA[off + 4 + i] = v[i];
-        i += 1;
+    {
+        let mut pa = PA.borrow_mut();
+        let mut i = 0usize;
+        while i < v.len() {
+            pa[off + 4 + i] = v[i];
+            i += 1;
+        }
+        pa[off + 4 + v.len()] = 0;
+        i = 0;
+        while i < name.len() {
+            pa[off + 96 + i] = name[i];
+            i += 1;
+        }
+        pa[off + 96 + name.len()] = 0;
     }
-    PA[off + 4 + v.len()] = 0;
-    i = 0;
-    while i < name.len() {
-        PA[off + 96 + i] = name[i];
-        i += 1;
-    }
-    PA[off + 96 + name.len()] = 0;
     pa_wr_ptr(cur + 4, off);
     Some(off)
 }
 
 /// Value of `name`, or `&[]` when it is not in the area.
-unsafe fn prop_get(name: &[u8]) -> &'static [u8] {
+fn prop_get_copy(name: &[u8], out: &mut [u8]) -> usize {
     let info = match pa_lookup(name, None) {
         Some(o) => o,
-        None => return &[],
+        None => return 0,
     };
     if info + 96 > PA_SIZE {
-        return &[];
+        return 0;
     }
     let len = (pa_rd32(info) >> 24) as usize;
     if len >= PROP_VALUE_MAX || info + 4 + len > PA_SIZE {
-        return &[];
+        return 0;
     }
-    &PA[info + 4..info + 4 + len]
+    let n = len.min(out.len());
+    out[..n].copy_from_slice(&PA.borrow()[info + 4..info + 4 + n]);
+    n
 }
 
 /// Set `name`, replacing the value in place when it already exists.
@@ -3962,7 +5205,7 @@ unsafe fn prop_get(name: &[u8]) -> &'static [u8] {
 /// Readers take the length from `serial`, so the update bumps it: bionic treats an
 /// odd serial as "being written" and spins on it, and the previous value must stay
 /// readable until the new one is complete, which is why the serial goes last.
-unsafe fn prop_put(name: &[u8], value: &[u8]) -> bool {
+fn prop_put(name: &[u8], value: &[u8]) -> bool {
     if value.len() >= PROP_VALUE_MAX {
         return false;
     }
@@ -3975,12 +5218,15 @@ unsafe fn prop_put(name: &[u8], value: &[u8]) -> bool {
     }
     let prev = pa_rd32(info);
     pa_wr32(info, prev | 1); // dirty: bionic spins while this bit is set
-    let mut i = 0usize;
-    while i < value.len() {
-        PA[info + 4 + i] = value[i];
-        i += 1;
+    {
+        let mut pa = PA.borrow_mut();
+        let mut i = 0usize;
+        while i < value.len() {
+            pa[info + 4 + i] = value[i];
+            i += 1;
+        }
+        pa[info + 4 + value.len()] = 0;
     }
-    PA[info + 4 + value.len()] = 0;
     // Exactly bionic's sequence (system_properties.cpp, SystemProperties::Update):
     //
     //     serial |= 1;                                  // dirty while writing
@@ -4000,8 +5246,8 @@ unsafe fn prop_put(name: &[u8], value: &[u8]) -> bool {
 
 /// Publish the header. Called after every change so a client that maps the file
 /// later sees the same arena this process built.
-unsafe fn pa_commit() {
-    pa_wr32(0, PA_USED as u32);
+fn pa_commit() {
+    pa_wr32(0, PA_USED.load(Ordering::Relaxed) as u32);
     pa_wr32(4, pa_rd32(4) + 1);
     pa_wr32(8, PA_MAGIC);
     pa_wr32(12, PA_VERSION);
@@ -4045,7 +5291,7 @@ unsafe fn pa_commit() {
 /// whether the sequence is 64-then-128 or truncated. Nothing here writes to the
 /// modem, so it is safe to run at any point the console owns the port.
 fn eind_probe(tty: isize, log: isize, seconds: i64) {
-    unsafe {
+    {
         if mux_channels_up() {
             out2(tty, log, b"eind: the mux already owns the port; channels are up\n");
             return;
@@ -4160,7 +5406,7 @@ fn eind_probe(tty: isize, log: isize, seconds: i64) {
                 sleep_ms(100);
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         out2(tty, log, b"eind: ");
         if total == 0 {
             out2(tty, log, b"NOTHING in ");
@@ -4182,7 +5428,7 @@ fn eind_probe(tty: isize, log: isize, seconds: i64) {
 }
 
 /// Two hex characters for one byte, into both sinks.
-unsafe fn hex_byte(tty: isize, log: isize, b: u8) {
+fn hex_byte(tty: isize, log: isize, b: u8) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let two = [HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]];
     line_flush();
@@ -4237,7 +5483,7 @@ fn svc_prop_prefixed(prefix: &[u8], name: &str, value: &[u8]) {
         key[n] = b;
         n += 1;
     }
-    unsafe {
+    {
         // Refresh from the file first. PA[] is init's private copy, and publishing it
         // without a fetch is how a stale copy overwrites what a child has already
         // written: `vendor.service.nvram_init` went back to empty this way, and
@@ -4273,7 +5519,7 @@ fn svc_prop_plain(name: &str, value: &[u8]) {
 /// this process's own copy after the fork that built the store, so publishing it
 /// without re-reading the file overwrites whatever a child has since written.
 fn prop_set(name: &[u8], value: &[u8]) -> bool {
-    unsafe {
+    {
         if !pa_fetch() {
             return false;
         }
@@ -4285,30 +5531,28 @@ fn prop_set(name: &[u8], value: &[u8]) -> bool {
 }
 
 fn pa_publish() -> bool {
-    unsafe {
+    {
         pa_commit();
         let fd = open(PA_PATH, O_WRONLY | O_CREAT, 0o644);
         if fd < 0 {
             pa_beacon(b"P0 open failed\n");
             return false;
         }
-        sys3(SYS_FTRUNCATE, fd as usize, PA_SIZE, 0);
+        ftruncate_fd(fd, PA_SIZE);
         pa_beacon(b"P1 opened\n");
-        sys3(SYS_LSEEK, fd as usize, 0, 0);
+        lseek_fd(fd, (0) as isize, 0);
         let mut sent = 0usize;
-        while sent < PA_SIZE {
-            let n = sys3(
-                SYS_WRITE,
-                fd as usize,
-                PA[sent..].as_ptr() as usize,
-                PA_SIZE - sent,
-            );
-            if n <= 0 {
-                break;
+        {
+            let pa = PA.borrow();
+            while sent < PA_SIZE {
+                let n = write_fd(fd, &pa[sent..PA_SIZE]);
+                if n <= 0 {
+                    break;
+                }
+                sent += n as usize;
             }
-            sent += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if sent != PA_SIZE {
             pa_beacon(b"P2 short write\n");
         }
@@ -4331,16 +5575,16 @@ fn pa_publish() -> bool {
 /// the size check instead, which reads the same way (no area) without poisoning the
 /// mapping.
 fn pa_create_node() -> bool {
-    unsafe {
+    {
         let fd = open(PA_PATH, O_WRONLY | O_CREAT, 0o644);
         if fd < 0 {
             return false;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
     // Verify by opening it read-only: a create that silently did nothing is the
     // failure mode that wasted a flash cycle.
-    unsafe { open(PA_PATH, O_RDONLY, 0) >= 0 }
+    open(PA_PATH, O_RDONLY, 0) >= 0
 }
 
 /// Append one stage marker to `/tmp/pa.txt`.
@@ -4349,13 +5593,13 @@ fn pa_create_node() -> bool {
 /// print thousands of lines a second and evict everything older, so a missing line
 /// proves nothing. A file with five short markers does, and survives the flood.
 fn pa_beacon(tag: &[u8]) {
-    unsafe {
+    {
         let fd = open(b"/tmp/pa.txt\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
         if fd < 0 {
             return;
         }
         write_fd(fd, tag);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
@@ -4367,20 +5611,23 @@ fn pa_beacon(tag: &[u8]) {
 /// the property child do not see each other's `PA` -- reading the file is the only
 /// answer that predicts what the vendor binaries get.
 fn pa_fetch() -> bool {
-    unsafe {
+    {
         let fd = open(PA_PATH, O_RDONLY, 0);
         if fd < 0 {
             return false;
         }
         let mut got = 0usize;
-        while got < PA_SIZE {
-            let n = read_fd(fd, &mut PA[got..]);
-            if n <= 0 {
-                break;
+        {
+            let mut pa = PA.borrow_mut();
+            while got < PA_SIZE {
+                let n = read_fd(fd, &mut pa[got..]);
+                if n <= 0 {
+                    break;
+                }
+                got += n as usize;
             }
-            got += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if got < PA_DATA {
             return false;
         }
@@ -4390,9 +5637,9 @@ fn pa_fetch() -> bool {
         // just loaded: `propset` reported success, the key was then unreadable by
         // every reader including this one, and the entries it clobbered went with it.
         // A copy of an arena is not usable for writing unless bytes_used comes too.
-        PA_USED = pa_rd32(0) as usize;
-        if PA_USED < PA_USED_INIT || PA_DATA + PA_USED > PA_SIZE {
-            PA_USED = PA_USED_INIT;
+        PA_USED.store(pa_rd32(0) as usize, Ordering::Relaxed);
+        if PA_USED.load(Ordering::Relaxed) < PA_USED_INIT || PA_DATA + PA_USED.load(Ordering::Relaxed) > PA_SIZE {
+            PA_USED.store(PA_USED_INIT, Ordering::Relaxed);
             return false;
         }
         true
@@ -4414,7 +5661,7 @@ fn pa_load_file(path: &[u8], count: &mut u32) {
     let mut held = 0usize; // bytes of the current line already in `line`
     let mut overflow = false;
     let mut total = 0u32;
-    unsafe {
+    {
         let fd = open(path, O_RDONLY, 0);
         if fd < 0 {
             return;
@@ -4451,12 +5698,12 @@ fn pa_load_file(path: &[u8], count: &mut u32) {
         if !overflow && held > 0 {
             pa_take_line(&line[..held], count);
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
 /// One parsed line: `name=value` or nothing.
-unsafe fn pa_take_line(raw: &[u8], count: &mut u32) {
+fn pa_take_line(raw: &[u8], count: &mut u32) {
     let mut line = raw;
     while line.last() == Some(&b'\r') || line.last() == Some(&b' ') {
         line = &line[..line.len() - 1];
@@ -4526,7 +5773,7 @@ fn pa_load_cmdline(count: &mut u32) {
         name[..8].copy_from_slice(b"ro.boot.");
         name[8..8 + k.len()].copy_from_slice(k);
         value[..v.len()].copy_from_slice(v);
-        unsafe {
+        {
             if prop_put(&name[..8 + k.len()], &value[..v.len()]) {
                 *count += 1;
             }
@@ -4541,13 +5788,9 @@ fn pa_load_cmdline(count: &mut u32) {
 /// and that single entry is what lets `mtkfusionrild` load the RIL at all.
 fn pa_start(out: isize, log: isize) {
     pa_beacon(b"1 zero\n");
-    unsafe {
-        PA_USED = PA_USED_INIT;
-        let mut i = 0usize;
-        while i < PA_SIZE {
-            PA[i] = 0;
-            i += 1;
-        }
+    {
+        PA_USED.store(PA_USED_INIT, Ordering::Relaxed);
+        PA.borrow_mut().fill(0);
         // Seeded before the files so a real value can still override it.
         prop_put(b"vendor.service.nvram_init", b"Ready");
     }
@@ -4584,7 +5827,7 @@ fn pa_start(out: isize, log: isize) {
         ok = pa_publish() && ok;
         pa_beacon(if ok { b"6 published final\n" } else { b"6 final FAILED\n" });
     }
-    unsafe {
+    {
         say(out, log, "vortex-init: property area ");
         if ok {
             say(out, log, "published");
@@ -4598,7 +5841,7 @@ fn pa_start(out: isize, log: isize) {
 }
 
 /// Read exactly `n` bytes, or report a short read.
-unsafe fn read_exact(fd: isize, buf: &mut [u8], n: usize) -> bool {
+fn read_exact(fd: isize, buf: &mut [u8], n: usize) -> bool {
     let mut got = 0usize;
     let mut idle = 0u32;
     while got < n {
@@ -4630,13 +5873,13 @@ unsafe fn read_exact(fd: isize, buf: &mut [u8], n: usize) -> bool {
 /// and silence out.
 fn prop_service_loop(fd: isize) -> ! {
     loop {
-        let c = unsafe { sys3(SYS_ACCEPT, fd as usize, 0, 0) };
+        let c = { accept_fd(fd) };
         if c < 0 {
             sleep_ms(20);
             continue;
         }
         let mut msg = [0u8; 128];
-        if unsafe { read_exact(c, &mut msg, 128) } {
+        if read_exact(c, &mut msg, 128) {
             let cmd = u32::from_le_bytes([msg[0], msg[1], msg[2], msg[3]]);
             // PROP_MSG_SETPROP = 1, PROP_MSG_SETPROP2 = 2. SETPROP2 is only reachable
             // when ro.property_service.version says 2, which this system leaves unset.
@@ -4649,7 +5892,7 @@ fn prop_service_loop(fd: isize) -> ! {
                 while ve < 128 && msg[ve] != 0 {
                     ve += 1;
                 }
-                unsafe {
+                {
                     // Re-read the published bytes first. The console's `propset`
                     // edits the file directly, and this process holds a private copy
                     // of the buffer, so without the re-read the next SETPROP would
@@ -4664,8 +5907,8 @@ fn prop_service_loop(fd: isize) -> ! {
             }
         }
         // Closing is the ack. Nothing is written back.
-        unsafe {
-            sys3(SYS_CLOSE, c as usize, 0, 0);
+        {
+            close_fd(c);
         }
     }
 }
@@ -4681,14 +5924,14 @@ fn prop_service_loop(fd: isize) -> ! {
 /// single mistake is why `ccci_mdinit` still saw `vendor.service.nvram_init` empty
 /// while the console read `[Ready]` out of the very same file.
 fn pa_ready() -> bool {
-    unsafe {
+    {
         let fd = open(PA_PATH, O_RDONLY, 0);
         if fd < 0 {
             return false;
         }
         let mut h = [0u8; 16];
         let n = read_fd(fd, &mut h);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if n < 16 {
             return false;
         }
@@ -4713,25 +5956,25 @@ fn pa_ready() -> bool {
 /// immediately reported failure from "the builder died".
 fn start_property_service(out: isize, log: isize) {
     if !pa_create_node() {
-        unsafe {
+        {
             say(out, log, "vortex-init: cannot create /dev/__properties__\n");
         }
     }
     let fd = service_socket(PROP_SOCKET);
     if fd < 0 {
-        unsafe {
+        {
             say(out, log, "vortex-init: property socket failed, vendor daemons may exit\n")
         };
         return;
     }
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             pa_start(out, log);
             prop_service_loop(fd);
         }
         // The child holds the listener; ours would only keep a dead copy alive.
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if pid < 0 {
             say(out, log, "vortex-init: property service fork failed\n");
             return;
@@ -4779,10 +6022,10 @@ fn service_socket(name: &str) -> isize {
     }
     path[k] = 0;
 
-    unsafe {
+    {
         // A stale path from a previous boot would make bind() fail with EADDRINUSE.
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, path.as_ptr() as usize, 0);
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+        let _ = unlink_path(&path);
+        let fd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
         if fd < 0 {
             return -1;
         }
@@ -4790,12 +6033,12 @@ fn service_socket(name: &str) -> isize {
         addr[0] = AF_UNIX as u8;
         addr[1] = 0;
         addr[2..2 + k].copy_from_slice(&path[..k]);
-        if sys3(SYS_BIND, fd as usize, addr.as_ptr() as usize, 2 + k + 1) < 0 {
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if bind_bytes(fd, &addr[..2 + k + 1]) < 0 {
+            close_fd(fd);
             return -1;
         }
-        if sys3(SYS_LISTEN, fd as usize, 8, 0) < 0 {
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if listen_fd(fd, 8) < 0 {
+            close_fd(fd);
             return -1;
         }
         // Make the socket connectable. `bind()` leaves the inode as 0777 & ~umask,
@@ -4806,7 +6049,7 @@ fn service_socket(name: &str) -> isize {
         // init just made for it -- it retries in a millisecond loop and reports
         // only "Try to open stream socket failed". Nothing here is a security
         // boundary: every IMS socket is created by PID 1 for these daemons alone.
-        let _ = sys3(SYS_CHMOD, path.as_ptr() as usize, 0o666, 0);
+        let _ = unsafe { sys3(SYS_CHMOD, path.as_ptr() as usize, 0o666, 0) };
         fd
     }
 }
@@ -4822,7 +6065,7 @@ fn service_socket(name: &str) -> isize {
 ///
 /// `args` is the service line's argument vector: rild needs `-l <lib>` and nothing
 /// else here does, so it lives on this shared path rather than in a copy.
-unsafe fn start_socket_service(
+fn start_socket_service(
     path: &[u8],
     args: &[&[u8]],
     out: isize,
@@ -4847,17 +6090,17 @@ unsafe fn start_socket_service(
     }
 
     let mut pfds = [0i32; 2];
-    let have_pipe = sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, O_CLOEXEC, 0) >= 0;
+    let have_pipe = unsafe { sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, O_CLOEXEC, 0) } >= 0;
     let (rd, wr) = if have_pipe {
         (pfds[0] as isize, pfds[1] as isize)
     } else {
         (-1, -1)
     };
 
-    let pid = sys3(SYS_FORK, 0, 0, 0);
+    let pid = fork_proc();
     if pid == 0 {
         if have_pipe {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
+            close_fd(rd);
         }
         // This is the path the IMS daemons take, and they are the ones that fail
         // with a single line explaining why ("Try to open stream socket failed,
@@ -4866,7 +6109,7 @@ unsafe fn start_socket_service(
         let dl = daemon_log(name);
         redirect_stdio(if dl >= 0 { dl } else { log });
         if dl > 2 {
-            sys3(SYS_CLOSE, dl as usize, 0, 0);
+            close_fd(dl);
         }
 
         // Build the environment on the child's stack: it only has to live until
@@ -4881,7 +6124,7 @@ unsafe fn start_socket_service(
             // A fixed, high slot keeps the sockets clear of 0/1/2 and the report pipe.
             let target = 10 + i as isize;
             if sfds[i] != target {
-                sys3(SYS_DUP3, sfds[i] as usize, target as usize, 0);
+                dup3_fd(sfds[i], target, 0);
             }
             let mut k = 0usize;
             for &b in b"ANDROID_SOCKET_" {
@@ -4929,32 +6172,29 @@ unsafe fn start_socket_service(
             argv[a + 1] = args[a].as_ptr();
             a += 1;
         }
-        let rc = sys3(
+        let rc = unsafe { sys3(
             SYS_EXECVE,
             path.as_ptr() as usize,
             argv.as_mut_ptr() as usize,
             envp.as_mut_ptr() as usize,
-        );
+        ) };
         if have_pipe {
             let code = [(-(rc as i32)).clamp(1, 255) as u8];
             write_fd(wr, &code);
         }
-        sys3(SYS_EXIT, 127, 0, 0);
-        loop {
-            sleep_ms(1_000);
-        }
+        exit_proc(127);
     }
 
     if have_pipe {
-        sys3(SYS_CLOSE, wr as usize, 0, 0);
+        close_fd(wr);
     }
     // The child owns the listening sockets now.
     for i in 0..n {
-        sys3(SYS_CLOSE, sfds[i] as usize, 0, 0);
+        close_fd(sfds[i]);
     }
     if pid <= 0 {
         if have_pipe {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
+            close_fd(rd);
         }
         return false;
     }
@@ -4976,7 +6216,7 @@ unsafe fn start_socket_service(
             say(out, log, ")\n");
             ok = false;
         }
-        sys3(SYS_CLOSE, rd as usize, 0, 0);
+        close_fd(rd);
     }
     // Register it with the reaper before the non-blocking reap below.
     //
@@ -4993,7 +6233,7 @@ unsafe fn start_socket_service(
 }
 
 /// Start the IMS clients through the shared socket-service path.
-unsafe fn start_ims_service(
+fn start_ims_service(
     path: &[u8],
     out: isize,
     log: isize,
@@ -5025,7 +6265,7 @@ unsafe fn start_ims_service(
 /// manifests before anything tries to register with it. Doing this inside
 /// start_modem raced the modem settle window and lost that race every boot.
 /// Once-guard for `start_android_services`. See the note there.
-static mut ANDROID_SERVICES_STARTED: bool = false;
+static ANDROID_SERVICES_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn start_android_services(out: isize, log: isize) {
     boot_step(b"android-services");
@@ -5041,11 +6281,11 @@ fn start_android_services(out: isize, log: isize) {
     // because `storage_ok` and `modem_started` are locals of the boot block, not
     // of the loop. Guarding here fixes the fork loop without touching the boot
     // ordering.
-    unsafe {
-        if ANDROID_SERVICES_STARTED {
+    {
+        if ANDROID_SERVICES_STARTED.load(Ordering::Relaxed) {
             return;
         }
-        ANDROID_SERVICES_STARTED = true;
+        ANDROID_SERVICES_STARTED.store(true, Ordering::Relaxed);
     }
     // hwservicemanager reads the VINTF manifests **once, at startup**, from
     // /system/etc/vintf/manifest.xml and /vendor/etc/vintf/manifest.xml. Every
@@ -5060,7 +6300,7 @@ fn start_android_services(out: isize, log: isize) {
     // file on the vendor partition does declare it. Checking for the file here,
     // *before* the daemon that can only read it once starts, turns the whole
     // theory into one greppable line.
-    unsafe {
+    {
         if exists(b"/vendor/etc/vintf/manifest.xml\0") {
             say(out, log, "vortex-init: vendor VINTF manifest readable before hwservicemanager\n");
         } else {
@@ -5129,7 +6369,7 @@ fn start_android_services(out: isize, log: isize) {
     // the namespace ("Removing namespace from process name
     // android.system.suspend@1.0-service to suspend@1.0-service"), and `comm` is
     // 15 bytes, so the registered process appears as `suspend@1.0-ser`.
-    unsafe {
+    {
     sleep_ms(1_500);
     let mut attempt = 0u32;
     let mut registered = false;
@@ -5216,7 +6456,7 @@ fn start_android_services(out: isize, log: isize) {
 /// hwservicemanager's AccessControl to allow, or do not use its ACL path. Either
 /// way the freeze must stay impossible, so what remains here reads files only.
 fn selinux_report(out: isize, log: isize) {
-    unsafe {
+    {
         say(out, log, "selinux: mounted ");
         let fd = open(b"/sys/fs/selinux/enforce\0", O_RDONLY, 0);
         if fd < 0 {
@@ -5226,7 +6466,7 @@ fn selinux_report(out: isize, log: isize) {
         say(out, log, "yes, enforce=");
         let mut b = [0u8; 8];
         let n = read_fd(fd, &mut b);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if n > 0 {
             line_flush();
             write_fd(out, &b[..n as usize]);
@@ -5244,7 +6484,7 @@ fn selinux_report(out: isize, log: isize) {
         let cls = open(b"/sys/fs/selinux/class/hwservice_manager/index\0", O_RDONLY, 0);
         say(out, log, " hwservice_manager class ");
         if cls >= 0 {
-            sys3(SYS_CLOSE, cls as usize, 0, 0);
+            close_fd(cls);
             say(out, log, "present\n");
         } else {
             say(out, log, "MISSING (ACLs fail closed, HIDL registration refused)\n");
@@ -5254,7 +6494,7 @@ fn selinux_report(out: isize, log: isize) {
 
 /// One syscall result as `  <label> <rc>`, where a negative rc is a real errno.
 fn lms_line(out: isize, log: isize, label: &str, rc: isize) {
-    unsafe {
+    {
         say(out, log, "  ");
         say(out, log, label);
         say_num(out, log, " = ", rc as i32);
@@ -5329,22 +6569,22 @@ fn errno_word(rc: isize) -> &'static str {
 ///              nothing.
 ///   path socket the same over a real path, which DAC *can* deny.
 fn lmstest(out: isize, log: isize) {
-    unsafe {
+    {
         say(out, log, "lms: identity, DAC and SELinux, one syscall per line\n");
-        lms_line(out, log, "getuid", sys3(199, 0, 0, 0));
-        lms_line(out, log, "getgid", sys3(200, 0, 0, 0));
+        lms_line(out, log, "getuid", unsafe { sys3(199, 0, 0, 0) });
+        lms_line(out, log, "getgid", unsafe { sys3(200, 0, 0, 0) });
 
         // A policy file exists only once one has been loaded, so its presence is
         // the kernel's own answer to "is the LSM allow-all right now".
         let pol = open(b"/sys/fs/selinux/policy\0", O_RDONLY, 0);
         lms_line(out, log, "policy", pol);
         if pol >= 0 {
-            sys3(SYS_CLOSE, pol as usize, 0, 0);
+            close_fd(pol);
         }
         let enf = open(b"/sys/fs/selinux/enforce\0", O_RDONLY, 0);
         lms_line(out, log, "selinuxfs", enf);
         if enf >= 0 {
-            sys3(SYS_CLOSE, enf as usize, 0, 0);
+            close_fd(enf);
         }
 
         // posix_openpt() is open("/dev/ptmx", O_RDWR|O_NOCTTY) and nothing else.
@@ -5356,20 +6596,20 @@ fn lmstest(out: isize, log: isize) {
             // _IOW('T', 0x31, int) = 0x40045431.
             let mut n: u32 = 0;
             let unlocked: u32 = 0;
-            lms_line(out, log, "  TIOCGPTN", sys3(SYS_IOCTL, ptmx as usize,
-                                                 TIOCGPTN, &mut n as *mut u32 as usize));
-            lms_line(out, log, "  TIOCSPTLCK", sys3(SYS_IOCTL, ptmx as usize,
-                                                    TIOCSPTLCK, &unlocked as *const u32 as usize));
+            lms_line(out, log, "  TIOCGPTN", unsafe { sys3(SYS_IOCTL, ptmx as usize,
+                                                 TIOCGPTN, &mut n as *mut u32 as usize) });
+            lms_line(out, log, "  TIOCSPTLCK", unsafe { sys3(SYS_IOCTL, ptmx as usize,
+                                                    TIOCSPTLCK, &unlocked as *const u32 as usize) });
             if n > 0 {
                 say_num(out, log, "  pty number ", n as i32);
                 say(out, log, "\n");
             }
-            sys3(SYS_CLOSE, ptmx as usize, 0, 0);
+            close_fd(ptmx);
         }
 
         // Abstract namespace: sun_path[0] == 0, then the name. Nothing on a
         // filesystem is touched, so this isolates the LSM from DAC completely.
-        let afd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+        let afd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
         lms_line(out, log, "socket unix", afd);
         if afd >= 0 {
             let mut addr = [0u8; 110];
@@ -5380,23 +6620,22 @@ fn lmstest(out: isize, log: isize) {
             // The leading zero byte is the abstract marker, so the length starts
             // at 2 and includes it.
             lms_line(out, log, "  bind abstract",
-                     sys3(SYS_BIND, afd as usize, addr.as_ptr() as usize, 2 + name.len()));
+                     bind_bytes(afd, &addr[..2 + name.len()]));
             lms_line(out, log, "  listen",
-                     sys3(SYS_LISTEN, afd as usize, 4, 0));
-            let cfd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+                     listen_fd(afd, 4));
+            let cfd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
             if cfd >= 0 {
                 lms_line(out, log, "  connect abstract",
-                         sys3(SYS_CONNECT, cfd as usize, addr.as_ptr() as usize,
-                              2 + name.len()));
-                sys3(SYS_CLOSE, cfd as usize, 0, 0);
+                         connect_bytes(cfd, &addr[..2 + name.len()]));
+                close_fd(cfd);
             }
-            sys3(SYS_CLOSE, afd as usize, 0, 0);
+            close_fd(afd);
         }
 
         // Same thing over a real path, which is what /dev/socket/* actually is.
         const PATH: &[u8] = b"/dev/socket/lmstest\0";
-        sys3(SYS_UNLINKAT, AT_FDCWD, PATH.as_ptr() as usize, 0);
-        let pfd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+        unlink_path(PATH);
+        let pfd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
         lms_line(out, log, "path socket", pfd);
         if pfd >= 0 {
             let mut addr = [0u8; 110];
@@ -5405,17 +6644,16 @@ fn lmstest(out: isize, log: isize) {
             let p = &PATH[..PATH.len() - 1];
             addr[2..2 + p.len()].copy_from_slice(p);
             lms_line(out, log, "  bind path",
-                     sys3(SYS_BIND, pfd as usize, addr.as_ptr() as usize, 2 + p.len() + 1));
-            lms_line(out, log, "  listen", sys3(SYS_LISTEN, pfd as usize, 4, 0));
-            let cfd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+                     bind_bytes(pfd, &addr[..2 + p.len() + 1]));
+            lms_line(out, log, "  listen", listen_fd(pfd, 4));
+            let cfd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
             if cfd >= 0 {
                 lms_line(out, log, "  connect path",
-                         sys3(SYS_CONNECT, cfd as usize, addr.as_ptr() as usize,
-                              2 + p.len() + 1));
-                sys3(SYS_CLOSE, cfd as usize, 0, 0);
+                         connect_bytes(cfd, &addr[..2 + p.len() + 1]));
+                close_fd(cfd);
             }
-            sys3(SYS_CLOSE, pfd as usize, 0, 0);
-            sys3(SYS_UNLINKAT, AT_FDCWD, PATH.as_ptr() as usize, 0);
+            close_fd(pfd);
+            unlink_path(PATH);
         }
 
         say(out, log, "lms: -13 EACCES on an abstract socket is SELinux; on a path it may be DAC\n");
@@ -5469,19 +6707,28 @@ const BC_ENTER_LOOPER: u32 = 0x0000_0c63;
 /// `BC_TRANSACTION = _IOW('c', 0, struct binder_transaction_data)`, and
 /// `struct binder_transaction_data` is 40 bytes on a 32-bit ABI, so the size
 /// field in the ioctl encoding is 0x28.
+#[allow(dead_code)]
 const BC_TRANSACTION: u32 = 0x4028_6300;
 /// `BC_REPLY = _IOW('c', 1, struct binder_transaction_data)`.
+#[allow(dead_code)]
 const BC_REPLY: u32 = 0x4028_6301;
 /// `BC_FREE_BUFFER = _IOW('c', 3, binder_uintptr_t)` -- mandatory after a read
 /// returns an object-carrying parcel, or the driver leaks the buffer.
+#[allow(dead_code)]
 const BC_FREE_BUFFER: u32 = 0x4004_6303;
 /// Replies carry encoded command words too; anything unrecognised here would
 /// otherwise look like ordinary data.
+#[allow(dead_code)]
 const BR_NOOP: u32 = 0x0000_720c;
+#[allow(dead_code)]
 const BR_TRANSACTION_COMPLETE: u32 = 0x0000_7206;
+#[allow(dead_code)]
 const BR_REPLY: u32 = 0x8028_7203;
+#[allow(dead_code)]
 const BR_DEAD_REPLY: u32 = 0x0000_7205;
+#[allow(dead_code)]
 const BR_FAILED_REPLY: u32 = 0x0000_7211;
+#[allow(dead_code)]
 const BR_DEAD_BINDER: u32 = 0x8004_720f;
 
 /// `struct binder_write_read` for a 32-bit process. Field order and widths are
@@ -5515,7 +6762,7 @@ struct BinderWriteRead {
 /// transport was fine and the *command word* was wrong -- see `BC_ENTER_LOOPER`
 /// for why 3 cannot work. That is the cheapest possible way to have found it.
 fn binder_probe(tty: isize, log: isize) {
-    unsafe {
+    {
         let fd = open(b"/dev/hwbinder\0", O_RDWR, 0);
         out2(tty, log, b"--- binder probe /dev/hwbinder ---\n");
         if fd < 0 {
@@ -5527,12 +6774,12 @@ fn binder_probe(tty: isize, log: isize) {
             return;
         }
         let mut ver: i32 = 0;
-        let rv = sys3(
+        let rv = unsafe { sys3(
             SYS_IOCTL,
             fd as usize,
             BINDER_VERSION,
             &mut ver as *mut i32 as usize,
-        );
+        ) };
         out2(tty, log, b"  version rc ");
         put_dec_both(tty, log, rv as i32);
         out2(tty, log, b" protocol ");
@@ -5548,16 +6795,16 @@ fn binder_probe(tty: isize, log: isize) {
             read_consumed: 0,
             read_buffer: 0,
         };
-        let rv2 = sys3(
+        let rv2 = unsafe { sys3(
             SYS_IOCTL,
             fd as usize,
             BINDER_WRITE_READ,
             &mut bwr as *mut BinderWriteRead as usize,
-        );
+        ) };
         out2(tty, log, b" enter-looper rc ");
         put_dec_both(tty, log, rv2 as i32);
         out2(tty, log, b"\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
@@ -5573,7 +6820,7 @@ fn binder_probe(tty: isize, log: isize) {
 ///
 /// Until now the only way to read a mode was to boot stock Android.
 fn console_stat(tty: isize, log: isize, arg: &[u8]) {
-    unsafe {
+    {
         let mut p = [0u8; 160];
         let mut st = [0u8; 128];
         let path = match cpath(&mut p, arg) {
@@ -5583,12 +6830,12 @@ fn console_stat(tty: isize, log: isize, arg: &[u8]) {
                 return;
             }
         };
-        let rc = sys3(
+        let rc = unsafe { sys3(
             SYS_STAT64,
             path.as_ptr() as usize,
             st.as_mut_ptr() as usize,
             0,
-        );
+        ) };
         if rc < 0 {
             out2(tty, log, b"stat: ");
             out2(tty, log, &path[..path.len() - 1]);
@@ -5664,27 +6911,27 @@ fn console_stat(tty: isize, log: isize, arg: &[u8]) {
 /// Returns once the node has been held, or false after a bounded wait, so rild
 /// cannot start before there is something for it to open.
 fn hold_ims_tty(out: isize, log: isize) -> bool {
-    unsafe {
+    {
         let mut pfds = [-1isize; 2];
-        if sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, 0, 0) < 0 {
+        if unsafe { sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, 0, 0) } < 0 {
             return false;
         }
-        let child = sys3(SYS_FORK, 0, 0, 0);
+        let child = fork_proc();
         if child == 0 {
-            sys3(SYS_CLOSE, pfds[0] as usize, 0, 0);
+            close_fd(pfds[0]);
             let mut fd: isize = -1;
             let mut announced = false;
             loop {
                 if fd >= 0 {
                     let mut num: u32 = 0;
-                    let rc = sys3(
+                    let rc = unsafe { sys3(
                         SYS_IOCTL,
                         fd as usize,
                         TIOCGPTN,
                         &mut num as *mut u32 as usize,
-                    );
+                    ) };
                     if rc < 0 {
-                        sys3(SYS_CLOSE, fd as usize, 0, 0);
+                        close_fd(fd);
                         fd = -1;
                     }
                 }
@@ -5698,7 +6945,7 @@ fn hold_ims_tty(out: isize, log: isize) -> bool {
                         fd = nfd;
                         if !announced {
                             announced = true;
-                            sys3(SYS_WRITE, pfds[1] as usize, b"1".as_ptr() as usize, 1);
+                            unsafe { sys3(SYS_WRITE, pfds[1] as usize, b"1".as_ptr() as usize, 1) };
                             say(out, log, "vortex-init: holding /dev/radio/pttyims open\n");
                         }
                     }
@@ -5706,7 +6953,7 @@ fn hold_ims_tty(out: isize, log: isize) -> bool {
                 sleep_ms(500);
             }
         }
-        sys3(SYS_CLOSE, pfds[1] as usize, 0, 0);
+        close_fd(pfds[1]);
         let mut b = [0u8; 1];
         let mut got = false;
         let mut spins = 0;
@@ -5719,7 +6966,7 @@ fn hold_ims_tty(out: isize, log: isize) -> bool {
             sleep_ms(10);
             spins += 1;
         }
-        sys3(SYS_CLOSE, pfds[0] as usize, 0, 0);
+        close_fd(pfds[0]);
         got
     }
 }
@@ -5738,7 +6985,7 @@ fn start_rild(out: isize, log: isize) -> bool {
     // The IMS database directory the same rc file creates on post-fs-data.
     mkdir_data_vendor();
     mkdir(b"/data/vendor/radio\0");
-    let ok = unsafe {
+    let ok = {
         start_socket_service(
             b"/vendor/bin/hw/mtkfusionrild\0",
             &[b"-l\0", b"/vendor/lib/libmtk-ril.so\0"],
@@ -5796,7 +7043,7 @@ fn start_rild(out: isize, log: isize) -> bool {
 ///
 /// Returns a negative errno when it cannot be opened; callers fall back to the
 /// shared log rather than losing the output entirely.
-unsafe fn daemon_log(name: &str) -> isize {
+fn daemon_log(name: &str) -> isize {
     let mut path = [0u8; 64];
     let pre = b"/tmp/";
     path[..pre.len()].copy_from_slice(pre);
@@ -5817,10 +7064,10 @@ unsafe fn daemon_log(name: &str) -> isize {
 }
 
 /// Point fds 1 and 2 at `fd`. Safe to call more than once.
-unsafe fn redirect_stdio(fd: isize) {
+fn redirect_stdio(fd: isize) {
     if fd > 2 {
-        sys3(SYS_DUP3, fd as usize, 1, 0);
-        sys3(SYS_DUP3, fd as usize, 2, 0);
+        dup3_fd(fd, (1) as isize, 0);
+        dup3_fd(fd, (2) as isize, 0);
     }
 }
 
@@ -5830,21 +7077,21 @@ fn start_daemon(path: &[u8], out: isize, log: isize, name: &'static str) -> bool
     // see the read below.
     if unsafe { sys3(SYS_PIPE2, fds.as_mut_ptr() as usize, O_CLOEXEC, 0) } < 0 {
         // No pipe: still start it, just without the confirmation.
-        unsafe {
-            let pid = sys3(SYS_FORK, 0, 0, 0);
+        {
+            let pid = fork_proc();
             if pid == 0 {
                 ensure_std_fds();
                 let _ = exec_daemon(path);
-                sys3(SYS_EXIT, 127, 0, 0);
+                exit_proc(127);
             }
         }
         return true;
     }
     let (rd, wr) = (fds[0] as isize, fds[1] as isize);
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
+            close_fd(rd);
             ensure_std_fds();
             // The daemon's own diagnostics are the only account of why it quit.
             // Without this they go to /dev/console, which nothing is watching, so
@@ -5856,21 +7103,18 @@ fn start_daemon(path: &[u8], out: isize, log: isize, name: &'static str) -> bool
             let dl = daemon_log(name);
             redirect_stdio(if dl >= 0 { dl } else { log });
             if dl > 2 {
-                sys3(SYS_CLOSE, dl as usize, 0, 0);
+                close_fd(dl);
             }
             let rc = exec_daemon(path);
             // execve failed: report errno (inverted, so any byte means failure)
             let code = [(-(rc as i32)).clamp(1, 255) as u8];
             write_fd(wr, &code);
-            sys3(SYS_EXIT, 127, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(127);
         }
-        sys3(SYS_CLOSE, wr as usize, 0, 0);
+        close_fd(wr);
         if pid <= 0 {
-            sys3(SYS_CLOSE, rd as usize, 0, 0);
-            unsafe { say(out, log, "vortex-init: fork failed for ") };
+            close_fd(rd);
+            { say(out, log, "vortex-init: fork failed for ") };
             put_str(out, log, name);
             return false;
         }
@@ -5879,40 +7123,40 @@ fn start_daemon(path: &[u8], out: isize, log: isize, name: &'static str) -> bool
         // writes the errno first (read returns 1). No poll needed.
         let mut code = [0u8; 1];
         let got = read_fd(rd, &mut code);
-        sys3(SYS_CLOSE, rd as usize, 0, 0);
+        close_fd(rd);
         // WNOHANG, not 0. This used to block, so a daemon that *stayed* alive
         // would stall PID 1 in the middle of boot; it only ever looked harmless
         // because rild exits immediately.
         let mut status = 0i32;
-        let reaped = sys4(
+        let reaped = unsafe { sys4(
             SYS_WAIT4,
             pid as usize,
             &mut status as *mut i32 as usize,
             WNOHANG,
             0,
-        );
+        ) };
         if got > 0 {
-            unsafe { say(out, log, "vortex-init: ") };
+            { say(out, log, "vortex-init: ") };
             put_str(out, log, name);
-            unsafe { say(out, log, " exec FAILED, errno ") };
+            { say(out, log, " exec FAILED, errno ") };
             let mut b = [0u8; 8];
             let n = fmt_u64(code[0] as u64, &mut b);
             put(out, core::str::from_utf8(&b[..n]).unwrap_or("?"));
             put(out, "\n");
             return false;
         }
-        unsafe { say(out, log, "vortex-init: ") };
+        { say(out, log, "vortex-init: ") };
         put_str(out, log, name);
         if reaped == pid {
             // Exec succeeded but the process is already gone. The exit code is
             // the only remaining evidence, and reporting it is what distinguishes
             // "the daemon is fine" from "the daemon ran and gave up".
-            unsafe { say(out, log, " exited immediately, status ") };
+            { say(out, log, " exited immediately, status ") };
             put_num(out, status as i64);
             put(out, "\n");
             return false;
         }
-        unsafe { say(out, log, " running\n") };
+        { say(out, log, " running\n") };
         remember_daemon(pid, name);
     }
     true
@@ -5920,7 +7164,7 @@ fn start_daemon(path: &[u8], out: isize, log: isize, name: &'static str) -> bool
 
 /// Write a plain string to the log and the console.
 fn put_str(out: isize, log: isize, s: &str) {
-    unsafe { say(out, log, s) };
+    { say(out, log, s) };
 }
 
 /// Decimal u64 into `buf`, returning the byte count. Small enough to keep local
@@ -5986,7 +7230,7 @@ fn start_mux(out: isize, log: isize) {
         let mut g = 0i64;
         while g < 8_000 {
             if mux_channels_up() {
-                unsafe {
+                {
                     say(out, log, "vortex-init: existing mux published the channels\n");
                 }
                 return;
@@ -5994,7 +7238,7 @@ fn start_mux(out: isize, log: isize) {
             sleep_ms(200);
             g += 200;
         }
-        unsafe {
+        {
             say(out, log,
                 "vortex-init: existing mux held ttyC0 without publishing; replacing it\n");
         }
@@ -6005,7 +7249,7 @@ fn start_mux(out: isize, log: isize) {
             b"/tmp/gsm0710muxd.prev.log\0",
             &mut copied,
         );
-        unsafe {
+        {
             let _ = kill_named("gsm0710muxd");
             sleep_ms(300);
         }
@@ -6030,7 +7274,7 @@ fn start_mux(out: isize, log: isize) {
     // So: advanced first, basic as the fallback. The retry loop below already
     // kills a failed attempt and waits for the channel, so the fallback costs a
     // boot delay and not a boot.
-    let mut mode: &[u8] = b"advanced\0";
+    let mut mode: &[u8];
     // Retried, because the first attempt can lose the port to our own publisher.
     //
     // gsm0710muxd opens ttyC0 once and exits on EBUSY; it has no retry of its own,
@@ -6063,7 +7307,7 @@ fn start_mux(out: isize, log: isize) {
             b"-m\0",
             mode,
         ];
-        unsafe {
+        {
             say(out, log, "vortex-init: mux attempt ");
             say_num(out, log, "", (attempt + 1) as i32);
             say(out, log, " mode=");
@@ -6073,9 +7317,9 @@ fn start_mux(out: isize, log: isize) {
         // Must be "running" before the fork: the daemon reads it as its first act
         // and gives up otherwise.
         svc_prop("gsm0710muxd", b"running");
-        let pid = unsafe { sys3(SYS_FORK, 0, 0, 0) };
+        let pid = { fork_proc() };
         if pid == 0 {
-            unsafe {
+            {
                 // Before anything else: the mux's modem port must not land on fd 0.
                 ensure_std_fds();
                 // Its own file. This daemon is the current blocker on the whole
@@ -6087,13 +7331,10 @@ fn start_mux(out: isize, log: isize) {
                 let dl = daemon_log("gsm0710muxd");
                 redirect_stdio(if dl >= 0 { dl } else { log });
                 if dl > 2 {
-                    sys3(SYS_CLOSE, dl as usize, 0, 0);
+                    close_fd(dl);
                 }
                 let _ = exec_daemon_args(path, &args);
-                sys3(SYS_EXIT, 127, 0, 0);
-                loop {
-                    sleep_ms(1000);
-                }
+                exit_proc(127);
             }
         }
         if pid < 0 {
@@ -6101,7 +7342,7 @@ fn start_mux(out: isize, log: isize) {
             // publish" and then waiting 40 s for a process that was never created
             // would burn two minutes of the boot and blame the wrong thing; the
             // errno is the whole answer, so print it and stop retrying.
-            unsafe {
+            {
                 say_num(out, log, "vortex-init: mux fork failed errno ", -(pid as i32));
             }
             break;
@@ -6114,7 +7355,7 @@ fn start_mux(out: isize, log: isize) {
     let mut waited = 0i64;
     while waited < 40_000 {
         if mux_channels_up() {
-            unsafe {
+            {
                 say(out, log, "vortex-init: mux up, channels are /dev/radio/*\n")
             };
             return;
@@ -6123,9 +7364,9 @@ fn start_mux(out: isize, log: isize) {
         waited += 200;
     }
         // Kill this attempt before the next one, or the retry inherits the busy port.
-        unsafe {
+        {
             if pid > 0 {
-                sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+                kill_pid((pid) as i32, SIGKILL);
                 reap_nohang(pid);
             }
         }
@@ -6141,7 +7382,7 @@ fn start_mux(out: isize, log: isize) {
     // that is not there. Stock's init writes "stopped" for exactly this, so say the
     // same thing instead of trading a visible stall for an invisible lie.
     svc_prop("gsm0710muxd", b"stopped");
-    unsafe {
+    {
         say(out, log, "vortex-init: mux did not publish /dev/radio/atci1\n");
     }
 }
@@ -6171,7 +7412,7 @@ fn spawn_early_mux(log: isize) -> bool {
         // keep the publisher off ttyC0 for the rest of the boot. Waiting here
         // makes the unlink below strictly happen after the parent's write.
         // Bounded, so a parent that dies before writing still lets us proceed.
-        let me = unsafe { sys3(SYS_GETPID, 0, 0, 0) } as i64;
+        let me = { getpid() } as i64;
         let mut waited = 0i64;
         while waited < 1_000 && read_int(MUX_HOLD, -1) != me {
             sleep_ms(20);
@@ -6181,11 +7422,11 @@ fn spawn_early_mux(log: isize) -> bool {
         if !mux_channels_up() {
             // The attempt failed, so hand the port back instead of leaving init
             // mute: no mux means the publisher must go back to raw ttyC0.
-            unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0) };
+            { unlink_path(MUX_HOLD) };
         }
     });
     if pid < 0 {
-        unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0) };
+        { unlink_path(MUX_HOLD) };
         return false;
     }
     let _ = write_num_file(MUX_HOLD, pid as i64);
@@ -6216,7 +7457,7 @@ fn seed_modem_props(log: isize) {
         // `library "mtk-ril.so" not found`. The absolute path removes the search.
         (b"vendor.rild.libpath", b"/vendor/lib/libmtk-ril.so"),
     ];
-    unsafe {
+    {
         if !pa_fetch() {
             say(-1, log, "vortex-init: no property area to seed\n");
             return;
@@ -6240,7 +7481,7 @@ fn seed_modem_props(log: isize) {
 /// port then *is* stdin, so anything that reads or closes stdin reads or closes the
 /// modem, and the CMUX handshake can never complete. Stock's init always gives a
 /// service its std fds, so a vendor binary is entitled to assume they exist.
-unsafe fn ensure_std_fds() {
+fn ensure_std_fds() {
     let mut fd = 0usize;
     while fd < 3 {
         let n = open(b"/dev/null\0", O_RDWR, 0);
@@ -6249,8 +7490,8 @@ unsafe fn ensure_std_fds() {
         }
         if n as usize != fd {
             // ARM has no __NR_dup2: dup2 is dup3 with zero flags.
-            sys3(SYS_DUP3, n as usize, fd, 0);
-            sys3(SYS_CLOSE, n as usize, 0, 0);
+            dup3_fd(n, (fd) as isize, 0);
+            close_fd(n);
         }
         fd += 1;
     }
@@ -6265,7 +7506,7 @@ unsafe fn ensure_std_fds() {
 /// single `cat`, is not buried by the vendor log spam that fills /tmp/logd.log,
 /// and needs no console session during the interesting seconds.
 fn boot_step(name: &[u8]) {
-    unsafe {
+    {
         let fd = open(
             b"/tmp/boot-steps\0",
             O_WRONLY | O_CREAT | O_APPEND,
@@ -6283,7 +7524,7 @@ fn boot_step(name: &[u8]) {
                 put_dec(fd, (now_ms() / 1000) as i32);
             }
             write_fd(fd, b"s\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
         }
     }
 }
@@ -6304,8 +7545,8 @@ fn start_modem(out: isize, log: isize) -> bool {
     // before rild / radio sequence owns the modem" measured on v319 and v320. The
     // radio sequence's own handover (and the rild supervisor) remain the paths
     // that actually start rild; this guard only stops the redundant re-scan.
-    unsafe {
-        if MODEM_STAGE_DEFERRED && !radio_seq_dead() {
+    {
+        if MODEM_STAGE_DEFERRED.load(Ordering::Relaxed) && !radio_seq_dead() {
             return true;
         }
     }
@@ -6347,7 +7588,7 @@ fn start_modem(out: isize, log: isize) -> bool {
     }
     if !mux_channels_up() {
         boot_step(b"mux-wait-fail");
-        unsafe {
+        {
             say(out, log, "vortex-init: ril deferred until the mux publishes channels\n")
         };
         return false;
@@ -6422,7 +7663,7 @@ fn start_modem(out: isize, log: isize) -> bool {
     //
     // start_ims_stack sleeps 1.2 s verifying its five daemons, which is the window
     // IMCB needs to posix_openpt and symlink, so no extra delay is added here.
-    unsafe {
+    {
         say(out, log, "vortex-init: IMS daemons started before rild\n");
     }
     boot_step(b"ims-start");
@@ -6460,21 +7701,21 @@ fn start_modem(out: isize, log: isize) -> bool {
     // that child dies instead of handing over. The IMS daemons are still started
     // here -- they only need their own ptys and no AT at all.
     if !radio_seq_dead() {
-        unsafe {
+        {
             say(out, log,
                 "vortex-init: radio sequence owns the modem; rild deferred to its handover\n");
-            MODEM_STAGE_DEFERRED = true;
+            MODEM_STAGE_DEFERRED.store(true, Ordering::Relaxed);
         }
         boot_step(b"rild-deferred");
         return true;
     }
-    unsafe {
-        MODEM_STAGE_DEFERRED = false;
+    {
+        MODEM_STAGE_DEFERRED.store(false, Ordering::Relaxed);
     }
     let rild = start_rild(out, log);
     boot_step(if rild { b"rild-ok" } else { b"rild-fail" });
     if !rild {
-        unsafe {
+        {
             say(out, log,
                 "vortex-init: rild absent, skipping IMS daemons that need it\n")
         };
@@ -6536,7 +7777,7 @@ fn stop_daemon(name: &str) {
     if pid <= 0 {
         return;
     }
-    unsafe { sys3(SYS_KILL, pid as usize, SIGKILL, 0) };
+    { kill_pid((pid) as i32, SIGKILL) };
     // give it a moment to actually die before reaping
     sleep_ms(20);
     reap_nohang(pid as isize);
@@ -6595,10 +7836,12 @@ fn start_ims_stack(out: isize, log: isize) {
     // `propw vortex.vendor_ims 0` still turns them off for a live A/B test.
     let mut vendor_ims = true;
     if pa_fetch() {
-        vendor_ims = unsafe { prop_get(b"vortex.vendor_ims") } != b"0";
+        let mut vb = [0u8; PROP_VALUE_MAX];
+        let vn = prop_get_copy(b"vortex.vendor_ims", &mut vb);
+        vendor_ims = &vb[..vn] != b"0";
     }
     if !vendor_ims {
-        unsafe {
+        {
             say(out, log,
                 "vortex-init: vendor IMS daemons off (propw vortex.vendor_ims 1 to enable)\n");
         }
@@ -6610,7 +7853,7 @@ fn start_ims_stack(out: isize, log: isize) {
     }
     if proc_pid_named("volte_imcb") <= 0 {
         svc_prop("volte_imcb", b"running");
-        unsafe {
+        {
             start_ims_service(
                 b"/vendor/bin/volte_imcb\0",
                 out,
@@ -6622,7 +7865,7 @@ fn start_ims_stack(out: isize, log: isize) {
     }
     if proc_pid_named("volte_stack") <= 0 {
         svc_prop("volte_stack", b"running");
-        unsafe {
+        {
             start_ims_service(
                 b"/vendor/bin/volte_stack\0",
                 out,
@@ -6634,7 +7877,7 @@ fn start_ims_stack(out: isize, log: isize) {
     }
     if proc_pid_named("volte_ua") <= 0 {
         svc_prop("volte_ua", b"running");
-        unsafe {
+        {
             start_ims_service(b"/vendor/bin/volte_ua\0", out, log, "volte_ua", &["volte_ua"]);
         }
     }
@@ -6654,7 +7897,7 @@ fn start_ims_stack(out: isize, log: isize) {
     // it, and the verdict per daemon is what makes the next boot diagnosable from
     // the console alone.
     sleep_ms(1_200);
-    unsafe {
+    {
         say(out, log, "vortex-init: IMS daemons:");
         for &name in IMS_DAEMONS.iter() {
             say(out, log, " ");
@@ -6677,7 +7920,7 @@ fn start_ims_stack(out: isize, log: isize) {
 fn now_ms() -> i64 {
     // struct timespec { i32 tv_sec; i32 tv_nsec } on 32-bit ARM.
     let mut ts: [i32; 2] = [0, 0];
-    let rc = unsafe { sys3(SYS_CLOCK_GETTIME, 1, ts.as_mut_ptr() as usize, 0) };
+    let rc = { clock_gettime_into(1, &mut ts) };
     if rc < 0 {
         return 0;
     }
@@ -6695,7 +7938,7 @@ fn now_ms() -> i64 {
 /// person means by "twenty seconds".
 fn boot_ms() -> i64 {
     let mut ts: [i32; 2] = [0, 0];
-    let rc = unsafe { sys3(SYS_CLOCK_GETTIME, 7, ts.as_mut_ptr() as usize, 0) };
+    let rc = { clock_gettime_into(7, &mut ts) };
     if rc < 0 {
         return now_ms();
     }
@@ -6722,7 +7965,7 @@ fn sleep_ms(ms: i64) {
     // in PID 1 goes through here, so flushing at this single point keeps the
     // console honest without giving back the syscall saving (a prompt is one
     // write, not twenty).
-    unsafe { line_flush() };
+    { line_flush() };
     let start = now_ms();
     let deadline = start + ms;
     let mut tries = 0u32;
@@ -6788,16 +8031,28 @@ const RADIO_KICK: &[u8] = b"/tmp/vx-radio-kick\0";
 /// entry. v380 tried /data and printed "this boot only", which was the honest
 /// answer to the wrong question.
 const IDLE_AUTO_PERSIST: &[u8] = b"/mnt/vendor/nvdata/vortex/idle-auto\0";
+const IDLE_MEM: &[u8] = b"/tmp/idle_mem\0";
+const IDLE_MEM_ONCE: &[u8] = b"/tmp/idle_mem_once\0";
+const IDLE_MEM_PERSIST: &[u8] = b"/mnt/vendor/nvdata/vortex/idle-mem\0";
 const SUSPEND_STATE: &[u8] = b"/sys/power/state\0";
+const SUSPEND_MEM_SLEEP: &[u8] = b"/sys/power/mem_sleep\0";
+
+fn use_mem_suspend() -> bool {
+    exists(IDLE_MEM_ONCE) || exists(IDLE_MEM) || exists(IDLE_MEM_PERSIST)
+}
 const RTC_EPOCH: &[u8] = b"/sys/class/rtc/rtc0/since_epoch\0";
 const RTC_ALARM: &[u8] = b"/sys/class/rtc/rtc0/wakealarm\0";
 /// The UI's "somebody is looking at this phone" marker. Presence, not contents.
 const AWAKE_FILE: &[u8] = b"/tmp/vx-awake\0";
+/// Set by PID 1 after a nap. The console child reopens ttyGS0 when this file
+/// appears, then removes it. A nap can leave the old descriptor idle while the
+/// USB endpoints no longer carry bytes, and that child is the only reader.
+const USB_REOPEN: &[u8] = b"/tmp/usb-reopen\0";
 /// Nap-resume handoff for the UI. A generation, then `down` or `up`. The UI
 /// rebuilds when the generation changes, including when this side powers the
 /// panel after the UI has already drawn.
 const PANEL_MARK: &[u8] = b"/tmp/vx-panel\0";
-static mut PANEL_GEN: u32 = 0;
+static PANEL_GEN: AtomicU32 = AtomicU32::new(0);
 const BACKLIGHT: &[u8] = b"/sys/class/leds/lcd-backlight/brightness\0";
 const CAPACITY: &[u8] = b"/sys/class/power_supply/battery/capacity\0";
 const VOLTAGE: &[u8] = b"/sys/class/power_supply/battery/voltage_now\0";
@@ -6958,9 +8213,9 @@ fn tune_charger(out: isize, log: isize) {
         path[..d.len()].copy_from_slice(d);
         path[d.len()..n].copy_from_slice(b"pe20");
         path[n] = 0;
-        let fd = unsafe { open(&path[..n + 1], O_RDWR, 0) }; // node is 0644
+        let fd = { open(&path[..n + 1], O_RDWR, 0) }; // node is 0644
         if fd >= 0 {
-            unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+            { close_fd(fd) };
             dir = Some(d);
             break;
         }
@@ -6968,7 +8223,7 @@ fn tune_charger(out: isize, log: isize) {
     let dir = match dir {
         Some(d) => d,
         None => {
-            unsafe {
+            {
                 say(out, log,
                     "vortex-init: no charger node, limits stay at DT values\n")
             };
@@ -6995,8 +8250,8 @@ fn tune_charger(out: isize, log: isize) {
     // Verified, not assumed. `mtk_chg_current_cmd_write()` returns `count` even
     // when it rejects the argument, so a successful `write()` only proves the
     // bytes left userspace; `charge_fast_assert` reads the node back.
-    unsafe { charge_fast_assert(out, log, false) };
-    unsafe {
+    { charge_fast_assert(out, log, false) };
+    {
         if ok == WANTS.len() {
             say(out, log, "vortex-init: charger ceilings set (1.5 A / 2 A)\n");
         } else if ok > 0 {
@@ -7025,7 +8280,7 @@ const CURRENT_CMD_STOCK: &str = "0 0";
 /// `log != out` test. That is easy to get half-right, and the failure is silent
 /// and nasty: the console shows one value and the log -- the copy that survives
 /// a reboot -- shows another, or none. One helper, one implementation.
-unsafe fn say_num(out: isize, log: isize, label: &str, v: i32) {
+fn say_num(out: isize, log: isize, label: &str, v: i32) {
     say(out, log, label);
     put_dec(out, v);
     if log >= 0 && log != out {
@@ -7037,7 +8292,7 @@ unsafe fn say_num(out: isize, log: isize, label: &str, v: i32) {
 /// is a number and not a guess. `current_now` is the battery current in uA:
 /// positive means it is going in.
 fn charge_report(out: isize, log: isize) {
-    unsafe {
+    {
         say_num(out, log, "vortex-init: charge ",
                 read_int(b"/sys/class/power_supply/battery/voltage_now\0", -1) as i32);
         say_num(out, log, " uV  ",
@@ -7054,7 +8309,7 @@ fn charge_report(out: isize, log: isize) {
         if fd >= 0 {
             let mut b = [0u8; 32];
             let n = read_fd(fd, &mut b);
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
             if n > 0 {
                 let mut k = 0usize;
                 while k < n as usize && b[k] != b'\n' {
@@ -7127,10 +8382,10 @@ fn current_cmd_state() -> Option<(i32, i32)> {
 
 /// Print the "accepted but rejected" charge warning once per boot, not every
 /// minute. See `charge_fast_assert`.
-static mut CHARGE_WARNED: bool = false;
+static CHARGE_WARNED: AtomicBool = AtomicBool::new(false);
 /// Set while the pack is too warm to keep the fast rate. Gates the periodic
 /// re-assert so the two do not fight each other.
-static mut CHARGE_HOT: bool = false;
+static CHARGE_HOT: AtomicBool = AtomicBool::new(false);
 
 /// Hold the fast rate to a temperature ceiling.
 ///
@@ -7154,20 +8409,20 @@ static mut CHARGE_HOT: bool = false;
 /// because it forces a PMIC ADC conversion (audit IO-04). A missing reading is
 /// -1 or i64::MIN and this does nothing, which is the correct failure direction:
 /// never change the rate on a reading we do not have.
-unsafe fn charge_temp_guard(out: isize, log: isize, t: i64) {
+fn charge_temp_guard(out: isize, log: isize, t: i64) {
     if t < 0 {
         return;
     }
-    if !CHARGE_HOT && t >= 450 {
-        CHARGE_HOT = true;
+    if !CHARGE_HOT.load(Ordering::Relaxed) && t >= 450 {
+        CHARGE_HOT.store(true, Ordering::Relaxed);
         // "0 0" is the stock switch, not a disable: cmd_discharging stays 0, so
         // the charger keeps charging at the DTB's 500 mA with JEITA active.
         write_str(CURRENT_CMD, CURRENT_CMD_STOCK);
         say(out, log, "vortex-init: pack ");
         say_num(out, log, "", t as i32);
         say(out, log, " (0.1 C) -> back to 500 mA while warm\n");
-    } else if CHARGE_HOT && t <= 400 {
-        CHARGE_HOT = false;
+    } else if CHARGE_HOT.load(Ordering::Relaxed) && t <= 400 {
+        CHARGE_HOT.store(false, Ordering::Relaxed);
         say(out, log, "vortex-init: pack cooled -> fast charge again\n");
     }
 }
@@ -7185,7 +8440,7 @@ unsafe fn charge_temp_guard(out: isize, log: isize, t: i64) {
 ///
 /// `quiet` keeps the periodic re-assert from printing every minute; it still
 /// prints when the state is wrong, because that is the case worth knowing.
-unsafe fn charge_fast_assert(out: isize, log: isize, quiet: bool) -> bool {
+fn charge_fast_assert(out: isize, log: isize, quiet: bool) -> bool {
     if let Some((1, _)) = current_cmd_state() {
         return true;
     }
@@ -7200,8 +8455,8 @@ unsafe fn charge_fast_assert(out: isize, log: isize, quiet: bool) -> bool {
         // Once per boot. If the handler rejected the argument this repeats every
         // minute, and a repeated line is the sort of noise that hides its own
         // cause in a 4 KB log.
-        if !CHARGE_WARNED {
-            CHARGE_WARNED = true;
+        if !CHARGE_WARNED.load(Ordering::Relaxed) {
+            CHARGE_WARNED.store(true, Ordering::Relaxed);
             say(out, log,
                 "vortex-init: usb_unlimited write was accepted but reads back off\n");
         }
@@ -7319,11 +8574,20 @@ const SPIN_NAMES: [&str; 5] = [
     "volte_ua",
     "volte_imsm_93",
 ];
-static mut SPIN_PID: [isize; 5] = [0; 5];
-static mut SPIN_TICKS: [i64; 5] = [0; 5];
-static mut SPIN_HAS: [bool; 5] = [false; 5];
-static mut SPIN_BAD: [u8; 5] = [0; 5];
-static mut SPIN_AT_MS: i64 = 0;
+struct SpinState {
+    pid: [isize; 5],
+    ticks: [i64; 5],
+    has: [bool; 5],
+    bad: [u8; 5],
+}
+
+static SPIN: BssCell<SpinState> = BssCell::new(SpinState {
+    pid: [0; 5],
+    ticks: [0; 5],
+    has: [false; 5],
+    bad: [0; 5],
+});
+static SPIN_AT_MS: AtomicI64 = AtomicI64::new(0);
 
 /// Sample each IMS daemon's CPU over the interval since the last call and act on
 /// a sustained burn.
@@ -7333,48 +8597,54 @@ static mut SPIN_AT_MS: i64 = 0;
 /// marked active. A healthy daemon that is briefly busy (SIP crypto, a modem
 /// burst) cannot reach this, and the cost of being wrong in the other direction
 /// is a daemon that pins a core until the pack is flat.
-unsafe fn spin_watch(out: isize, log: isize) {
+fn spin_watch(out: isize, log: isize) {
     let now = now_ms();
-    let dt = now - SPIN_AT_MS;
-    let first = SPIN_AT_MS == 0;
+    let dt = now - SPIN_AT_MS.load(Ordering::Relaxed);
+    let first = SPIN_AT_MS.load(Ordering::Relaxed) == 0;
+    let mut spin = SPIN.borrow_mut();
     let mut i = 0usize;
     while i < SPIN_NAMES.len() {
-        let pid = proc_pid_named(SPIN_NAMES[i]);
+        let prev = spin.pid[i];
+        let pid = if prev > 0 && proc_pid_matches(prev, SPIN_NAMES[i]) {
+            prev
+        } else {
+            proc_pid_named(SPIN_NAMES[i])
+        };
         let ticks = if pid > 0 { proc_cpu_ticks(pid) } else { None };
-        if !first && dt >= 30_000 && pid > 0 && SPIN_PID[i] == pid && SPIN_HAS[i] {
+        if !first && dt >= 30_000 && pid > 0 && spin.pid[i] == pid && spin.has[i] {
             if let Some(t) = ticks {
-                let used = t - SPIN_TICKS[i];
+                let used = t - spin.ticks[i];
                 let pct = if dt > 0 {
                     used * 100 * 1_000 / (USER_HZ * dt)
                 } else {
                     0
                 };
                 if pct >= 50 {
-                    if SPIN_BAD[i] == 0 {
+                    if spin.bad[i] == 0 {
                         say(out, log, "vortex-init: spin ");
                         say(out, log, SPIN_NAMES[i]);
                         say_num(out, log, " ", pct as i32);
                         say(out, log, "% of a core\n");
                     }
-                    SPIN_BAD[i] = SPIN_BAD[i].saturating_add(1);
+                    spin.bad[i] = spin.bad[i].saturating_add(1);
                 } else {
-                    SPIN_BAD[i] = 0;
+                    spin.bad[i] = 0;
                 }
-                if SPIN_BAD[i] >= 3 && !exists(CALL_ACTIVE) {
+                if spin.bad[i] >= 3 && !exists(CALL_ACTIVE) {
                     say(out, log, "vortex-init: killing spinning ");
                     say(out, log, SPIN_NAMES[i]);
                     say(out, log, " (battery)\n");
-                    sys3(SYS_KILL, pid as usize, SIGKILL, 0);
-                    SPIN_BAD[i] = 0;
+                    kill_pid((pid) as i32, SIGKILL);
+                    spin.bad[i] = 0;
                 }
             }
         }
-        SPIN_PID[i] = pid;
-        SPIN_TICKS[i] = ticks.unwrap_or(0);
-        SPIN_HAS[i] = ticks.is_some();
+        spin.pid[i] = pid;
+        spin.ticks[i] = ticks.unwrap_or(0);
+        spin.has[i] = ticks.is_some();
         i += 1;
     }
-    SPIN_AT_MS = now;
+    SPIN_AT_MS.store(now, Ordering::Relaxed);
 }
 
 /// One command that answers "what is the battery doing and who is burning CPU".
@@ -7384,7 +8654,7 @@ unsafe fn spin_watch(out: isize, log: isize) {
 /// readable, and per-process CPU can be sampled over a known wall-clock window
 /// with USER_HZ ticks. The window is short on purpose -- this runs in a console
 /// child with a budget, and 2 s is enough to separate 0 % from 40 %.
-unsafe fn power_report(out: isize, log: isize) {
+fn power_report(out: isize, log: isize) {
     out2(out, log, b"power:\n  battery ");
     say_num(out, log, "", read_int(b"/sys/class/power_supply/battery/voltage_now\0", -1) as i32);
     say_num(out, log, " uV ", read_int(b"/sys/class/power_supply/battery/current_now\0", -1) as i32);
@@ -7493,9 +8763,9 @@ unsafe fn power_report(out: isize, log: isize) {
         // Our own count of naps that were cut short by a wakeup rather than by
         // the alarm. A boot where this is a third of `ok=` is one where the
         // phone is being woken all night; see `EARLY_WAKES`.
-        unsafe {
-            say_num(out, log, " early=", EARLY_WAKES as i32);
-            say_num(out, log, " naps=", SUSPEND_NAPS as i32);
+        {
+            say_num(out, log, " early=", EARLY_WAKES.load(Ordering::Relaxed) as i32);
+            say_num(out, log, " naps=", SUSPEND_NAPS.load(Ordering::Relaxed) as i32);
         }
         let mut db = [0u8; 24];
         let dn = read_file_bytes(b"/sys/power/suspend_stats/last_failed_dev\0", &mut db);
@@ -7510,6 +8780,85 @@ unsafe fn power_report(out: isize, log: isize) {
                 write_fd(log, &db[..e]);
             }
         }
+    }
+    out2(out, log, b"\n  mode=");
+    out2(out, log, if use_mem_suspend() { b"mem" } else { b"freeze" });
+    let mut pb = [0u8; 96];
+    let pn = read_file_bytes(SUSPEND_STATE, &mut pb);
+    if pn > 0 {
+        let mut pe = pn;
+        while pe > 0 && (pb[pe - 1] == b'\n' || pb[pe - 1] == b'\r' || pb[pe - 1] == b' ') {
+            pe -= 1;
+        }
+        if pe > 0 {
+            out2(out, log, b"  state=");
+            write_fd(out, &pb[..pe]);
+            if log >= 0 && log != out {
+                write_fd(log, &pb[..pe]);
+            }
+        }
+    }
+    let mn = read_file_bytes(SUSPEND_MEM_SLEEP, &mut pb);
+    if mn > 0 {
+        let mut me = mn;
+        while me > 0 && (pb[me - 1] == b'\n' || pb[me - 1] == b'\r' || pb[me - 1] == b' ') {
+            me -= 1;
+        }
+        if me > 0 {
+            out2(out, log, b"  mem_sleep=");
+            write_fd(out, &pb[..me]);
+            if log >= 0 && log != out {
+                write_fd(log, &pb[..me]);
+            }
+        }
+    }
+    out2(out, log, b"\n");
+    let wn = read_file_bytes(WAKE_LOCK, &mut pb);
+    if wn > 0 {
+        let mut we = wn;
+        while we > 0 && (pb[we - 1] == b'\n' || pb[we - 1] == b'\r' || pb[we - 1] == b' ') {
+            we -= 1;
+        }
+        if we > 0 {
+            out2(out, log, b"  wake_lock=");
+            write_fd(out, &pb[..we]);
+            if log >= 0 && log != out {
+                write_fd(log, &pb[..we]);
+            }
+            out2(out, log, b"\n");
+        }
+    }
+    out2(out, log, b"  gates:");
+    say_num(out, log, " awake=", if exists(AWAKE_FILE) { 1 } else { 0 });
+    say_num(out, log, " call=", if call_live() { 1 } else { 0 });
+    say_num(out, log, " sms=", if exists(SMS_BUSY) || exists(SMS_NEW) { 1 } else { 0 });
+    say_num(out, log, " modem=", if exists(MODEM_READY) { 1 } else { 0 });
+    say_num(out, log, " off=", if exists(IDLE_DISABLED) || exists(IDLE_OFF_PERSIST) { 1 } else { 0 });
+    out2(out, log, b"\n");
+    out2(out, log, b"  cpu:");
+    let on_n = read_file_bytes(b"/sys/devices/system/cpu/online\0", &mut pb);
+    if on_n > 0 {
+        let mut e = on_n;
+        while e > 0 && (pb[e - 1] == b'\n' || pb[e - 1] == b'\r' || pb[e - 1] == b' ') {
+            e -= 1;
+        }
+        if e > 0 {
+            out2(out, log, b" online=");
+            write_fd(out, &pb[..e]);
+            if log >= 0 && log != out {
+                write_fd(log, &pb[..e]);
+            }
+        }
+    }
+    let cf = read_int(b"/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq\0", -1);
+    if cf > 0 {
+        say_num(out, log, " cur=", (cf / 1000) as i32);
+        out2(out, log, b"MHz");
+    }
+    let mf = read_int(b"/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq\0", -1);
+    if mf > 0 {
+        say_num(out, log, " max=", (mf / 1000) as i32);
+        out2(out, log, b"MHz");
     }
     out2(out, log, b"\n");
     // Whether the hinge can wake this phone. It is power-relevant because it is
@@ -7589,7 +8938,7 @@ fn fill_line(line: &mut [u8], bpp: u32, bar: bool) {
 /// changes memory. The trigger is what copies the aimed page to the panel, and
 /// it can sit inside the driver's frame wait. Draw first, then trigger, so a
 /// wait happens after our pixels are in the page the driver is already aimed at.
-unsafe fn paint_over_orange(out: isize, log: isize) -> bool {
+fn paint_over_orange(out: isize, log: isize) -> bool {
     let fd = open(b"/dev/graphics/fb0\0", O_RDWR, 0);
     if fd < 0 {
         say(out, log, "vortex-init: no fb0 yet\n");
@@ -7618,17 +8967,17 @@ unsafe fn paint_over_orange(out: isize, log: isize) -> bool {
         line_length: 0,
         rest: [0; 6],
     };
-    let rv = sys3(SYS_IOCTL, fd as usize, FBIOGET_VSCREENINFO, &mut var as *mut _ as usize);
-    let rf = sys3(SYS_IOCTL, fd as usize, FBIOGET_FSCREENINFO, &mut fix as *mut _ as usize);
+    let rv = ioctl_ref(fd, FBIOGET_VSCREENINFO, &mut var);
+    let rf = ioctl_ref(fd, FBIOGET_FSCREENINFO, &mut fix);
     if rv < 0 || rf < 0 || fix.line_length == 0 || var.yres == 0 {
         say(out, log, "vortex-init: fb0 has no geometry\n");
-        let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
+        let _ = close_fd(fd);
         return false;
     }
     let stride = fix.line_length as usize;
     if stride < 2 || stride > 1024 {
         say(out, log, "vortex-init: fb stride unexpected\n");
-        let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
+        let _ = close_fd(fd);
         return false;
     }
     let h = var.yres as usize;
@@ -7656,17 +9005,17 @@ unsafe fn paint_over_orange(out: isize, log: isize) -> bool {
         while y < h {
             fill_line(&mut line[..stride], var.bits_per_pixel, y >= bar0 && y < bar1);
             let off = (page * h + y) * stride;
-            let _ = sys3(SYS_LSEEK, fd as usize, off, 0);
+            let _ = lseek_fd(fd, (off) as isize, 0);
             let _ = write_fd(fd, &line[..stride]);
             y += 1;
         }
         page += 1;
     }
-    let tr = sys3(SYS_IOCTL, fd as usize, MTKFB_TRIG_OVERLAY_OUT, 0);
+    let tr = ioctl_noarg(fd, MTKFB_TRIG_OVERLAY_OUT);
     if tr < 0 {
         say(out, log, "vortex-init: overlay trigger failed\n");
     }
-    let _ = sys3(SYS_CLOSE, fd as usize, 0, 0);
+    let _ = close_fd(fd);
     say(out, log, "vortex-init: orange frame replaced\n");
     true
 }
@@ -7703,22 +9052,22 @@ struct Sample {
 /// voltage anchor cannot be chosen while charging, which is when the current moves
 /// fastest. A failed voltage read is *not* cached (`LAST_VI_MS` stays 0) so a node
 /// that appears late is picked up on the next pass rather than a minute later.
-static mut LAST_UV: i64 = -1;
-static mut LAST_UA: i64 = i64::MIN;
-static mut LAST_VI_MS: i64 = 0;
+static LAST_UV: AtomicI64 = AtomicI64::new(-1);
+static LAST_UA: AtomicI64 = AtomicI64::new(i64::MIN);
+static LAST_VI_MS: AtomicI64 = AtomicI64::new(0);
 const VI_PERIOD_MS: i64 = 60_000;
 
 fn sample_power(now: i64) -> (i64, i64) {
-    unsafe {
-        if LAST_VI_MS != 0 && now >= LAST_VI_MS && now - LAST_VI_MS < VI_PERIOD_MS {
-            return (LAST_UV, LAST_UA);
+    {
+        if LAST_VI_MS.load(Ordering::Relaxed) != 0 && now >= LAST_VI_MS.load(Ordering::Relaxed) && now - LAST_VI_MS.load(Ordering::Relaxed) < VI_PERIOD_MS {
+            return (LAST_UV.load(Ordering::Relaxed), LAST_UA.load(Ordering::Relaxed));
         }
         let uv = read_int(VOLTAGE, -1);
         let ua = read_int(CURRENT, i64::MIN);
-        LAST_UV = uv;
-        LAST_UA = ua;
+        LAST_UV.store(uv, Ordering::Relaxed);
+        LAST_UA.store(ua, Ordering::Relaxed);
         if uv > 0 {
-            LAST_VI_MS = now;
+            LAST_VI_MS.store(now, Ordering::Relaxed);
         }
         (uv, ua)
     }
@@ -7831,7 +9180,7 @@ struct Fuel {
     at: i64,
 }
 
-static mut FUEL: Fuel = Fuel { soc: -1, at: 0 };
+static FUEL: BssCell<Fuel> = BssCell::new(Fuel { soc: -1, at: 0 });
 
 /// Percent charge a rested pack holds at `mv`, from the vendor curve.
 fn ocv_soc(mv: i32) -> i32 {
@@ -7884,10 +9233,11 @@ fn ocv_soc(mv: i32) -> i32 {
 fn fuel_step(uv: i64, ua: i64, full_uah: i64, now_uah: i64, full: bool, now: i64) -> i64 {
     let mv = (uv / 1000) as i32;
     let ocv = ocv_soc(mv) as i64 * SOC_ONE;
-    unsafe {
-        let fresh = FUEL.soc < 0;
-        let mut dt = now - FUEL.at;
-        FUEL.at = now;
+    {
+        let mut fuel = FUEL.borrow_mut();
+        let fresh = fuel.soc < 0;
+        let mut dt = now - fuel.at;
+        fuel.at = now;
         if dt < 0 {
             // The clock stepped backwards. Do not integrate over it.
             dt = 0;
@@ -7896,7 +9246,7 @@ fn fuel_step(uv: i64, ua: i64, full_uah: i64, now_uah: i64, full: bool, now: i64
         let resting = ua == i64::MIN || ua.abs() < REST_UA;
         if full {
             // End of charge is a fact, not an estimate.
-            FUEL.soc = 100 * SOC_ONE;
+            fuel.soc = 100 * SOC_ONE;
         } else if full_uah > 0 && now_uah >= 0 {
             // The gauge's own coulomb counter over the pack's learned full
             // charge. This is the primary source because it is the only
@@ -7916,9 +9266,9 @@ fn fuel_step(uv: i64, ua: i64, full_uah: i64, now_uah: i64, full: bool, now: i64
             // this ratio: 1973820/2946000 = 67.0% where it logged `Soc=67`,
             // and 2032740/2946000 = 69.0% where it logged `Soc=67`.
             let pct = now_uah.saturating_mul(100 * SOC_ONE) / full_uah;
-            FUEL.soc = pct.clamp(0, 100 * SOC_ONE);
+            fuel.soc = pct.clamp(0, 100 * SOC_ONE);
         } else if fresh || resting || dt > MAX_STEP_MS || full_uah <= 0 {
-            FUEL.soc = ocv;
+            fuel.soc = ocv;
         } else if dt > 0 {
             // dt is milliseconds and the integration is per second:
             //   micropercent = uA * s * 100 * SOC_ONE / (3600 * uAh)
@@ -7929,10 +9279,10 @@ fn fuel_step(uv: i64, ua: i64, full_uah: i64, now_uah: i64, full: bool, now: i64
             //   (uA * ms) / 36 = uA * s * 1000 / 3600
             let moved = ua.saturating_mul(dt) / 36;
             let d = moved.saturating_mul(100 * SOC_ONE) / (100_000 * full_uah);
-            FUEL.soc = (FUEL.soc + d).clamp(0, 100 * SOC_ONE);
+            fuel.soc = (fuel.soc + d).clamp(0, 100 * SOC_ONE);
         }
 
-        let pct = (FUEL.soc + SOC_ONE / 2) / SOC_ONE;
+        let pct = (fuel.soc + SOC_ONE / 2) / SOC_ONE;
 
         // Hand the number back to the driver so the standard attribute agrees.
         // Formatting is done by hand because this is -nostdlib.
@@ -7991,7 +9341,7 @@ fn report(fd: isize, secs: i64, out: isize, s: &Sample) {
     if s.slen > 0 {
         // Byte slice, not a &str: flush the fragments first and write the status
         // word directly, exactly where it used to sit in the line.
-        unsafe {
+        {
             line_flush();
             write_fd(fd, &s.st[..s.slen]);
         }
@@ -8100,27 +9450,22 @@ fn symlink_path(target: &str, link: &str) -> isize {
         tn += 1;
     }
     t[tn] = 0;
-    unsafe {
-        sys3(
-            SYS_SYMLINKAT,
-            t.as_ptr() as usize,
-            AT_FDCWD,
-            l.as_ptr() as usize,
-        )
+    {
+        symlink_bytes(&t, &l)
     }
 }
 
 /// Return the first UDC name from /sys/class/udc, written into `buf`, and its
 /// length. The gadget cannot be bound without naming a controller.
 fn udc_name(buf: &mut [u8]) -> Option<usize> {
-    unsafe {
+    {
         let fd = open(b"/sys/class/udc\0", O_RDONLY, 0);
         if fd < 0 {
             return None;
         }
         let mut dbuf = [0u8; 512];
-        let n = sys3(SYS_GETDENTS64, fd as usize, dbuf.as_mut_ptr() as usize, dbuf.len());
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        let n = getdents64_fd(fd, &mut dbuf);
+        close_fd(fd);
         if n <= 0 {
             return None;
         }
@@ -8160,12 +9505,125 @@ fn udc_name(buf: &mut [u8]) -> Option<usize> {
 /// (2026-11-18): verified image, no USB device, no telemetry.
 fn release_legacy_gadget(out: isize, log: isize) {
     if write_str(b"/sys/class/android_usb/android0/enable\0", "0\n") {
-        unsafe { say(out, log, "vortex-init: released android_usb gadget\n") };
+        { say(out, log, "vortex-init: released android_usb gadget\n") };
     }
 }
 
 /// Build the gadget and bind it. Best effort: a failure here costs telemetry,
 /// never charging, so nothing in this function is allowed to abort startup.
+static USB_MASS_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn usb_storage_set(out: isize, log: isize, enable: bool) -> bool {
+    {
+        let backing: &[u8] = if read_blk_dev("mmcblk1p1") != 0 {
+            b"/dev/block/mmcblk1p1\n"
+        } else {
+            b"/dev/block/mmcblk0p8\n"
+        };
+        let udc_path = b"/sys/kernel/config/usb_gadget/vx/UDC\0";
+        let mut name = [0u8; 64];
+        let ulen = match udc_name(&mut name) {
+            Some(n) => n,
+            None => {
+                let fb = b"musb-hdrc";
+                name[..fb.len()].copy_from_slice(fb);
+                fb.len()
+            }
+        };
+        let mut ubuf = [0u8; 72];
+        ubuf[..ulen].copy_from_slice(&name[..ulen]);
+        ubuf[ulen] = b'\n';
+        let udc_str = core::str::from_utf8(&ubuf[..ulen + 1]).unwrap_or("musb-hdrc\n");
+
+        if enable {
+            if USB_MASS_ACTIVE.load(Ordering::Relaxed) {
+                return true;
+            }
+            sync_fs();
+            let mut urc = umount_path(b"/mnt/photos\0");
+            if urc < 0 {
+                urc = unsafe { sys3(SYS_UMOUNT2, b"/mnt/photos\0".as_ptr() as usize, 2 /* MNT_DETACH */, 0) };
+            }
+            say(out, log, "vortex-init: usb_on umount rc=");
+            put_num(out, urc as i64);
+            say(out, log, "\n");
+
+            let _ = write_str(udc_path, "\n");
+            sleep_ms(120);
+
+            gw("/bDeviceClass", "0xef\n");
+            gw("/bDeviceSubClass", "0x02\n");
+            gw("/bDeviceProtocol", "0x01\n");
+
+            gm("/functions/mass_storage.0\0");
+            gm("/functions/mass_storage.0/lun.0\0");
+            gw("/functions/mass_storage.0/lun.0/removable", "1\n");
+            gw("/functions/mass_storage.0/lun.0/ro", "0\n");
+            gw("/functions/mass_storage.0/lun.0/nofua", "0\n");
+            let backing_str = core::str::from_utf8(backing).unwrap_or("/dev/block/mmcblk1p1\n");
+            if !gw("/functions/mass_storage.0/lun.0/file", backing_str) {
+                say(out, log, "vortex-init: usb_on failed setting lun.0/file\n");
+                let _ = write_str(udc_path, udc_str);
+                mount_photos(out, log);
+                return false;
+            }
+            let lrc = symlink_path(
+                "/sys/kernel/config/usb_gadget/vx/functions/mass_storage.0",
+                "/configs/c.1/mass_storage.0\0",
+            );
+            if lrc < 0 && !path_ok(b"/sys/kernel/config/usb_gadget/vx/configs/c.1/mass_storage.0\0") {
+                say(out, log, "vortex-init: usb_on symlink failed rc=");
+                put_num(out, lrc as i64);
+                say(out, log, "\n");
+                gw("/functions/mass_storage.0/lun.0/file", "\n");
+                gw("/bDeviceClass", "0x00\n");
+                gw("/bDeviceSubClass", "0x00\n");
+                gw("/bDeviceProtocol", "0x00\n");
+                let _ = write_str(udc_path, udc_str);
+                mount_photos(out, log);
+                return false;
+            }
+
+            if !write_str(udc_path, udc_str) {
+                say(out, log, "vortex-init: usb_on rebind failed\n");
+                let _ = unsafe { sys3(
+                    SYS_UNLINKAT,
+                    AT_FDCWD,
+                    b"/sys/kernel/config/usb_gadget/vx/configs/c.1/mass_storage.0\0".as_ptr() as usize,
+                    0,
+                ) };
+                gw("/functions/mass_storage.0/lun.0/file", "\n");
+                let _ = write_str(udc_path, udc_str);
+                mount_photos(out, log);
+                return false;
+            }
+            USB_MASS_ACTIVE.store(true, Ordering::Relaxed);
+            say(out, log, "vortex-init: usb mass storage ON (backing=");
+            say(out, log, backing_str.trim_end());
+            say(out, log, ")\n");
+            true
+        } else {
+            let _ = write_str(udc_path, "\n");
+            sleep_ms(120);
+            let _ = unsafe { sys3(
+                SYS_UNLINKAT,
+                AT_FDCWD,
+                b"/sys/kernel/config/usb_gadget/vx/configs/c.1/mass_storage.0\0".as_ptr() as usize,
+                0,
+            ) };
+            gw("/functions/mass_storage.0/lun.0/file", "\n");
+            gw("/bDeviceClass", "0x00\n");
+            gw("/bDeviceSubClass", "0x00\n");
+            gw("/bDeviceProtocol", "0x00\n");
+            let _ = write_str(udc_path, udc_str);
+            mount_photos(out, log);
+            USB_MASS_ACTIVE.store(false, Ordering::Relaxed);
+            say(out, log, "vortex-init: usb mass storage OFF, /mnt/photos remounted\n");
+            true
+        }
+    }
+}
+
 fn setup_gadget(out: isize, log: isize) -> bool {
     mkdir(b"/sys/kernel/config\0");
     mount(b"configfs\0", b"/sys/kernel/config\0", b"configfs\0");
@@ -8179,7 +9637,7 @@ fn setup_gadget(out: isize, log: isize) -> bool {
 
     gm("");
     if !gw("/idVendor", "0x0525\n") {
-        unsafe { say(out, log, "vortex-init: gadget: no configfs (telemetry off)\n") };
+        { say(out, log, "vortex-init: gadget: no configfs (telemetry off)\n") };
         return false;
     }
     // 0x0525/0xa4a7 is the Linux-USB serial gadget id; Windows binds its inbox
@@ -8212,13 +9670,13 @@ fn setup_gadget(out: isize, log: isize) -> bool {
     // Both halves matter: the syscall result says whether symlinkat itself
     // worked, and the path check says whether configfs kept the link.
     if lrc >= 0 && path_ok(b"/sys/kernel/config/usb_gadget/vx/configs/c.1/acm.GS0\0") {
-        unsafe { say(out, log, "vortex-init: acm.GS0 linked into c.1\n") };
+        { say(out, log, "vortex-init: acm.GS0 linked into c.1\n") };
     } else if lrc < 0 {
-        unsafe { say(out, log, "vortex-init: symlinkat errno=") };
+        { say(out, log, "vortex-init: symlinkat errno=") };
         put_num(out, lrc as i64);
-        unsafe { say(out, log, " (bind will fail)\n") };
+        { say(out, log, " (bind will fail)\n") };
     } else {
-        unsafe {
+        {
             say(
                 out,
                 log,
@@ -8257,11 +9715,11 @@ fn setup_gadget(out: isize, log: isize) -> bool {
     ubuf[len] = b'\n';
     let path = b"/sys/kernel/config/usb_gadget/vx/UDC\0";
     if !write_str(path, core::str::from_utf8(&ubuf[..len + 1]).unwrap_or("")) {
-        unsafe { say(out, log, "vortex-init: gadget: bind failed (telemetry off)\n") };
+        { say(out, log, "vortex-init: gadget: bind failed (telemetry off)\n") };
         return false;
     }
 
-    unsafe { say(out, log, "vortex-init: gadget bound, CDC-ACM on COM port\n") };
+    { say(out, log, "vortex-init: gadget bound, CDC-ACM on COM port\n") };
     true
 }
 
@@ -8273,7 +9731,7 @@ fn setup_gadget(out: isize, log: isize) -> bool {
 /// forever without ever calling the code that would explain why. So every step
 /// is reported here, in one place, and lands in /dev/kmsg where BROM can read it.
 fn gadget_report(out: isize, log: isize) {
-    unsafe { say(out, log, "vortex-init: gadget report\n") };
+    { say(out, log, "vortex-init: gadget report\n") };
 
     for (path, label) in [
         (&b"/sys/kernel/config\0"[..], "configfs"),
@@ -8285,9 +9743,9 @@ fn gadget_report(out: isize, log: isize) {
         // refuses the bind with -EINVAL and the phone enumerates as nothing.
         (&b"/sys/kernel/config/usb_gadget/vx/configs/c.1/acm.GS0\0"[..], "c.1/acm.GS0 link"),
     ] {
-        unsafe { say(out, log, "  ") };
-        unsafe { say(out, log, label) };
-        unsafe { say(out, log, if path_ok(path) { " ok\n" } else { " MISSING\n" }) };
+        { say(out, log, "  ") };
+        { say(out, log, label) };
+        { say(out, log, if path_ok(path) { " ok\n" } else { " MISSING\n" }) };
     }
 
     // The UDC list is the difference between "our bind was refused" and "there
@@ -8298,23 +9756,23 @@ fn gadget_report(out: isize, log: isize) {
     // UDC core rejected the driver -- the phone then enumerates as nothing.
     let mut b = [0u8; 64];
     let n = read_file_bytes(b"/sys/kernel/config/usb_gadget/vx/UDC\0", &mut b);
-    unsafe { say(out, log, "  UDC attr='") };
+    { say(out, log, "  UDC attr='") };
     if n > 0 {
         let mut m = n;
         while m > 0 && (b[m - 1] == b'\n' || b[m - 1] == b'\r') {
             m -= 1;
         }
-        unsafe { say_bytes(out, log, &b[..m.min(40)]) };
+        { say_bytes(out, log, &b[..m.min(40)]) };
     } else {
-        unsafe { say(out, log, "(empty)") };
+        { say(out, log, "(empty)") };
     }
-    unsafe { say(out, log, "'\n") };
+    { say(out, log, "'\n") };
 
     // Whether the legacy MTK Android gadget is holding the controller. There is
     // no android.c in this tree, so this is expected to be missing; if it exists
     // it must be disabled before any configfs bind can succeed.
-    unsafe { say(out, log, "  android_usb ") };
-    unsafe {
+    { say(out, log, "  android_usb ") };
+    {
         say(
             out,
             log,
@@ -8329,13 +9787,13 @@ fn gadget_report(out: isize, log: isize) {
     // musb_force_on claims a cable is present to the driver's own state machine,
     // which otherwise refuses to connect while it thinks VBUS is low.
     let force = read_int(b"/sys/module/musb_hdrc/parameters/musb_force_on\0", -99);
-    unsafe { say(out, log, "  musb_force_on=") };
+    { say(out, log, "  musb_force_on=") };
     put_num(out, force);
-    unsafe { say(out, log, "\n") };
+    { say(out, log, "\n") };
 
     // ttyGS0 is created by the acm function once the bind really succeeded.
-    unsafe { say(out, log, "  ttyGS0 ") };
-    unsafe {
+    { say(out, log, "  ttyGS0 ") };
+    {
         say(
             out,
             log,
@@ -8356,9 +9814,9 @@ fn gadget_report(out: isize, log: isize) {
 /// driver's `!is_ready` loop is otherwise unbounded.
 fn force_usb_on(out: isize, log: isize) {
     if write_str(b"/sys/module/musb_hdrc/parameters/musb_force_on\0", "1\n") {
-        unsafe { say(out, log, "vortex-init: musb_force_on=1 (forced host detect)\n") };
+        { say(out, log, "vortex-init: musb_force_on=1 (forced host detect)\n") };
     } else {
-        unsafe { say(out, log, "vortex-init: musb_force_on not writable\n") };
+        { say(out, log, "vortex-init: musb_force_on not writable\n") };
     }
 }
 
@@ -8407,7 +9865,7 @@ fn gadget_warden(tty: isize, log: isize) -> bool {
         b"/sys/kernel/config/usb_gadget/vx/UDC\0",
         core::str::from_utf8(&ub[..len + 1]).unwrap_or(""),
     );
-    unsafe {
+    {
         say(tty, log, "vortex-init: gadget was unbound -- rebind ");
         say(tty, log, core::str::from_utf8(&name[..len]).unwrap_or("?"));
         say(tty, log, if ok { " ok\n" } else { " FAILED\n" });
@@ -8421,14 +9879,14 @@ fn gadget_warden(tty: isize, log: isize) -> bool {
 /// and because it fits on a line it can be repeated every pass without evicting
 /// anything important from the kernel ring.
 fn dir_count(path: &[u8]) -> usize {
-    let fd = unsafe { open(path, O_RDONLY | O_DIRECTORY, 0) };
+    let fd = { open(path, O_RDONLY | O_DIRECTORY, 0) };
     if fd < 0 {
         return 0;
     }
     let mut buf = [0u8; 1024];
     let mut count = 0usize;
     loop {
-        let n = unsafe { sys3(SYS_GETDENTS64, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
+        let n = { getdents64_fd(fd, &mut buf) };
         if n <= 0 {
             break;
         }
@@ -8448,7 +9906,7 @@ fn dir_count(path: &[u8]) -> usize {
             off += reclen;
         }
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     count
 }
 
@@ -8461,13 +9919,13 @@ fn dir_count(path: &[u8]) -> usize {
 /// empty directory, a negative errno for a failure, the byte count otherwise)
 /// separates them in one number.
 fn dir_probe_raw(path: &[u8]) -> isize {
-    let fd = unsafe { open(path, O_RDONLY | O_DIRECTORY, 0) };
+    let fd = { open(path, O_RDONLY | O_DIRECTORY, 0) };
     if fd < 0 {
         return fd;
     }
     let mut buf = [0u8; 1024];
-    let n = unsafe { sys3(SYS_GETDENTS64, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let n = { getdents64_fd(fd, &mut buf) };
+    { close_fd(fd) };
     n
 }
 
@@ -8640,11 +10098,11 @@ fn materialize_class_in(class: &[u8], dest: &[u8], mode: u32) {
 /// Cached only on a *complete* enumeration. A zero is the diagnostic that explains
 /// a dead boot, so a failure keeps being re-probed and printed: that is the case
 /// where the line is still doing work.
-static mut STORE_BLK: usize = 0;
-static mut STORE_HOST: usize = 0;
-static mut STORE_BLKDIR: usize = 0;
-static mut STORE_GDE: isize = -1;
-static mut STORE_CACHED: bool = false;
+static STORE_BLK: AtomicUsize = AtomicUsize::new(0);
+static STORE_HOST: AtomicUsize = AtomicUsize::new(0);
+static STORE_BLKDIR: AtomicUsize = AtomicUsize::new(0);
+static STORE_GDE: AtomicIsize = AtomicIsize::new(-1);
+static STORE_CACHED: AtomicBool = AtomicBool::new(false);
 
 /// One compact line describing the whole storage/USB chain.
 ///
@@ -8657,28 +10115,41 @@ static mut STORE_CACHED: bool = false;
 ///   host=0  -> the msdc driver never registered a host: a probe failure
 ///   bound=  -> which platform devices got a driver
 ///   defer=  -> devices the kernel is holding on a missing supply/clock
+static SMS_BOOT_FETCHED: AtomicBool = AtomicBool::new(false);
+
 fn status_emit(out: isize, log: isize) {
-    unsafe {
+    try_upgrade_photos_to_sd(out, log);
+    if !SMS_BOOT_FETCHED.load(Ordering::Relaxed) && mux_channels_up() && exists_noopen(b"/tmp/modem-state\0") && !exists(SMS_BUSY) {
+        SMS_BOOT_FETCHED.store(true, Ordering::Relaxed);
+        {
+            let _ = sms_fetch_queue(out, log, false);
+        }
+    }
+    {
         // Probed once, then reused. The printed line is unchanged either way.
-        if !STORE_CACHED {
-            STORE_BLK = dir_count(b"/sys/class/block\0");
-            STORE_HOST = dir_count(b"/sys/class/mmc_host\0");
-            STORE_BLKDIR = dir_count(b"/dev/block\0");
-            STORE_GDE = dir_probe_raw(b"/sys/class/block\0");
-            STORE_CACHED = STORE_BLK > 0 && STORE_HOST > 0 && STORE_BLKDIR > 0;
+        if !STORE_CACHED.load(Ordering::Relaxed) {
+            let blk = dir_count(b"/sys/class/block\0");
+            let host = dir_count(b"/sys/class/mmc_host\0");
+            let blkdir = dir_count(b"/dev/block\0");
+            let gde = dir_probe_raw(b"/sys/class/block\0");
+            STORE_BLK.store(blk, Ordering::Relaxed);
+            STORE_HOST.store(host, Ordering::Relaxed);
+            STORE_BLKDIR.store(blkdir, Ordering::Relaxed);
+            STORE_GDE.store(gde, Ordering::Relaxed);
+            STORE_CACHED.store(blk > 0 && host > 0 && blkdir > 0, Ordering::Relaxed);
         }
 
         say(out, log, "VX blk=");
-        put_num(out, STORE_BLK as i64);
+        put_num(out, STORE_BLK.load(Ordering::Relaxed) as i64);
         say(out, log, " host=");
-        put_num(out, STORE_HOST as i64);
+        put_num(out, STORE_HOST.load(Ordering::Relaxed) as i64);
         say(out, log, " blkdir=");
-        put_num(out, STORE_BLKDIR as i64);
+        put_num(out, STORE_BLKDIR.load(Ordering::Relaxed) as i64);
         // getdents64 raw result on /sys/class/block. 0 = opened and saw nothing
         // (no disks), negative = the syscall itself failed (a bug in here),
         // positive = it worked and the counts above are trustworthy.
         say(out, log, " gde=");
-        let g = STORE_GDE;
+        let g = STORE_GDE.load(Ordering::Relaxed);
         put_num(out, if g < 0 { g as i64 } else { 1 });
         // Direct path tests, which do not go through getdents64 at all: the
         // presence of the host and of the disk node. If `gde` says the listing
@@ -8826,6 +10297,37 @@ fn ensure_ttygs0() {
     }
 }
 
+/// Open the USB console. `O_NOCTTY` keeps a hangup on this tty from becoming a
+/// signal aimed at the process that serves it.
+fn open_console_tty() -> isize {
+    ensure_ttygs0();
+    open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK | O_NOCTTY, 0)
+}
+
+/// Replace a hung or dead console descriptor.
+///
+/// The hung descriptor is closed first. A second open while it is still held
+/// takes the kernel reopen path, and the gadget serial driver then skips
+/// starting USB I/O because the port count is already nonzero. Writes then
+/// sit in the tty buffer and never reach the host. The retry loop covers the
+/// window where ttyGS0 is still coming back; the console loop keeps retrying
+/// if this returns with the descriptor still closed.
+fn replace_console_tty(tty: &mut isize) -> bool {
+    if *tty >= 0 {
+        { close_fd(*tty) };
+        *tty = -1;
+    }
+    for _ in 0..30 {
+        let t = open_console_tty();
+        if t >= 0 {
+            *tty = t;
+            return true;
+        }
+        sleep_ms(200);
+    }
+    false
+}
+
 /// Child half of the telemetry split: own the gadget, publish samples, serve
 /// console commands, never return. Every step here is allowed to fault; the
 /// parent keeps charging.
@@ -8892,8 +10394,7 @@ fn gadget_child(out: isize, log: isize) -> ! {
         let mut tty = -1isize;
         let mut tries = 0u32;
         while tty < 0 {
-            ensure_ttygs0();
-            tty = open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK, 0);
+            tty = open_console_tty();
             if tty >= 0 {
                 break;
             }
@@ -8977,24 +10478,53 @@ fn gadget_child(out: isize, log: isize) -> ! {
         // publish_modem_state), and a request handled anywhere else would open a
         // competing descriptor. If this fails the loop still runs, it just cannot
         // be dialled from the screen.
-        unsafe { REQ_FD = req_listen() };
-        if unsafe { REQ_FD } >= 0 {
+        REQ_FD.store(req_listen(), Ordering::Relaxed);
+        if { REQ_FD.load(Ordering::Relaxed) } >= 0 {
             say(-1, log, "vortex-init: request socket on /tmp/vx-init.sock\n");
         } else {
             say(-1, log, "vortex-init: note: no request socket (UI cannot dial)\n");
         }
-        // How many consecutive fatal read errors the tty has produced. A gadget
-        // rebind destroys the old tty and every later read fails forever, so the
-        // loop has to be able to replace its descriptor instead of serving a corpse.
-        let mut dead_reads = 0u32;
+        let mut was_dark = false;
         loop {
             // Prove this process is still running. PID 1 watches this file: the
             // console is also the signal publisher, so a wedge here silently
             // takes the bars down with it and looks like a modem fault.
             write_num_file(CONSOLE_BEAT, now_ms() as i64);
+            // A nap can leave this descriptor open and idle while the endpoints
+            // carry nothing. PID 1 writes the marker after resume, and this child
+            // is the process that can replace the fd.
+            if exists(USB_REOPEN) {
+                if replace_console_tty(&mut tty) {
+                    {
+                        sys3(
+                            SYS_UNLINKAT,
+                            AT_FDCWD,
+                            USB_REOPEN.as_ptr() as usize,
+                            0,
+                        );
+                    }
+                    say(-1, log, "vortex-init: console tty reopened after usb resume\n");
+                } else {
+                    // The old fd is already closed. The retry below opens again
+                    // on the next pass once ttyGS0 is back.
+                    sleep_ms(200);
+                }
+            }
+            // A failed reopen leaves no descriptor. Do not read or poll a
+            // negative fd as if it were the console; open ttyGS0 again and
+            // keep the rest of the loop serving the modem.
+            if tty < 0 {
+                tty = open_console_tty();
+                if tty < 0 {
+                    let dark_batt = !exists(AWAKE_FILE)
+                        && !call_running()
+                        && cable_present() == Some(false);
+                    sleep_ms(if dark_batt { 5_000 } else { 200 });
+                }
+            }
             // Service commands first: a pending "fb" must not wait up to 10 s
             // behind a sample tick.
-            match read_fd(tty, &mut line[llen..]) {
+            match if tty >= 0 { read_fd(tty, &mut line[llen..]) } else { -11 } {
                 r if r > 0 => {
                     let got = r as usize;
                     let mut i = 0usize;
@@ -9023,31 +10553,24 @@ fn gadget_child(out: isize, log: isize) -> ! {
                     }
                 }
                 r => {
-                    // ENODEV/EIO/EINVAL/EBADF on the console tty mean this
-                    // descriptor is gone for good -- a gadget rebind replaces the
-                    // tty and leaves the old file dead. EAGAIN (-11) is just "no
-                    // keystroke yet" and must not be treated as a failure.
-                    if r == -19 || r == -5 || r == -22 || r == -9 {
-                        dead_reads += 1;
-                        if dead_reads >= 3 {
-                            dead_reads = 0;
-                            sys3(SYS_CLOSE, tty as usize, 0, 0);
-                            let mut t = -1isize;
-                            for _ in 0..30 {
-                                ensure_ttygs0();
-                                t = open(b"/dev/ttyGS0\0", O_RDWR | O_NONBLOCK, 0);
-                                if t >= 0 {
-                                    break;
-                                }
-                                sleep_ms(1_000);
-                            }
-                            if t >= 0 {
-                                tty = t;
-                                say(-1, log, "vortex-init: console tty reopened\n");
-                            }
+                    // A hung-up tty returns 0 on every read, and its poll returns
+                    // at once. EAGAIN (-11) is "no keystroke yet". ENODEV, EIO,
+                    // EINVAL, and EBADF mean this descriptor is gone for good.
+                    if r == 0 || r == -19 || r == -5 || r == -22 || r == -9 {
+                        if replace_console_tty(&mut tty) {
+                            say(
+                                -1,
+                                log,
+                                if r == 0 {
+                                    "vortex-init: console tty hung up, reopened\n"
+                                } else {
+                                    "vortex-init: console tty reopened\n"
+                                },
+                            );
                         }
-                    } else {
-                        dead_reads = 0;
+                        // A tty that is still disconnected hangs up the new fd
+                        // too. The pause keeps that case from reopening in a spin.
+                        sleep_ms(200);
                     }
                 }
             }
@@ -9059,7 +10582,7 @@ fn gadget_child(out: isize, log: isize) -> ! {
             // console forks for probes (`ccb`, `mdboot`, the auto-start) whose
             // exit nothing waits for, so without this each one stays a zombie
             // until the phone reboots.
-            unsafe { reap_all() };
+            { reap_all() };
 
             // One status line every ten seconds, not every pass.
             //
@@ -9095,24 +10618,39 @@ fn gadget_child(out: isize, log: isize) -> ! {
                 n >= 8 && &sb[..8] == b"Charging"
             };
             let dark = !exists(AWAKE_FILE) && !call_running() && !charging;
+            let dark_batt = dark && cable_present() == Some(false);
+            if was_dark && !dark {
+                // Screen or call just woke up: refresh signal bars and data immediately.
+                next_modem = 0;
+                DATA_KEEP_NEXT.store(0, Ordering::Relaxed);
+            }
+            was_dark = dark;
             if now >= next_report {
-                // This is the gadget child, a fork: it reports what PID 1
-                // published and never computes a percentage of its own.
-                let s = take_sample(false);
-                report(tty, now / 1000, -1, &s);
-                // A status line is a USB transfer, and nothing is reading it at
-                // night. The sample itself still runs: the fuel estimate is what
-                // the UI reads after a wake, and it must not jump by an hour.
-                next_report = now + if dark { 60_000 } else { 10_000 };
+                if dark_batt {
+                    next_report = now + 90_000;
+                } else {
+                    // This is the gadget child, a fork: it reports what PID 1
+                    // published and never computes a percentage of its own.
+                    let s = take_sample(false);
+                    report(tty, now / 1000, -1, &s);
+                    // A status line is a USB transfer, and nothing is reading it at
+                    // night. The sample itself still runs: the fuel estimate is what
+                    // the UI reads after a wake, and it must not jump by an hour.
+                    next_report = now + if dark { 60_000 } else { 10_000 };
+                }
             }
 
             // Keep the console's own transport alive. See gadget_warden: a UDC that
             // loses its binding leaves a port that opens and answers nothing, which
             // is indistinguishable from a hung OS and has cost four test cycles.
-            unsafe {
-                if now >= GADGET_CHECK_NEXT {
-                    GADGET_CHECK_NEXT = now + 20_000;
-                    gadget_warden(tty, log);
+            {
+                if now >= GADGET_CHECK_NEXT.load(Ordering::Relaxed) {
+                    if dark_batt {
+                        GADGET_CHECK_NEXT.store(now + 90_000, Ordering::Relaxed);
+                    } else {
+                        GADGET_CHECK_NEXT.store(now + 20_000, Ordering::Relaxed);
+                        gadget_warden(tty, log);
+                    }
                 }
             }
 
@@ -9121,12 +10659,12 @@ fn gadget_child(out: isize, log: isize) -> ! {
             // outlives its deadline it is killed, which closes its descriptor and
             // gives the port back. That is what keeps `at` working even when the
             // modem driver misbehaves.
-            unsafe {
+            {
                 // Hold the packet-data invariant every few seconds. This is not the
                 // signal publisher: it touches no AT port, so it must not be behind
                 // the mux/rild/call gates that publisher stands down for -- those are
                 // exactly the states where a dropped bearer would go unnoticed.
-                if now >= DATA_KEEP_NEXT {
+                if now >= DATA_KEEP_NEXT.load(Ordering::Relaxed) {
                     // Re-checking the bearer every 10 s is a netlink dump of the
                     // address and route tables, plus a sysfs scan, and it is what
                     // actually repairs a netdev the modem rebuilt. Nothing it
@@ -9134,65 +10672,65 @@ fn gadget_child(out: isize, log: isize) -> ! {
                     // is down at 3 a.m. can be repaired a minute later without
                     // anybody knowing: no call is in flight, so there is nothing
                     // to lose. See `dark` above.
-                    DATA_KEEP_NEXT = now + if dark { 60_000 } else { 5_000 };
+                    DATA_KEEP_NEXT.store(now + if dark { 300_000 } else { 5_000 }, Ordering::Relaxed);
                     data_keep();
                 }
-                if MODEM_PROBE > 0 && now >= MODEM_PROBE_DEADLINE {
-                    sys3(SYS_KILL, MODEM_PROBE as usize, SIGKILL, 0);
-                    reap_nohang(MODEM_PROBE as isize);
-                    MODEM_PROBE = -1;
+                if MODEM_PROBE.load(Ordering::Relaxed) > 0 && now >= MODEM_PROBE_DEADLINE.load(Ordering::Relaxed) {
+                    kill_pid((MODEM_PROBE.load(Ordering::Relaxed)) as i32, SIGKILL);
+                    reap_nohang(MODEM_PROBE.load(Ordering::Relaxed) as isize);
+                    MODEM_PROBE.store(-1, Ordering::Relaxed);
                 }
                 // A call child that is wedged inside the driver ignores `hangup`;
                 // this is the only place that can take the port back from it.
                 call_watchdog(now, log);
-                if now >= next_modem && MODEM_PROBE < 0 && !mux_holds_port() {
-                    // The published reading is the bars on the screen. With the
-                    // screen dark it is a fork, an AT round (or a tail of rild's
-                    // log) and a write, every 15 s, for a value nobody can see.
-                    // A minute is plenty for a value that is only read when the
-                    // phone is opened again.
-                    next_modem = now + if dark { 60_000 } else { 15_000 };
-                    // Never probe while a call owns the port.
-                    //
-                    // CCCI admits a single opener, so a publisher that runs during a
-                    // call does not merely fail: it steals the call child's replies,
-                    // and the call child then reads garbage and concludes the call is
-                    // stuck. That is exactly what happened when the MODEM_READY gate
-                    // was removed -- publishing started earlier (good) and stomped on
-                    // live calls (bad). The gate was doing two jobs.
-                    if !call_running() {
-                        // A call child that was killed can leave the marker behind,
-                        // and a stale marker would silence the signal indicator
-                        // forever. The parent is the authority on whether a call is
-                        // running, so it clears anything left over.
-                        unsafe {
-                            if exists(CALL_ACTIVE) {
-                                sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+                if now >= next_modem && MODEM_PROBE.load(Ordering::Relaxed) < 0 && !mux_holds_port() {
+                    if dark {
+                        // Signal bars are not visible while dark; wake refreshes immediately.
+                        next_modem = now + 90_000;
+                    } else {
+                        next_modem = now + 15_000;
+                        // Never probe while a call owns the port.
+                        //
+                        // CCCI admits a single opener, so a publisher that runs during a
+                        // call does not merely fail: it steals the call child's replies,
+                        // and the call child then reads garbage and concludes the call is
+                        // stuck. That is exactly what happened when the MODEM_READY gate
+                        // was removed -- publishing started earlier (good) and stomped on
+                        // live calls (bad). The gate was doing two jobs.
+                        if !call_running() {
+                            // A call child that was killed can leave the marker behind,
+                            // and a stale marker would silence the signal indicator
+                            // forever. The parent is the authority on whether a call is
+                            // running, so it clears anything left over.
+                            {
+                                if exists(CALL_ACTIVE) {
+                                    unlink_path(CALL_ACTIVE);
+                                }
+                            }
+                            let pid = fork_child(publish_modem_state);
+                            if pid > 0 {
+                                MODEM_PROBE.store(pid as i32, Ordering::Relaxed);
+                                MODEM_PROBE_DEADLINE.store(now + 20_000, Ordering::Relaxed);
                             }
                         }
-                        let pid = fork_child(publish_modem_state);
-                        if pid > 0 {
-                            MODEM_PROBE = pid as i32;
-                            MODEM_PROBE_DEADLINE = now + 20_000;
-                        }
-                    }
-                    // Adoption still needs the radio sequence to be gone, so it is
-                    // checked only when the gate is missing.
-                    if !exists(MODEM_READY)
-                        && ADOPT_TRIES < 20
-                        && now > 90_000
-                        && radio_seq_dead()
-                    {
-                        // Nothing is going to switch the radio on: the one-shot
-                        // sequence is gone. If the modem already has the radio up
-                        // (CFUN state survives an AP reboot because it lives in
-                        // the baseband), adopt it instead of reporting no signal
-                        // forever. Bounded, so a dead modem is not poked forever.
-                        ADOPT_TRIES += 1;
-                        let pid = fork_child(move || adopt_radio(-1));
-                        if pid > 0 {
-                            MODEM_PROBE = pid as i32;
-                            MODEM_PROBE_DEADLINE = now + 20_000;
+                        // Adoption still needs the radio sequence to be gone, so it is
+                        // checked only when the gate is missing.
+                        if !exists(MODEM_READY)
+                            && ADOPT_TRIES.load(Ordering::Relaxed) < 20
+                            && now > 90_000
+                            && radio_seq_dead()
+                        {
+                            // Nothing is going to switch the radio on: the one-shot
+                            // sequence is gone. If the modem already has the radio up
+                            // (CFUN state survives an AP reboot because it lives in
+                            // the baseband), adopt it instead of reporting no signal
+                            // forever. Bounded, so a dead modem is not poked forever.
+                            ADOPT_TRIES.fetch_add(1, Ordering::Relaxed);
+                            let pid = fork_child(move || adopt_radio(-1));
+                            if pid > 0 {
+                                MODEM_PROBE.store(pid as i32, Ordering::Relaxed);
+                                MODEM_PROBE_DEADLINE.store(now + 20_000, Ordering::Relaxed);
+                            }
                         }
                     }
                 }
@@ -9217,16 +10755,15 @@ fn gadget_child(out: isize, log: isize) -> ! {
             //
             // So: bring it back, but only against a channel that has actually
             // settled, with a backoff so a broken RIL cannot fork in a loop.
-            unsafe {
+            {
                 // A forced restart from the console: honour it before the
                 // scheduled check, and reset the budget so an operator who has
                 // fixed the cause is not stuck behind eight old failures.
                 if exists_noopen(b"/tmp/rild-force\0") {
-                    sys3(SYS_UNLINKAT, AT_FDCWD,
-                         cstr(b"/tmp/rild-force\0") as usize, 0);
+                    unlink_path(b"/tmp/rild-force\0");
                     write_file_create(RILD_DESIRED, b"1\n");
-                    RILD_GAVE_UP = false;
-                    RILD_RESTARTS = 0;
+                    RILD_GAVE_UP.store(false, Ordering::Relaxed);
+                    RILD_RESTARTS.store(0, Ordering::Relaxed);
                     next_rild_check = 0;
                 }
                 // Two ways a boot can want a RIL. The normal one is the radio
@@ -9253,20 +10790,20 @@ fn gadget_child(out: isize, log: isize) -> ! {
                         // normal path uses, so a mux that never settles still
                         // stops instead of forking for the life of the battery.
                         write_file_create(RILD_DESIRED, b"1\n");
-                        RILD_GAVE_UP = false;
-                        RILD_RESTARTS = 0;
+                        RILD_GAVE_UP.store(false, Ordering::Relaxed);
+                        RILD_RESTARTS.store(0, Ordering::Relaxed);
                         say(-1, log, "vortex-init: rild never started after bring-up, starting it\n");
                         next_rild_check = now + 20_000;
                     } else {
-                        next_rild_check = now + 5_000;
+                        next_rild_check = now + if dark { 300_000 } else { 5_000 };
                     }
                     if proc_pid_named("mtkfusionrild") <= 0 {
-                        if RILD_RESTARTS >= 8 {
+                        if RILD_RESTARTS.load(Ordering::Relaxed) >= 8 {
                             // Stop for good. Eight failures is not a race, and
                             // forking every five seconds for the life of the
                             // battery is worse than a phone with no RIL.
-                            if !RILD_GAVE_UP {
-                                RILD_GAVE_UP = true;
+                            if !RILD_GAVE_UP.load(Ordering::Relaxed) {
+                                RILD_GAVE_UP.store(true, Ordering::Relaxed);
                                 say(-1, log,
                                     "vortex-init: rild gone and would not start, giving up\n");
                             }
@@ -9281,7 +10818,7 @@ fn gadget_child(out: isize, log: isize) -> ! {
                             // after the previous one, which is far more than the mux
                             // needs, and the handover marker keeps the publisher from
                             // churning the channel in between.
-                            RILD_RESTARTS += 1;
+                            RILD_RESTARTS.fetch_add(1, Ordering::Relaxed);
                             say(-1, log, "vortex-init: rild died, restarting it\n");
                             // The IMS stack is deliberately NOT stopped here.
                             //
@@ -9330,7 +10867,7 @@ fn gadget_child(out: isize, log: isize) -> ! {
                             // seconds while the phone is in use; a minute when it
                             // is dark, because a restart that lands a minute later
                             // is invisible and the scan is not free.
-                            next_rild_check = now + if dark { 60_000 } else { 20_000 };
+                            next_rild_check = now + if dark { 300_000 } else { 20_000 };
                         }
                     }
                 }
@@ -9341,11 +10878,11 @@ fn gadget_child(out: isize, log: isize) -> ! {
                 // suspend, the MT6357 watchdog stopped being serviced, and the
                 // board reset (v206: every ~50 s). Retire it once rild is up --
                 // not before, because rild is the one that has to resolve it.
-                if SUSPEND_KILL_AT == 0 && proc_pid_named("mtkfusionrild") > 0 {
-                    SUSPEND_KILL_AT = now + 15_000;
+                if SUSPEND_KILL_AT.load(Ordering::Relaxed) == 0 && proc_pid_named("mtkfusionrild") > 0 {
+                    SUSPEND_KILL_AT.store(now + 15_000, Ordering::Relaxed);
                 }
-                if SUSPEND_KILL_AT > 0 && now >= SUSPEND_KILL_AT {
-                    SUSPEND_KILL_AT = -1;
+                if SUSPEND_KILL_AT.load(Ordering::Relaxed) > 0 && now >= SUSPEND_KILL_AT.load(Ordering::Relaxed) {
+                    SUSPEND_KILL_AT.store(-1, Ordering::Relaxed);
                     if proc_pid_named("suspend@1.0-ser") > 0 {
                         stop_daemon("suspend@1.0-ser");
                         say(-1, log, "vortex-init: suspend HAL retired (it hangs the AP)\n");
@@ -9362,8 +10899,21 @@ fn gadget_child(out: isize, log: isize) -> ! {
             // The request socket is in the same poll so a dial is answered as fast
             // as a keystroke. Waiting on it costs nothing when it is silent, which
             // is the whole reason it is a socket and not a file the loop checks.
-            let mut pfds: [i32; 4] = [tty as i32, 1, REQ_FD as i32, 1];
-            let nfds = if unsafe { REQ_FD } >= 0 { 2 } else { 1 };
+            let mut pfds: [i32; 4] = [tty as i32, 1, REQ_FD.load(Ordering::Relaxed) as i32, 1];
+            let nfds = if tty < 0 {
+                // No console fd. Poll only the request socket, and wake soon
+                // so the open above is retried.
+                if ({ REQ_FD.load(Ordering::Relaxed) }) >= 0 {
+                    pfds[0] = REQ_FD.load(Ordering::Relaxed) as i32;
+                    1
+                } else {
+                    0
+                }
+            } else if { REQ_FD.load(Ordering::Relaxed) } >= 0 {
+                2
+            } else {
+                1
+            };
             // Shorter tick while a bring-up is in flight, so its completion is
             // reported promptly instead of up to ten seconds late.
             //
@@ -9374,19 +10924,35 @@ fn gadget_child(out: isize, log: isize) -> ! {
             // bounds housekeeping only -- status line, bearer recheck, modem
             // reading -- and all three are gated to a minute below when dark, so
             // they run once per tick instead of four times.
-            let tick = if unsafe { MD_BRINGUP } > 0 {
+            let tick = if tty < 0 {
+                if dark && cable_present() == Some(false) {
+                    5_000
+                } else {
+                    200
+                }
+            } else if { MD_BRINGUP.load(Ordering::Relaxed) } > 0 {
                 500
+            } else if dark_batt {
+                90_000
             } else if dark {
                 60_000
             } else {
                 10_000
             };
             let r = sys3(SYS_POLL, pfds.as_mut_ptr() as usize, nfds, tick);
+            write_num_file(CONSOLE_BEAT, now_ms() as i64);
             if r < 0 {
                 // No poll on this kernel: keep the console usable.
                 sleep_ms(200);
-            } else if r > 0 && nfds == 2 && (pfds[3] & 1) != 0 {
-                req_serve(out, log);
+            } else if r > 0 {
+                let req_ready = if tty < 0 {
+                    ({ REQ_FD.load(Ordering::Relaxed) }) >= 0 && ((pfds[1] >> 16) & 1) != 0
+                } else {
+                    nfds == 2 && ((pfds[3] >> 16) & 1) != 0
+                };
+                if req_ready {
+                    req_serve(out, log);
+                }
             }
         }
     }
@@ -9402,12 +10968,12 @@ fn gadget_child(out: isize, log: isize) -> ! {
 const DUMP_LIMIT: usize = 48 * 1024;
 
 fn dump_log_to(fd: isize) {
-    let src = unsafe { open(LOG, O_RDONLY, 0) };
+    let src = { open(LOG, O_RDONLY, 0) };
     if src < 0 {
-        unsafe { write_fd(fd, b"--- no /tmp/vortex-init.log ---\n") };
+        { write_fd(fd, b"--- no /tmp/vortex-init.log ---\n") };
         return;
     }
-    unsafe {
+    {
         write_fd(fd, b"=== begin vortex-init.log ===\n");
         let mut buf = [0u8; 512];
         // Bounded on purpose. This file is written by more than one path (init's
@@ -9430,7 +10996,7 @@ fn dump_log_to(fd: isize) {
             write_fd(fd, b"\n=== truncated (log exceeds dump limit) ===\n");
         }
         write_fd(fd, b"\n=== end of log ===\n");
-        sys3(SYS_CLOSE, src as usize, 0, 0);
+        close_fd(src);
     }
 }
 
@@ -9447,7 +11013,7 @@ fn dump_log_to(fd: isize) {
 /// does not mention this at all" and "it mentions it 4000 times" are
 /// distinguishable answers.
 fn ccb_grep(tty: isize, pat: &[u8]) {
-    unsafe {
+    {
         if pat.is_empty() {
             write_fd(tty, b"usage: ccbgrep <pattern>\n");
             return;
@@ -9493,14 +11059,14 @@ fn ccb_grep(tty: isize, pat: &[u8]) {
                 }
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         // Trailing partial line still counts.
         if llen > 0 && has_bytes(&line[..llen], pat) {
             matches += 1;
             if shown < 60 && tty_writable(tty, 200) {
                 write_fd(tty, &line[..llen]);
                 write_fd(tty, b"\n");
-                shown += 1;
+                let _ = shown;
             }
         }
         write_fd(tty, b"bytes=");
@@ -9514,7 +11080,7 @@ fn ccb_grep(tty: isize, pat: &[u8]) {
 }
 
 /// Print an unsigned decimal to `fd`. PID 1 has no allocator, so no formatting.
-unsafe fn write_dec(fd: isize, mut v: u64) {
+fn write_dec(fd: isize, mut v: u64) {
     if v == 0 {
         write_fd(fd, b"0");
         return;
@@ -9612,7 +11178,7 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
                                 break;
                             }
                         }
-                        sys3(SYS_CLOSE, fd as usize, 0, 0);
+                        close_fd(fd);
                         if total > 0 {
                             if b[0] != b'\n' && total < 8192 {
                                 write_fd(tty, b"\n");
@@ -9640,12 +11206,15 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
                     write_fd(tty, b"usage: ls /path\n");
                 }
             }
+        } else if starts_with(cmd, b"dmesg ") {
+            // Before the bare `dmesg` match: `cmd_is` treats the space as the
+            // end of the word, so the bare match would swallow the filter and
+            // always search for `ccci`.
+            ring_grep(tty, &[console_arg(cmd)], 200);
         } else if cmd_is(cmd, b"dmesg") {
             // The whole ring, filtered. `ccci` is the default because that is
             // the subsystem whose boot-time decision cannot be re-queried.
             ring_grep(tty, &[&b"ccci"[..]], 120);
-        } else if starts_with(cmd, b"dmesg ") {
-            ring_grep(tty, &[console_arg(cmd)], 200);
         } else if cmd_is(cmd, b"ps") {
             // Word match, not substring. `has_bytes(cmd, b"ps")` was here and it
             // swallowed every command containing those two letters anywhere --
@@ -9739,7 +11308,7 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             let text = core::str::from_utf8(&name[..nl]).unwrap_or("");
             let as_num = parse_num(&name[..nl]);
             if let Some(pid) = as_num {
-                let r = unsafe { sys3(SYS_KILL, pid as usize, SIGKILL, 0) };
+                let r = { kill_pid((pid) as i32, SIGKILL) };
                 if r >= 0 {
                     write_fd(tty, b"killed\n");
                 } else {
@@ -9792,9 +11361,9 @@ fn handle_console(cmd: &[u8], tty: isize, out: isize, log: isize) {
             // and pull the cable. `idle off` undoes it without a reflash.
             let word = console_arg(cmd);
             if word == b"auto" {
-                unsafe {
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_DISABLED) as usize, 0);
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_OFF_PERSIST) as usize, 0);
+                {
+                    unlink_path(IDLE_DISABLED);
+                    unlink_path(IDLE_OFF_PERSIST);
                 }
                 if write_file_create(IDLE_AUTO, b"1\n") {
                     write_str(WAKE_UNLOCK, "vx-init\n");
@@ -9835,13 +11404,56 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 } else {
                     write_fd(tty, b"idle: cannot create /tmp/idle_auto\n");
                 }
+            } else if word == b"mode mem" {
+                let _ = write_file_create(IDLE_MEM, b"1\n");
+                mkdir(b"/mnt/vendor/nvdata\0");
+                mkdir(b"/mnt/vendor/nvdata/vortex\0");
+                if write_file_create(IDLE_MEM_PERSIST, b"1\n") {
+                    write_fd(tty, b"suspend mode: mem (kept across reboots)\n");
+                } else {
+                    write_fd(tty, b"suspend mode: mem (this boot only)\n");
+                }
+            } else if word == b"mode freeze" {
+                {
+                    unlink_path(IDLE_MEM);
+                    unlink_path(IDLE_MEM_ONCE);
+                    unlink_path(IDLE_MEM_PERSIST);
+                }
+                write_fd(tty, b"suspend mode: freeze\n");
+            } else if word == b"mem" || starts_with(word, b"mem ") {
+                let mut rest = if word.len() > 3 { &word[3..] } else { b"" };
+                while !rest.is_empty() && (rest[0] == b' ' || rest[0] == b'\t') {
+                    rest = &rest[1..];
+                }
+                let secs = if rest.is_empty() { 20 } else { parse_num(rest).unwrap_or(20) };
+                if secs <= 0 {
+                    write_fd(tty, b"usage: idle mem <seconds>\n");
+                } else {
+                    {
+                        unlink_path(IDLE_DISABLED);
+                        unlink_path(IDLE_OFF_PERSIST);
+                    }
+                    let _ = write_file_create(IDLE_MEM_ONCE, b"1\n");
+                    let until = boot_ms() + (secs as i64) * 1000;
+                    let mut b = [0u8; 24];
+                    let n = fmt_u64(until.max(0) as u64, &mut b);
+                    b[n] = b'\n';
+                    if write_file_create(IDLE_UNTIL, &b[..n + 1]) {
+                        write_str(WAKE_UNLOCK, "vx-init\n");
+                        write_fd(tty, b"idle mem window open\n");
+                    } else {
+                        unlink_path(IDLE_MEM_ONCE);
+                        write_fd(tty, b"idle: cannot write /tmp/idle_until\n");
+                    }
+                }
             } else if word == b"off" {
-                unsafe {
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_AUTO) as usize, 0);
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_UNTIL) as usize, 0);
+                {
+                    unlink_path(IDLE_AUTO);
+                    unlink_path(IDLE_UNTIL);
+                    unlink_path(IDLE_MEM_ONCE);
                     // The persisted copy too, or the next reboot would silently
                     // re-arm the mode the user just turned off.
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_AUTO_PERSIST) as usize, 0);
+                    unlink_path(IDLE_AUTO_PERSIST);
                 }
                 write_file_create(IDLE_DISABLED, b"1\n");
                 mkdir(b"/mnt/vendor/nvdata\0");
@@ -9855,8 +11467,9 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             } else {
                 let secs = parse_num(word).unwrap_or(0);
                 if secs == 0 {
-                    unsafe {
-                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_UNTIL) as usize, 0);
+                    {
+                        unlink_path(IDLE_UNTIL);
+                        unlink_path(IDLE_MEM_ONCE);
                     }
                     // A file rather than a memory flag: the console runs in a
                     // child process and PID 1 is the one that decides whether to
@@ -9869,11 +11482,11 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                         write_fd(tty, b"idle: cannot create /tmp/idle_off\n");
                     }
                 } else {
-                    unsafe {
-                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_DISABLED) as usize, 0);
+                    {
+                        unlink_path(IDLE_DISABLED);
                         // A timed window is an explicit request to suspend, so
                         // it also clears a persisted `idle off`.
-                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_OFF_PERSIST) as usize, 0);
+                        unlink_path(IDLE_OFF_PERSIST);
                     }
                     let until = boot_ms() + (secs as i64) * 1000;
                     let mut b = [0u8; 24];
@@ -10154,16 +11767,16 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             let n = if name.len() < 120 { name.len() } else { 120 };
             let mut pb = [0u8; 121];
             pb[..n].copy_from_slice(&name[..n]);
-            if unsafe { !pa_fetch() } {
+            if !pa_fetch() {
                 write_fd(tty, b"no property area\n");
             } else {
-                match unsafe { pa_lookup(&pb[..n], None) } {
+                match { pa_lookup(&pb[..n], None) } {
                     None => {
                         write_fd(tty, &pb[..n]);
                         write_fd(tty, b": not in the trie\n");
                     }
                     Some(info) => {
-                        let serial = unsafe { pa_rd32(info) };
+                        let serial = { pa_rd32(info) };
                         write_fd(tty, &pb[..n]);
                         write_fd(tty, b" info=");
                         put_hex64(tty, info as u64);
@@ -10190,13 +11803,14 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             let n = if name.len() < 120 { name.len() } else { 120 };
             let mut pb = [0u8; 121];
             pb[..n].copy_from_slice(&name[..n]);
-            if unsafe { !pa_fetch() } {
+            if !pa_fetch() {
                 write_fd(tty, b"no property area\n");
             } else {
-                let v = unsafe { prop_get(&pb[..n]) };
+                let mut vb = [0u8; PROP_VALUE_MAX];
+                let vn = prop_get_copy(&pb[..n], &mut vb);
                 write_fd(tty, &pb[..n]);
                 write_fd(tty, b" = [");
-                write_fd(tty, v);
+                write_fd(tty, &vb[..vn]);
                 write_fd(tty, b"]\n");
             }
         } else if starts_with(cmd, b"propw ") {
@@ -10234,7 +11848,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             if !pa_fetch() {
                 write_fd(tty, b"area: /dev/__properties__ missing or short\n");
             } else {
-                let used = unsafe { pa_rd32(0) };
+                let used = { pa_rd32(0) };
                 let mut ub = [0u8; 24];
                 let un = fmt_u64(used as u64, &mut ub);
                 let mut cb = [0u8; 24];
@@ -10244,7 +11858,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 write_fd(tty, b"/");
                 write_fd(tty, &cb[..cn]);
                 write_fd(tty, b" bytes, magic ");
-                let magic = unsafe { pa_rd32(8) };
+                let magic = { pa_rd32(8) };
                 write_fd(tty, b"0x");
                 let mut k = 7i32;
                 while k >= 0 {
@@ -10253,7 +11867,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                     k -= 1;
                 }
                 write_fd(tty, b", version ");
-                let ver = unsafe { pa_rd32(12) };
+                let ver = { pa_rd32(12) };
                 write_fd(tty, b"0x");
                 let mut k = 7i32;
                 while k >= 0 {
@@ -10274,8 +11888,8 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 write_fd(tty, b"usage: propset <name> <value>\n");
             } else {
                 // Start from what is on disk so the other keys survive the rewrite.
-                unsafe { pa_fetch() };
-                let ok = unsafe { prop_put(name, value) && pa_publish() };
+                { pa_fetch() };
+                let ok = { prop_put(name, value) && pa_publish() };
                 write_fd(tty, if ok { b"prop set\n" } else { b"prop set FAILED\n" });
             }
         } else if cmd_is(cmd, b"charge") || cmd_is(cmd, b"charge show")
@@ -10408,13 +12022,13 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             // thing under test, and v246 showed that running it inside PID 1 is a
             // single point of failure -- the console went silent for good. A child
             // that hangs leaves PID 1 answering commands.
-            let mut nm = name;
+            let nm = name;
             let pid = fork_child(move || {
                 // 20 s alarm: every wait inside ra_stage is bounded, so reaching this
                 // means something blocked in a way this code cannot see. Default
                 // SIGALRM action is termination, which is exactly what a child -- and
                 // only a child -- should do here.
-                unsafe { sys3(27 /* SYS_ALARM */, 20, 0, 0) };
+                { sys3(27 /* SYS_ALARM */, 20, 0, 0) };
                 ra_trace(tty, log, b"ra: child\n");
                 if !ra_stage(tty, log, &nm[..nl]) {
                     return;
@@ -10462,15 +12076,15 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
         } else if cmd_is(cmd, b"net6") {
             // Where would a SIP packet actually go? Reads the kernel's own answer
             // instead of inferring it from a connect() result. See net6_report.
-            unsafe { net6_report(tty, log) };
+            { net6_report(tty, log) };
         } else if starts_with(cmd, b"ping6 ") {
             // Does the IMS bearer carry traffic at all? `pcs` cannot answer that;
             // its control ports time out too, and a closed port returns RST.
-            unsafe { ping6(tty, log, console_arg(cmd)) };
+            { ping6(tty, log, console_arg(cmd)) };
         } else if cmd_is(cmd, b"pcs") {
             // `v6`'s echo=0 is not a verdict: carrier P-CSCFs drop ICMPv6. This
             // asks the question SIP asks, a TCP handshake on 5060/5061.
-            unsafe { pcs_probe(tty, log) };
+            { pcs_probe(tty, log) };
         } else if cmd_is(cmd, b"tls") {
             // Is the signalling port a TLS listener rather than plaintext SIP?
             // A TLS server waits for a ClientHello and silently drops anything
@@ -10478,11 +12092,11 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             // nine bytes of garbage. v304's control probe proved the handshake
             // is real, so the silence has to be explained by what the listener
             // expects, not by reachability.
-            unsafe { tls_hello_probe(tty, log) };
+            { tls_hello_probe(tty, log) };
         } else if cmd_is(cmd, b"raw") {
             // One malformed request, to tell "this port does not parse plaintext
             // SIP" apart from "it parsed ours and dropped it". See sip_raw.
-            unsafe { sip_raw(tty, log) };
+            { sip_raw(tty, log) };
         } else if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") || starts_with(cmd, b"reg6 ") {
             // The first SIP the carrier sees from this OS: an unauthenticated
             // REGISTER, whose 401 names the AKA challenge and the realm. See
@@ -10491,9 +12105,9 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             // Plain `reg` walks the whole offered anchor list; `reg6 <addr>`
             // targets one. See sip_register_all.
             if cmd_is(cmd, b"reg") || starts_with(cmd, b"reg ") {
-                unsafe { sip_register_all(tty, log) };
+                { sip_register_all(tty, log) };
             } else {
-                unsafe { sip_register(tty, log, cmd) };
+                { sip_register(tty, log, cmd) };
             }
         } else if cmd_is(cmd, b"dispoff") || cmd_is(cmd, b"dispon") {
             // Test the display power pair on its own, with no suspend involved.
@@ -10597,9 +12211,9 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 // Clearing it here rather than refusing makes one dead call cost a
                 // command instead of a reboot -- refusing on a stale file is how the
                 // whole modem looked unreachable while nothing was on the line.
-                unsafe {
+                {
                     if exists(CALL_ACTIVE) {
-                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+                        unlink_path(CALL_ACTIVE);
                     }
                 }
                 at_send(tty, log, console_arg(cmd));
@@ -10634,9 +12248,9 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             write_fd(tty, b", desired=");
             put_dec(tty, exists_noopen(RILD_DESIRED) as i32);
             write_fd(tty, b" restarts=");
-            put_dec(tty, unsafe { RILD_RESTARTS } as i32);
+            put_dec(tty, { RILD_RESTARTS.load(Ordering::Relaxed) } as i32);
             write_fd(tty, b" gave_up=");
-            put_dec(tty, unsafe { RILD_GAVE_UP } as i32);
+            put_dec(tty, { RILD_GAVE_UP.load(Ordering::Relaxed) } as i32);
             write_fd(tty, b" atci1=");
             write_fd(tty, if exists_noopen(MUX_AT) { b"present" } else { b"MISSING" });
             write_fd(tty, b" owns_at=");
@@ -10655,8 +12269,8 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             }
         } else if cmd_is(cmd, b"pdnkeep") {
             // Put the keeper back without rebooting (it only starts with the boot).
-            unsafe {
-                sys3(SYS_UNLINKAT, AT_FDCWD, PDN_OFF.as_ptr() as usize, 0);
+            {
+                unlink_path(PDN_OFF);
             }
             write_fd(tty, b"pdn-off cleared; restart to run the keeper again\n");
         } else if starts_with(cmd, b"rildoff") {
@@ -10668,8 +12282,8 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 write_fd(tty, b"rildoff: cannot write /tmp/rild-off\n");
             }
         } else if starts_with(cmd, b"rildon") {
-            unsafe {
-                sys3(SYS_UNLINKAT, AT_FDCWD, RILD_OFF.as_ptr() as usize, 0);
+            {
+                unlink_path(RILD_OFF);
             }
             write_file_create(b"/tmp/rild-force\0", b"1\n");
             write_fd(tty, b"rildon: supervisor armed, rild will start\n");
@@ -10718,7 +12332,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             let child = fork_child(move || {
                 // See spawn_early_mux: do not unlink before the parent has
                 // recorded our pid, or its write resurrects a dead claim.
-                let me = unsafe { sys3(SYS_GETPID, 0, 0, 0) } as i64;
+                let me = { getpid() } as i64;
                 let mut waited = 0i64;
                 while waited < 1_000 && read_int(MUX_HOLD, -1) != me {
                     sleep_ms(20);
@@ -10727,14 +12341,14 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 // Child: attempt, then hand the port back if it produced nothing.
                 start_mux(-1, log);
                 if !mux_channels_up() {
-                    let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0);
+                    let _ = unlink_path(MUX_HOLD);
                 }
             });
             if child >= 0 {
                 let _ = write_num_file(MUX_HOLD, child as i64);
                 write_fd(tty, b"mux starting; check `ls /dev/radio` in ~1 min\n");
             } else {
-                let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0);
+                let _ = unlink_path(MUX_HOLD);
                 write_fd(tty, b"mux: cannot fork\n");
             }
         } else if starts_with(cmd, b"eind") {
@@ -10945,7 +12559,7 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
                 let dev = ((major as usize) << 8)
                     | (minor as usize & 0xff)
                     | ((minor as usize & 0xfff00) << 12);
-                let rc = unsafe { sys3(SYS_MKNOD, path.as_ptr() as usize, typ | 0o666, dev) };
+                let rc = { mknod_path(path, typ | 0o666, dev) };
                 if rc == 0 {
                     write_fd(tty, b"mknod: ok\n");
                 } else {
@@ -11026,10 +12640,89 @@ boot, so only a key, a call or the cable will wake it. `idle off` disarms.\n",
             // Which power supplies exist decides whether the capacity reading is
             // wrong or simply being taken from a node this device does not have.
             dump_dir(tty, tty, b"/sys/class/power_supply\0", "power supplies");
+        } else if cmd_is(cmd, b"accel") {
+            accel_probe(tty);
+        } else if cmd_is(cmd, b"usb") {
+            let mut pos = 3usize;
+            let sub = next_word(cmd, &mut pos);
+            if sub == b"on" {
+                let _ = usb_storage_set(tty, log, true);
+            } else if sub == b"off" {
+                let _ = usb_storage_set(tty, log, false);
+            } else {
+                write_fd(tty, b"usage: usb on|off\n");
+            }
+        } else if cmd_is(cmd, b"cam") {
+            let mut pos = 3usize;
+            let sub = next_word(cmd, &mut pos);
+            if sub == b"capture" {
+                let m = next_word(cmd, &mut pos);
+                let mode = if !m.is_empty() && (m[0] == b'a' || m[0] == b'A') {
+                    0u32
+                } else {
+                    1u32
+                };
+                cam_capture_mode(tty, mode);
+            } else if sub == b"fps" {
+                let m = next_word(cmd, &mut pos);
+                cam_fps_mode(tty, m);
+            } else if sub == b"regs" {
+                cam_regs(tty);
+            } else if sub == b"mode" {
+                let m = next_word(cmd, &mut pos);
+                cam_mode_cmd(tty, m);
+            } else if sub == b"test" {
+                let ws = next_word(cmd, &mut pos);
+                let hs = next_word(cmd, &mut pos);
+                let ss = next_word(cmd, &mut pos);
+                match (parse_num(ws), parse_num(hs), parse_num(ss)) {
+                    (Some(w), Some(h), Some(s)) => {
+                        let mut regs = [(0u32, 0u32); 16];
+                        let mut n = 0usize;
+                        loop {
+                            let tok = next_word(cmd, &mut pos);
+                            if tok.is_empty() || n >= regs.len() {
+                                break;
+                            }
+                            let mut eq = 0usize;
+                            while eq < tok.len() && tok[eq] != b'=' {
+                                eq += 1;
+                            }
+                            if eq > 0 && eq + 1 < tok.len() {
+                                if let (Some(addr), Some(val)) =
+                                    (parse_num(&tok[..eq]), parse_num(&tok[eq + 1..]))
+                                {
+                                    regs[n] = (addr as u32, val as u32);
+                                    n += 1;
+                                }
+                            }
+                        }
+                        cam_fps_test(tty, CAM_SCENARIO_CAPTURE, w as u32, h as u32, s as u32, &regs[..n]);
+                    }
+                    _ => {
+                        write_fd(tty, b"cam: usage: cam test <w> <h> <secs> [addr=val ...]\n");
+                    }
+                }
+            } else {
+                cam_probe(tty);
+            }
+        } else if cmd_is(cmd, b"capture") {
+            let mut mode_arg = 7usize;
+            while mode_arg < cmd.len() && (cmd[mode_arg] == b' ' || cmd[mode_arg] == b'\t') {
+                mode_arg += 1;
+            }
+            let mode = if mode_arg < cmd.len()
+                && (cmd[mode_arg] == b'a' || cmd[mode_arg] == b'A')
+            {
+                0u32
+            } else {
+                1u32
+            };
+            cam_capture_mode(tty, mode);
         } else if cmd_is(cmd, b"help") || cmd_is(cmd, b"?") {
             write_fd(
                 tty,
-                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>|auto|off, power, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, snd <close|open|ring>, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], ping6 <addr> [count], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], dispoff, dispon, fb (fastboot), reboot, help\n",
+                b"commands: log, stat, ps, cat <path>, tail <path>, ptytest [uid] [path], hex <path> [off] [len], dump <path> [off] [len], strings <path> [off] [len], grep <pat> <path>, w <path> <val>, prop <name>, propw <name> <val>, props, idle <secs>|auto|off, power, ls <path>, run <path> [args], bg <path> [args], mkdir <path>, mknod <path> <maj> <min> [c|b], cp <src> <dst>, mount <dev> <dir> [fstype], at <cmd>, atwatch <secs> [at cmd], call <number>, sms <number> <text>, sms list, sms unread, snd <close|open|ring>, mdboot, mdreset, mdlog, mddiag, fsdwatch [secs], ping6 <addr> [count], crash <path>, trace <path>, attach <pid> [stops] [bootdelay_ms], charge [show|stock], selinux, lms, eind [secs], dispoff, dispon, accel, cam [capture [a|b]|fps [quality|smooth]|regs|mode [quality|smooth]|test <w> <h> <secs> [addr=val...]], capture [a|b], fb (fastboot), reboot, help\n",
             );
         }
     }
@@ -11059,11 +12752,10 @@ fn cmd_is(cmd: &[u8], word: &[u8]) -> bool {
 /// happened once and cost a battery pull to recover from. Polling first turns
 /// "blocked forever" into "send what fits, stop, and let the host ask for more".
 fn tty_writable(fd: isize, ms: i32) -> bool {
-    unsafe {
+    {
         // struct pollfd is { int fd; short events; short revents; }, 8 bytes.
         // events == POLLOUT == 4 lands in the low half of the second word.
-        let mut pfd: [i32; 2] = [fd as i32, 4];
-        let r = sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, ms as usize);
+                let r = poll_one(fd, 4, ms as i32).0;
         r > 0
     }
 }
@@ -11076,14 +12768,14 @@ fn tty_writable(fd: isize, ms: i32) -> bool {
 /// walks the file with increasing offsets and glues the pieces back together,
 /// instead of one write that could stall the console for a minute.
 fn dump_file(tty: isize, path: &[u8], off: u64, len: usize) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             write_fd(tty, b"dump: cannot open\n");
             return;
         }
         if off > 0 {
-            sys3(SYS_LSEEK, fd as usize, off as usize, 0);
+            lseek_fd(fd, off as isize, 0);
         }
         write_fd(tty, b"--- begin ");
         write_fd(tty, &path[..path.len() - 1]);
@@ -11117,7 +12809,7 @@ fn dump_file(tty: isize, path: &[u8], off: u64, len: usize) {
             }
             guard += 1;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         write_fd(tty, b"\n--- end ");
         write_fd(tty, &path[..path.len() - 1]);
         write_fd(tty, b" ");
@@ -11133,14 +12825,14 @@ fn dump_file(tty: isize, path: &[u8], off: u64, len: usize) {
 /// long enough to be a message, with the absolute offset so a hit can be dumped
 /// in full afterwards. Capped, because a DDR region can be megabytes of noise.
 fn strings_file(tty: isize, path: &[u8], off: u64, len: usize) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             write_fd(tty, b"strings: cannot open\n");
             return;
         }
         if off > 0 {
-            sys3(SYS_LSEEK, fd as usize, off as usize, 0);
+            lseek_fd(fd, off as isize, 0);
         }
         let mut buf = [0u8; 2048];
         let mut line = [0u8; 120];
@@ -11191,7 +12883,7 @@ fn strings_file(tty: isize, path: &[u8], off: u64, len: usize) {
             write_fd(tty, b"\n");
             hits += 1;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         write_fd(tty, b"strings: ");
         put_dec(tty, hits as i32);
         write_fd(tty, b" runs\n");
@@ -11199,7 +12891,7 @@ fn strings_file(tty: isize, path: &[u8], off: u64, len: usize) {
 }
 
 /// Print the last `want` bytes of a file or character device.
-fn tail_file(tty: isize, path: &[u8], want: usize) {    unsafe {
+fn tail_file(tty: isize, path: &[u8], want: usize) {    {
         let fd = open(path, O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             write_fd(tty, b"tail: cannot open\n");
@@ -11224,7 +12916,7 @@ fn tail_file(tty: isize, path: &[u8], want: usize) {    unsafe {
             }
             guard += 1;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
 
         // Assemble the tail in order, then hand it over in few writes. Writing
         // byte by byte costs a syscall per character, and 3 KB over a 115200
@@ -11286,8 +12978,11 @@ fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
         resume_display_after_nap();
         return -1;
     }
-    let rc = write_bytes(SUSPEND_STATE, b"freeze\n");
+    write_str(WAKE_UNLOCK, "vx-init\n");
+    let state: &[u8] = if use_mem_suspend() { b"mem\n" } else { b"freeze\n" };
+    let rc = write_bytes(SUSPEND_STATE, state);
     let after = rtc_epoch();
+    write_str(WAKE_LOCK, "vx-init\n");
     // POWERON runs primary_display_resume(). The kernel's own display resume is
     // a no-op, so skipping this leaves the panel wedged: grey glass, and the
     // console stops answering even though the USB port stays enumerated.
@@ -11302,7 +12997,7 @@ fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
     // stalled device-suspend is 6 % of standby spent awake at >100 mA. Report
     // it rather than let a silently slow path look like a cheap one.
     if disp_ms > 500 {
-        unsafe {
+        {
             say_num(out, log, "vortex-init: display power-down took ", disp_ms as i32);
             say(out, log, " ms before the nap\n");
         }
@@ -11316,7 +13011,7 @@ fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
     // One line, so a nap that resumed without a display is visible in the log
     // rather than being inferred from a frozen screen.
     if !disp || !back {
-        unsafe {
+        {
             say(
                 out,
                 log,
@@ -11346,14 +13041,14 @@ fn suspend_for(secs: i64, out: isize, log: isize) -> i64 {
 /// a restore that does not finish leaves the cleared page, and the caller has
 /// to see that failure.
 fn display_power(on: bool) -> bool {
-    let fd = unsafe { open(b"/dev/graphics/fb0\0", O_RDWR, 0) };
+    let fd = { open(b"/dev/graphics/fb0\0", O_RDWR, 0) };
     if fd < 0 {
         return false;
     }
     let cmd = if on { MTKFB_POWERON } else { MTKFB_POWEROFF };
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, cmd, 0) };
+    let r = ioctl_noarg(fd, cmd);
     let aimed = if on && r >= 0 { aim_scanout(fd) } else { true };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     r >= 0 && aimed
 }
 
@@ -11417,8 +13112,12 @@ fn aim_scanout(fd: isize) -> bool {
 /// triggers. If this power-on lands after that draw, the new generation makes
 /// the UI rebuild once more, so the cleared page is not the last frame.
 fn resume_display_after_nap() -> bool {
-    let on = display_power(true);
     let dark = !exists(AWAKE_FILE);
+    if dark && cable_present() == Some(false) {
+        publish_panel_mark(true);
+        return true;
+    }
+    let on = display_power(true);
     if dark {
         // Park only after the resume power-on. A dark scanout is the awake
         // drain this park removes: the LED is already off, and the engine
@@ -11431,9 +13130,9 @@ fn resume_display_after_nap() -> bool {
 
 /// Tell the UI which nap resume this is, and whether the panel was parked.
 fn publish_panel_mark(down: bool) {
-    let gen = unsafe {
-        PANEL_GEN = PANEL_GEN.wrapping_add(1);
-        PANEL_GEN
+    let gen = {
+        PANEL_GEN.store(PANEL_GEN.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+        PANEL_GEN.load(Ordering::Relaxed)
     };
     let mut buf = [0u8; 24];
     let n = fmt_u64(gen as u64, &mut buf);
@@ -11503,7 +13202,7 @@ fn parse_num(s: &[u8]) -> Option<u64> {
 }
 
 /// Print a decimal to the console and the shared log, which are different fds.
-unsafe fn put_dec_both(tty: isize, log: isize, v: i32) {
+fn put_dec_both(tty: isize, log: isize, v: i32) {
     put_dec(tty, v);
     if log != tty {
         put_dec(log, v);
@@ -11524,21 +13223,15 @@ unsafe fn put_dec_both(tty: isize, log: isize, v: i32) {
 /// and "this uid may not open it" both collapse into a single canned line, and
 /// they call for completely different fixes.
 fn pty_probe(tty: isize, log: isize, path: &[u8], want_uid: isize) {
-    unsafe {
+    {
         out2(tty, log, b"--- ptytest ");
         out2(tty, log, &path[..path.len().saturating_sub(1)]);
         out2(tty, log, b" ---\n");
         out2(tty, log, b"  me     uid ");
-        put_dec_both(tty, log, sys3(SYS_GETUID, 0, 0, 0) as i32);
+        put_dec_both(tty, log, unsafe { sys3(SYS_GETUID, 0, 0, 0) } as i32);
 
         let mut link = [0u8; 96];
-        let n = sys4(
-            SYS_READLINKAT,
-            AT_FDCWD,
-            path.as_ptr() as usize,
-            link.as_mut_ptr() as usize,
-            link.len(),
-        );
+        let n = readlink_path(path, &mut link);
         out2(tty, log, b"  link   ");
         if n > 0 {
             out2(tty, log, &link[..n as usize]);
@@ -11602,22 +13295,22 @@ fn pty_probe(tty: isize, log: isize, path: &[u8], want_uid: isize) {
         let uid = if want_uid >= 0 { want_uid } else { rild_uid };
 
         let mut pfds = [-1isize; 2];
-        if sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, 0, 0) < 0 {
+        if unsafe { sys3(SYS_PIPE2, pfds.as_mut_ptr() as usize, 0, 0) } < 0 {
             out2(tty, log, b"  pipe failed\n");
             return;
         }
-        let child = sys3(SYS_FORK, 0, 0, 0);
+        let child = fork_proc();
         if child == 0 {
-            sys3(SYS_CLOSE, pfds[0] as usize, 0, 0);
+            close_fd(pfds[0]);
             // uid 0 means "as init", which is what rild gets when started by
             // init -- the child simply stays root.
             if uid > 0 {
-                sys3(SYS_SETUID, uid as usize, 0, 0);
+                unsafe { sys3(SYS_SETUID, uid as usize, 0, 0) };
             }
             for (_label, flags) in attempts.iter() {
                 let fd = open(path, *flags, 0);
                 let e: u8 = if fd >= 0 {
-                    sys3(SYS_CLOSE, fd as usize, 0, 0);
+                    close_fd(fd);
                     0
                 } else {
                     let v = (-fd) as i32;
@@ -11627,11 +13320,11 @@ fn pty_probe(tty: isize, log: isize, path: &[u8], want_uid: isize) {
                         v as u8
                     }
                 };
-                sys3(SYS_WRITE, pfds[1] as usize, &e as *const u8 as usize, 1);
+                unsafe { sys3(SYS_WRITE, pfds[1] as usize, &e as *const u8 as usize, 1) };
             }
-            sys3(SYS_EXIT, 0, 0, 0);
+            exit_proc(0);
         }
-        sys3(SYS_CLOSE, pfds[1] as usize, 0, 0);
+        close_fd(pfds[1]);
         let mut got = [0u8; 6];
         let mut k = 0usize;
         let mut idle = 0usize;
@@ -11645,12 +13338,12 @@ fn pty_probe(tty: isize, log: isize, path: &[u8], want_uid: isize) {
                 idle += 1;
             }
         }
-        sys3(SYS_CLOSE, pfds[0] as usize, 0, 0);
+        close_fd(pfds[0]);
         if k < got.len() {
-            sys3(SYS_KILL, child as usize, 9, 0);
+            kill_pid((child) as i32, 9);
         }
         let mut st4 = [0i32; 1];
-        sys4(SYS_WAIT4, child as usize, st4.as_mut_ptr() as usize, 0, 0);
+        unsafe { sys4(SYS_WAIT4, child as usize, st4.as_mut_ptr() as usize, 0, 0) };
         out2(tty, log, b"  child uid ");
         put_dec_both(tty, log, if uid > 0 { uid as i32 } else { 0 });
         out2(tty, log, b":\n");
@@ -11676,7 +13369,7 @@ fn pty_probe(tty: isize, log: isize, path: &[u8], want_uid: isize) {
 /// Print two hex digits for one byte.
 fn put_byte(tty: isize, b: u8) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    unsafe {
+    {
         write_fd(tty, &HEX[(b >> 4) as usize..(b >> 4) as usize + 1]);
         write_fd(tty, &HEX[(b & 0xf) as usize..(b & 0xf) as usize + 1]);
     }
@@ -11689,13 +13382,13 @@ fn put_byte(tty: isize, b: u8) {
 /// thing that matters. Here a failed seek falls back to reading forward and
 /// discarding, which those ports do support.
 fn hex_peek(tty: isize, path: &[u8], off: usize, len: usize) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             write_fd(tty, b"    <cannot open>\n");
             return;
         }
-        if sys4(SYS_LSEEK, fd as usize, off as usize, 0, 0) < 0 {
+        if lseek_fd(fd, (off as usize) as isize, 0) < 0 {
             let mut skip = off;
             let mut junk = [0u8; 256];
             while skip > 0 {
@@ -11717,7 +13410,7 @@ fn hex_peek(tty: isize, path: &[u8], off: usize, len: usize) {
             }
             got += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if got == 0 {
             write_fd(tty, b"    <no data>\n");
             return;
@@ -11749,7 +13442,7 @@ fn hex_peek(tty: isize, path: &[u8], off: usize, len: usize) {
 /// one: identical ranges means the modem never wrote, shifted ranges means it did.
 fn ccb_scan(tty: isize) {
     const CHUNK: usize = 65536;
-    unsafe {
+    {
         let fd = open(b"/proc/vx_ccb\0", O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             write_fd(tty, b"  ccb: cannot open\n");
@@ -11793,7 +13486,7 @@ fn ccb_scan(tty: isize) {
             write_fd(tty, b"\n");
             runs += 1;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         write_fd(tty, b"  ccb: ");
         put_dec(tty, runs as i32);
         write_fd(tty, b" non-zero ranges, ");
@@ -11810,7 +13503,7 @@ fn ccb_scan(tty: isize) {
 /// CCB ring headers contain (zero guard bands would explain an assert inside the
 /// modem's own shared-memory block manager).
 fn md_diag(tty: isize, log: isize) {
-    unsafe {
+    {
         out2(tty, log, b"--- mddiag ---\n");
         write_fd(tty, b"fsm: ");
         dump_file(tty, b"/sys/kernel/ccci/boot\0", 0, 200);
@@ -11836,15 +13529,15 @@ fn md_diag(tty: isize, log: isize) {
 }
 
 fn hex_file(tty: isize, path: &[u8], off: u64, len: usize) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY, 0);
         if fd < 0 {
             write_fd(tty, b"hex: cannot open\n");
             return;
         }
-        if sys4(SYS_LSEEK, fd as usize, off as usize, 0, 0) < 0 {
+        if lseek_fd(fd, (off as usize) as isize, 0) < 0 {
             write_fd(tty, b"hex: seek failed\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
             return;
         }
         let mut want = len;
@@ -11860,7 +13553,7 @@ fn hex_file(tty: isize, path: &[u8], off: u64, len: usize) {
             }
             got += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
 
         let mut line = [0u8; 80];
         let mut i = 0usize;
@@ -11960,7 +13653,7 @@ const PTRACE_KILL: usize = 8;
 ///
 /// Flushes the pending line first: this writes through `write_fd`, and a fragment
 /// still in the line buffer would otherwise appear after it.
-unsafe fn out2(a: isize, b: isize, s: &[u8]) {
+fn out2(a: isize, b: isize, s: &[u8]) {
     line_flush();
     if a >= 0 {
         write_fd(a, s);
@@ -11977,7 +13670,7 @@ fn put_hex64(fd: isize, v: u64) {
         return;
     }
     // Direct writes below; see put_dec.
-    unsafe { line_flush() };
+    { line_flush() };
     let mut b = [0u8; 16];
     let mut n = 0usize;
     let mut x = v;
@@ -11992,13 +13685,13 @@ fn put_hex64(fd: isize, v: u64) {
     }
     while n > 0 {
         n -= 1;
-        unsafe {
+        {
             write_fd(fd, &b[n..n + 1]);
         }
     }
 }
 
-unsafe fn put_dec(fd: isize, v: i32) {
+fn put_dec(fd: isize, v: i32) {
     if fd < 0 {
         return;
     }
@@ -12081,7 +13774,7 @@ fn syscall_path_arg(n: usize) -> Option<usize> {
 /// 0xffffffff is indistinguishable from the error return through this path, which
 /// can cut a string short; for paths that never contains four 0xff bytes, so the
 /// practical effect is a truncated name rather than a wrong one.
-unsafe fn peek_str(pid: i32, addr: u32, buf: &mut [u8]) -> usize {
+fn peek_str(pid: i32, addr: u32, buf: &mut [u8]) -> usize {
     let mut n = 0usize;
     if addr == 0 {
         return 0;
@@ -12090,7 +13783,7 @@ unsafe fn peek_str(pid: i32, addr: u32, buf: &mut [u8]) -> usize {
     let mut a = start;
     let mut first = true;
     while n < buf.len() && a > 3 {
-        let w = sys4(SYS_PTRACE, PTRACE_PEEKDATA, pid as usize, a as usize, 0);
+        let w = unsafe { sys4(SYS_PTRACE, PTRACE_PEEKDATA, pid as usize, a as usize, 0) };
         if w < 0 {
             break;
         }
@@ -12113,7 +13806,7 @@ unsafe fn peek_str(pid: i32, addr: u32, buf: &mut [u8]) -> usize {
 
 
 fn put_hex(a: isize, b: isize, v: u32) {
-    unsafe {
+    {
         let mut h = [b'0'; 10];
         h[0] = b'0';
         h[1] = b'x';
@@ -12134,13 +13827,13 @@ fn put_hex(a: isize, b: isize, v: u32) {
 
 /// `crash <path>`: run a binary under ptrace and describe the first fatal signal.
 fn crash_run(tty: isize, log: isize, path: &[u8]) {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             // The tracer must be the parent, so the child asks for tracing and
             // then execs; the exec itself delivers a SIGTRAP the parent gets to
             // see, which is what proves the image loaded before the fault.
-            sys4(SYS_PTRACE, PTRACE_TRACEME, 0, 0, 0);
+            unsafe { sys4(SYS_PTRACE, PTRACE_TRACEME, 0, 0, 0) };
             let mut argv: [*const u8; 2] = [path.as_ptr(), core::ptr::null()];
             let mut envp: [*const u8; 4] = [
                 ENV_ROOT.as_ptr(),
@@ -12148,13 +13841,13 @@ fn crash_run(tty: isize, log: isize, path: &[u8]) {
                 ENV_LD.as_ptr(),
                 core::ptr::null(),
             ];
-            sys3(
+            unsafe { sys3(
                 SYS_EXECVE,
                 path.as_ptr() as usize,
                 argv.as_mut_ptr() as usize,
                 envp.as_mut_ptr() as usize,
-            );
-            sys3(SYS_EXIT, 127, 0, 0);
+            ) };
+            exit_proc(127);
         }
         if pid <= 0 {
             out2(tty, log, b"crash: fork failed\n");
@@ -12162,13 +13855,13 @@ fn crash_run(tty: isize, log: isize, path: &[u8]) {
         }
 
         let mut status = 0i32;
-        sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+        wait4_pid((pid) as i32, &mut status, 0);
 
         let mut stops = 0u32;
         while stops < 64 {
-            sys4(SYS_PTRACE, PTRACE_CONT, pid as usize, 0, 0);
+            unsafe { sys4(SYS_PTRACE, PTRACE_CONT, pid as usize, 0, 0) };
             status = 0;
-            let r = sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+            let r = wait4_pid((pid) as i32, &mut status, 0);
             if r != pid {
                 out2(tty, log, b"crash: lost the child\n");
                 return;
@@ -12187,11 +13880,11 @@ fn crash_run(tty: isize, log: isize, path: &[u8]) {
             }
             if sig == 5 || sig == 4 || sig == 7 || sig == 8 || sig == 11 || sig == 6 {
                 report_stop(tty, log, pid as i32, sig as i32);
-                sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0);
+                unsafe { sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0) };
                 return;
             }
         }
-        sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0);
+        unsafe { sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0) };
         out2(tty, log, b"crash: too many stops\n");
     }
 }
@@ -12203,10 +13896,10 @@ fn crash_run(tty: isize, log: isize, path: &[u8]) {
 /// what it was asking the kernel for in the twenty milliseconds before that, so
 /// "it segfaults" turns into "it wanted /dev/socket/rild and got ENOENT".
 fn trace_run(tty: isize, log: isize, path: &[u8]) {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
-            sys4(SYS_PTRACE, PTRACE_TRACEME, 0, 0, 0);
+            unsafe { sys4(SYS_PTRACE, PTRACE_TRACEME, 0, 0, 0) };
             let mut argv: [*const u8; 2] = [path.as_ptr(), core::ptr::null()];
             let mut envp: [*const u8; 4] = [
                 ENV_ROOT.as_ptr(),
@@ -12214,13 +13907,13 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
                 ENV_LD.as_ptr(),
                 core::ptr::null(),
             ];
-            sys3(
+            unsafe { sys3(
                 SYS_EXECVE,
                 path.as_ptr() as usize,
                 argv.as_mut_ptr() as usize,
                 envp.as_mut_ptr() as usize,
-            );
-            sys3(SYS_EXIT, 127, 0, 0);
+            ) };
+            exit_proc(127);
         }
         if pid <= 0 {
             out2(tty, log, b"trace: fork failed\n");
@@ -12228,7 +13921,7 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
         }
 
         let mut status = 0i32;
-        sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+        wait4_pid((pid) as i32, &mut status, 0);
 
         let mut regs = [0u32; 18];
         let mut in_call = false;
@@ -12236,12 +13929,12 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
         let mut stops = 0u32;
         let mut hidden = 0u32;
         let mut sname = [0u8; 96];
-        let mut ended = false;
+        let ended = false;
 
         while stops < 4000 && !ended {
-            sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0);
+            unsafe { sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0) };
             status = 0;
-            let r = sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+            let r = wait4_pid((pid) as i32, &mut status, 0);
             if r != pid {
                 break;
             }
@@ -12259,21 +13952,18 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
                 out2(tty, log, b"  [exited ");
                 put_dec(tty, code);
                 out2(tty, log, b"]\n");
-                ended = true;
                 break;
             }
             if !saw_stop {
                 out2(tty, log, b"  [killed by signal ");
                 put_dec(tty, status & 0x7f);
                 out2(tty, log, b"]\n");
-                ended = true;
                 break;
             }
             let sig = ((status as usize) >> 8) & 0xff;
             if sig == 11 || sig == 6 || sig == 7 || sig == 4 || sig == 8 {
                 report_stop(tty, log, pid as i32, sig as i32);
-                sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0);
-                ended = true;
+                unsafe { sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0) };
                 break;
             }
             // The trap delivered by execve itself is a signal stop, so it is
@@ -12288,13 +13978,13 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
                 continue;
             }
 
-            let got = sys4(
+            let got = unsafe { sys4(
                 SYS_PTRACE,
                 PTRACE_GETREGS,
                 pid as usize,
                 0,
                 regs.as_mut_ptr() as usize,
-            );
+            ) };
             if got != 0 {
                 continue;
             }
@@ -12347,7 +14037,7 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
             }
         }
 
-        sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0);
+        unsafe { sys4(SYS_PTRACE, PTRACE_KILL, pid as usize, 0, 0) };
         out2(tty, log, b"  [");
         let mut nbuf = [0u8; 12];
         let hn = fmt_u64(hidden as u64, &mut nbuf);
@@ -12377,16 +14067,13 @@ fn trace_run(tty: isize, log: isize, path: &[u8]) {
 /// Only path-carrying syscalls are printed. A full syscall trace at 115200 baud
 /// is thousands of lines a second and the useful four are invisible in it.
 fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: i64) {
-    unsafe {
+    {
         if bootdelay_ms > 0 {
-            let bpid = sys3(SYS_FORK, 0, 0, 0);
+            let bpid = fork_proc();
             if bpid == 0 {
                 sleep_ms(bootdelay_ms);
                 md_boot_ex(-1, log, 40_000, false, true);
-                sys3(SYS_EXIT, 0, 0, 0);
-                loop {
-                    sleep_ms(1000);
-                }
+                exit_proc(0);
             }
         }
         // A raw syscall returns -errno in r0, so the failure itself carries the
@@ -12394,10 +14081,9 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
         // nothing; EPERM (1), ESRCH (3) and EINVAL (22) point at three different
         // causes -- security policy, a dead pid, or a bad request -- and only the
         // number distinguishes them.
-        let mut attached = false;
-        let r = sys4(SYS_PTRACE, PTRACE_ATTACH, pid as usize, 0, 0);
+        let attached = false;
+        let r = unsafe { sys4(SYS_PTRACE, PTRACE_ATTACH, pid as usize, 0, 0) };
         if r == 0 {
-            attached = true;
         } else {
             out2(tty, log, b"attach: ATTACH failed errno=");
             if tty >= 0 {
@@ -12410,9 +14096,8 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
             // SEIZE is the modern form: it stops the tracee with a PTRACE_EVENT_STOP
             // instead of a SIGSTOP, so it works on processes whose signal handling
             // would swallow a synthetic stop.
-            let r2 = sys4(SYS_PTRACE, PTRACE_SEIZE, pid as usize, 0, 0);
+            let r2 = unsafe { sys4(SYS_PTRACE, PTRACE_SEIZE, pid as usize, 0, 0) };
             if r2 == 0 {
-                attached = true;
                 out2(tty, log, b"attach: SEIZE ok\n");
             } else {
                 out2(tty, log, b"attach: SEIZE failed errno=");
@@ -12427,9 +14112,9 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
                 return;
             }
         }
-        let mut status = 0i32;
+        let mut status;
         let mut regs = [0u32; 18];
-        let mut pending = false;
+        let mut pending;
         let mut sname = [0u8; 160];
         let mut shown = 0u32;
         let mut stops = 0u32;
@@ -12448,11 +14133,11 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
                 out2(tty, log, b"attach: stopping\n");
                 break;
             }
-            if sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0) < 0 {
+            if unsafe { sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0) } < 0 {
                 break;
             }
             status = 0;
-            let r = sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+            let r = wait4_pid((pid) as i32, &mut status, 0);
             if r != pid as isize {
                 break;
             }
@@ -12471,13 +14156,13 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
             if (status & 0xff) != 0x7f {
                 continue;
             }
-            if sys4(
+            if unsafe { sys4(
                 SYS_PTRACE,
                 PTRACE_GETREGS,
                 pid as usize,
                 0,
                 regs.as_mut_ptr() as usize,
-            ) != 0
+            ) } != 0
             {
                 continue;
             }
@@ -12500,22 +14185,22 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
             }
             if pending {
                 // The exit stop carries the result in r0.
-                if sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0) < 0 {
+                if unsafe { sys4(SYS_PTRACE, PTRACE_SYSCALL, pid as usize, 0, 0) } < 0 {
                     break;
                 }
                 status = 0;
-                let r = sys4(SYS_WAIT4, pid as usize, &mut status as *mut i32 as usize, 0, 0);
+                let r = wait4_pid((pid) as i32, &mut status, 0);
                 if r != pid as isize {
                     break;
                 }
                 stops += 1;
-                if sys4(
+                if unsafe { sys4(
                     SYS_PTRACE,
                     PTRACE_GETREGS,
                     pid as usize,
                     0,
                     regs.as_mut_ptr() as usize,
-                ) == 0
+                ) } == 0
                 {
                     if tty >= 0 {
                         put_dec(tty, regs[0] as i32);
@@ -12526,11 +14211,10 @@ fn attach_trace(tty: isize, log: isize, pid: i32, max_stops: u32, bootdelay_ms: 
                 }
                 out2(tty, log, b"\n");
                 shown += 1;
-                pending = false;
             }
         }
         // Leave the daemon running and untraced: this was an observation.
-        sys4(SYS_PTRACE, PTRACE_DETACH, pid as usize, 0, 0);
+        unsafe { sys4(SYS_PTRACE, PTRACE_DETACH, pid as usize, 0, 0) };
         out2(tty, log, b"attach: detached\n");
     }
 }
@@ -12578,11 +14262,13 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 // dynamically linked binary, so it cannot run here -- but the ioctls are just
 // numbers and this process is PID 1, so it can issue them itself.
 const CCCI_GET_MD_TYPE: usize = 0x8004431F;
+#[allow(dead_code)]
 const CCCI_GET_MD_STATE: usize = 0x80044301;
 const CCCI_SET_BOOT_DATA: usize = 0x4040432F;
 // _IO('C',10) exists in the header but is not the power-on this SoC uses; it
 // returns ENOTTY (25). Kept only so the log still records the attempt, because
 // the baseband is powered from md_cd_start's PMIC setting instead.
+#[allow(dead_code)]
 const CCCI_POWER_ON_MD: usize = 0x00004310;
 const CCCI_DO_START_MD: usize = 0x0000430D;
 // CCCI_IOC_MD_RESET is _IO(CCCI_IOC_MAGIC, 0) in ccci_core.h. An earlier value
@@ -12591,7 +14277,7 @@ const CCCI_DO_START_MD: usize = 0x0000430D;
 const CCCI_DO_MD_RST: usize = 0x00004300;
 
 /// Report one ioctl attempt: label, return value, and errno when it failed.
-unsafe fn ioctl_step(tty: isize, log: isize, label: &[u8], r: isize) {
+fn ioctl_step(tty: isize, log: isize, label: &[u8], r: isize) {
     out2(tty, log, b"  ");
     out2(tty, log, label);
     out2(tty, log, b" -> ");
@@ -12648,18 +14334,15 @@ fn md_state_now() -> i32 {
 /// still stuck at the deadline it is killed and the state is reported unknown.
 fn md_state_now_bounded(ms: i64) -> i32 {
     const PATH: &[u8] = b"/tmp/.md-state\0";
-    unsafe {
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(PATH) as usize, 0);
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let _ = unlink_path(PATH);
+        let pid = fork_proc();
         if pid == 0 {
             let s = md_state_now();
             if s >= 0 {
                 write_num_file(PATH, s as i64);
             }
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             return -1;
@@ -12684,10 +14367,10 @@ fn md_state_now_bounded(ms: i64) -> i32 {
         if got < 0 {
             // The state file never appeared: the reader is wedged inside the
             // kernel. Abandon it rather than take the console down with it.
-            sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+            kill_pid((pid) as i32, SIGKILL);
         }
         reap_nohang(pid);
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(PATH) as usize, 0);
+        let _ = unlink_path(PATH);
         got
     }
 }
@@ -12756,7 +14439,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
         b"/mnt/vendor/nvdata\0",
         b"ext4\0",
     );
-    unsafe {
+    {
         say(
             out,
             log,
@@ -12772,6 +14455,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
     }
     mkdir(b"/mnt/vendor/nvdata/md\0");
     mkdir(b"/mnt/vendor/nvdata/md3\0");
+    sync_settings_with_sd(out, log);
 
     // fsd's FS_Init creates one directory per drive under these, and fails with
     // errno=2 (ENOENT) when the parent is missing -- which is what it logged:
@@ -12795,7 +14479,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
         b"/mnt/vendor/protect_s\0",
         b"ext4\0",
     );
-    unsafe {
+    {
         say(
             out,
             log,
@@ -12834,7 +14518,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
     // Confirmed running by an independent witness rather than by the reply of
     // the launcher: /proc has the process list and costs nothing to read.
     let pid = proc_pid_named("ccci_fsd");
-    unsafe {
+    {
         if pid > 0 {
             say(out, log, "vortex-init: ccci_fsd running, serving modem NVRAM\n");
             // Stock announces this and ccci_mdinit blocks on it as the first step
@@ -12860,7 +14544,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
     start_bg(b"/vendor/bin/ccci_rpcd\0", &[b"0\0"], out, log, true);
     sleep_ms(300);
     let rpc_pid = proc_pid_named("ccci_rpcd");
-    unsafe {
+    {
         if rpc_pid > 0 {
             say(out, log, "vortex-init: ccci_rpcd running, serving modem RPC\n");
         } else {
@@ -12875,7 +14559,7 @@ fn start_file_service(out: isize, log: isize) -> isize {
 /// without the NUL, or 0 if it would not fit.
 fn proc_path(pid: isize, tail: &[u8], buf: &mut [u8]) -> usize {
     let mut k = 0usize;
-    let mut push = |buf: &mut [u8], k: &mut usize, b: u8| -> bool {
+    let push = |buf: &mut [u8], k: &mut usize, b: u8| -> bool {
         if *k + 1 >= buf.len() {
             return false;
         }
@@ -12934,7 +14618,7 @@ fn proc_read_pid(pid: isize, tail: &[u8], out: &mut [u8]) -> usize {
 /// half of that answer. Sampled at the same rate as the syscall line so the two
 /// always describe the same instant.
 fn proc_fd_table(pid: isize, line: &mut [u8]) -> usize {
-    unsafe {
+    {
         let mut n = 0usize;
         let mut fd = 0usize;
         while fd < 16 {
@@ -12967,13 +14651,7 @@ fn proc_fd_table(pid: isize, line: &mut [u8]) -> usize {
                 break;
             }
             let mut buf = [0u8; 80];
-            let rc = sys4(
-                SYS_READLINKAT,
-                AT_FDCWD,
-                path.as_ptr() as usize,
-                buf.as_mut_ptr() as usize,
-                buf.len(),
-            );
+            let rc = readlink_path(&path, &mut buf);
             if rc > 0 {
                 if n + 4 < line.len() {
                     if fd >= 10 {
@@ -13014,7 +14692,7 @@ fn proc_fd_table(pid: isize, line: &mut [u8]) -> usize {
 /// The bring-up itself blocks inside CCCI calls, so it runs in a child: this
 /// process keeps the clock and the console.
 fn fsd_watch(tty: isize, log: isize, seconds: i64) {
-    unsafe {
+    {
         let pid = proc_pid_named("ccci_fsd");
         if pid <= 0 {
             out2(tty, log, b"fsdwatch: ccci_fsd is not running\n");
@@ -13025,7 +14703,7 @@ fn fsd_watch(tty: isize, log: isize, seconds: i64) {
             log,
             b"fsdwatch: triggering the modem, sampling ccci_fsd\n",
         );
-        let child = sys3(SYS_FORK, 0, 0, 0);
+        let child = fork_proc();
         if child == 0 {
             sleep_ms(1200);
             // hold_fs must be FALSE: opening /dev/ccci_fs here would take the
@@ -13033,10 +14711,7 @@ fn fsd_watch(tty: isize, log: isize, seconds: i64) {
             // modem. open_ports stays true because that is stock's mdinit shape
             // (monitor + ipc_5 open across the trigger).
             md_boot_ex(-1, log, 40_000, false, true);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
 
         let start = now_ms();
@@ -13084,7 +14759,7 @@ fn fsd_watch(tty: isize, log: isize, seconds: i64) {
                 }
                 let mut line = [0u8; 640];
                 let mut ln = 0usize;
-                let mut ap = |line: &mut [u8], ln: &mut usize, s: &[u8]| {
+                let ap = |line: &mut [u8], ln: &mut usize, s: &[u8]| {
                     for &b in s.iter() {
                         if *ln + 2 < line.len() {
                             line[*ln] = b;
@@ -13156,7 +14831,7 @@ fn ccci_port_path(path: &[u8]) -> bool {
 }
 
 fn ccci_read_refused(tty: isize) {
-    unsafe {
+    {
         write_fd(
             tty,
             b"refused: that is a CCCI port; a read blocks the console until the modem\n\
@@ -13165,9 +14840,47 @@ fn ccci_read_refused(tty: isize) {
     };
 }
 
+/// Check whether a known PID still has `comm == want` without scanning `/proc`.
+fn proc_pid_matches(pid: isize, want: &str) -> bool {
+    if pid <= 0 || (pid as usize) >= 100_000 {
+        return false;
+    }
+    let mut path = [0u8; 32];
+    let mut k = 0usize;
+    for &b in b"/proc/" {
+        path[k] = b;
+        k += 1;
+    }
+    let mut tmp = [0u8; 8];
+    let mut t = 0usize;
+    let mut v = pid as usize;
+    while v > 0 {
+        tmp[t] = b'0' + (v % 10) as u8;
+        v /= 10;
+        t += 1;
+    }
+    while t > 0 {
+        t -= 1;
+        path[k] = tmp[t];
+        k += 1;
+    }
+    for &b in b"/comm\0" {
+        path[k] = b;
+        k += 1;
+    }
+    let mut cb = [0u8; 32];
+    let cn = read_file_bytes(&path[..k], &mut cb);
+    if cn == 0 {
+        return false;
+    }
+    let got = &cb[..cn];
+    let got = &got[..got.iter().position(|&c| c == b'\n').unwrap_or(got.len())];
+    got == want.as_bytes()
+}
+
 /// Look a process up by comm in /proc/<pid>/comm.
 fn proc_pid_named(want: &str) -> isize {
-    unsafe {
+    {
         let dfd = open(b"/proc\0", O_RDONLY | O_DIRECTORY, 0);
         if dfd < 0 {
             return -1;
@@ -13175,7 +14888,7 @@ fn proc_pid_named(want: &str) -> isize {
         let mut buf = [0u8; 2048];
         let mut found = -1isize;
         'outer: loop {
-            let n = sys3(SYS_GETDENTS64, dfd as usize, buf.as_mut_ptr() as usize, buf.len());
+            let n = getdents64_fd(dfd, &mut buf);
             if n <= 0 {
                 break;
             }
@@ -13235,7 +14948,7 @@ fn proc_pid_named(want: &str) -> isize {
                 i += reclen;
             }
         }
-        sys3(SYS_CLOSE, dfd as usize, 0, 0);
+        close_fd(dfd);
         found
     }
 }
@@ -13254,7 +14967,7 @@ fn kill_named(name: &str) -> u32 {
         if pid <= 0 {
             break;
         }
-        unsafe { sys3(SYS_KILL, pid as usize, SIGKILL, 0) };
+        { kill_pid((pid) as i32, SIGKILL) };
         // Reap immediately when we are the parent: a zombie keeps /proc/<pid>
         // alive, and the next scan would kill the same dead pid forever.
         reap_nohang(pid);
@@ -13278,8 +14991,8 @@ const MD_START_AT_MS: i64 = 11_800;
 /// what the modem said while the radio came up.
 fn radio_cmd(fd: isize, tty: isize, log: isize, text: &[u8]) {
     let mut buf = [0u8; 512];
-    let got = unsafe { at_exchange(fd, tty, log, text, &mut buf, true) };
-    unsafe {
+    let got = { at_exchange(fd, tty, log, text, &mut buf, true) };
+    {
         match got {
             None => {}
             Some(0) => out2(tty, log, b"at: no reply\n"),
@@ -13316,7 +15029,7 @@ fn radio_is_registered(fd: isize) -> Option<bool> {
         (&b"AT+CGREG?"[..], &b"+CGREG:"[..]),
     ] {
         let mut buf = [0u8; 160];
-        let got = unsafe { at_exchange_budget(fd, -1, -1, cmd, &mut buf, false, 4_000) };
+        let got = { at_exchange_budget(fd, -1, -1, cmd, &mut buf, false, 4_000) };
         let n = match got {
             Some(n) if n > 0 => n,
             _ => continue,
@@ -13376,7 +15089,7 @@ fn modem_at_logged_buf(
     // nothing for 109 consecutive exchanges on v277 while single-shot
     // open/write/read/close on the same node answered in 0.4 s (13.23). `at_io` with
     // no descriptor is that shape, and it is what the console's `at` uses.
-    let got = unsafe {
+    let got = {
         if fd >= 0 {
             at_exchange_budget(fd, -1, log, text, out, false, 4_000)
         } else {
@@ -13387,7 +15100,7 @@ fn modem_at_logged_buf(
         Some(n) => n as isize,
         None => -1,
     };
-    unsafe {
+    {
         if lf >= 0 {
             write_fd(lf, b"> ");
             write_fd(lf, text);
@@ -13594,14 +15307,14 @@ fn eapnset_profile(
     let mut line = [0u8; 320];
     let ln = eapn_build_full(&mut line, name, ty);
     if modem_at_logged(fd, log, lf, &line[..ln]) {
-        unsafe {
+        {
             say(-1, log, "  full attribute string accepted for ");
             say_bytes(-1, log, name);
             say(-1, log, "\n");
         }
         return true;
     }
-    unsafe {
+    {
         say(-1, log, "  full attribute string refused; bisecting\n");
     }
     // Measured on v227: `type=default` and `type=ims` alone are OK; the full
@@ -13620,7 +15333,7 @@ fn eapnset_profile(
         if modem_at_logged(fd, log, lf, &line[..ln]) {
             best = parts;
         } else {
-            unsafe {
+            {
                 say(-1, log, "  profile key refused: ");
                 say_bytes(-1, log, EAPN_PARTS[parts - 1].as_bytes());
                 say(-1, log, "\n");
@@ -13797,7 +15510,7 @@ fn cgcontrdp_fields<'a>(line: &'a [u8], out: &mut [&'a [u8]; 16]) -> usize {
             i += 1;
         }
         let start = i;
-        let mut end = i;
+        let end;
         if quoted {
             while i < len && line[i] != b'"' {
                 i += 1;
@@ -14065,7 +15778,7 @@ fn sockaddr_in(addr: &[u8; 4]) -> [u8; 16] {
 
 /// Set an IPv4 address (and a /32 netmask) on an interface.
 fn if_add_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
@@ -14073,7 +15786,7 @@ fn if_add_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
     req[16..32].copy_from_slice(&sockaddr_in(addr));
-    let mut r = unsafe { sys3(SYS_IOCTL, fd as usize, 0x8916, req.as_mut_ptr() as usize) };
+    let mut r = ioctl_ref(fd, 0x8916, &mut req);
     if r >= 0 {
         // A /32 mask keeps the address off the link's on-link route, which is what a
         // ccmni bearer wants: every destination goes through the device route added
@@ -14081,9 +15794,9 @@ fn if_add_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
         let mut mreq = [0u8; 40];
         mreq[..n].copy_from_slice(&name[..n]);
         mreq[16..32].copy_from_slice(&sockaddr_in(&[255, 255, 255, 255]));
-        r = unsafe { sys3(SYS_IOCTL, fd as usize, 0x891c, mreq.as_mut_ptr() as usize) };
+        r = ioctl_ref(fd, 0x891c, &mut mreq);
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     r
 }
 
@@ -14094,7 +15807,7 @@ fn if_add_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
 /// interface, and adding the real bearer address next to it would not have changed
 /// which source the kernel picked. Delete, then add.
 fn if_del_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
-    let fd = unsafe { sys3(SYS_SOCKET, 2, 2, 0) };
+    let fd = { socket_fd(2, 2, 0) };
     if fd < 0 {
         return -1;
     }
@@ -14102,8 +15815,8 @@ fn if_del_addr4(name: &[u8], addr: &[u8; 4]) -> isize {
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
     req[16..32].copy_from_slice(&sockaddr_in(addr));
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, 0x8919, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, 0x8919, &mut req);
+    { close_fd(fd) };
     r
 }
 
@@ -14149,12 +15862,12 @@ fn try_route4(dst: &[u8; 4], mask: &[u8; 4], name: &[u8], dev_off: usize) -> isi
     if dev_off + 4 <= rt.len() {
         rt[dev_off..dev_off + 4].copy_from_slice(&(dev.as_ptr() as usize as u32).to_le_bytes());
     }
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, 0x890b, rt.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, 0x890b, &mut rt);
+    { close_fd(fd) };
     r
 }
 
@@ -14164,12 +15877,12 @@ fn if_get_addr4(name: &[u8]) -> Option<[u8; 4]> {
     let mut req = [0u8; 40];
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return None;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, 0x8915, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, 0x8915, &mut req);
+    { close_fd(fd) };
     if r < 0 {
         return None;
     }
@@ -14189,12 +15902,12 @@ fn if_is_up(name: &[u8]) -> bool {
     let mut req = [0u8; 40];
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return false;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCGIFFLAGS, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCGIFFLAGS, &mut req);
+    { close_fd(fd) };
     if r < 0 {
         return false;
     }
@@ -14301,8 +16014,8 @@ fn parse_ra(p: &[u8]) -> Option<RaPio> {
 /// back. That is exactly the symptom measured on v247 -- `ra: RS=8`, then
 /// "no Router Advertisement in 12 s" -- while `Ip6InReceives` stayed at 6, i.e.
 /// nothing IPv6 arrived at all.
-unsafe fn send_rs(ifidx: isize) -> isize {
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+fn send_rs(ifidx: isize) -> isize {
+    let fd = socket_fd(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
     if fd < 0 {
         return fd;
     }
@@ -14311,14 +16024,14 @@ unsafe fn send_rs(ifidx: isize) -> isize {
     // the same socket's hop limit governs whichever leaves.
     let mut hops: i32 = 255;
     for opt in [18usize, 16usize] {
-        sys5(
+        unsafe { sys5(
             SYS_SETSOCKOPT,
             fd as usize,
             41,
             opt,
             &mut hops as *mut i32 as usize,
             4,
-        );
+        ) };
     }
     let mut sa = [0u8; 28]; // struct sockaddr_in6
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
@@ -14326,18 +16039,18 @@ unsafe fn send_rs(ifidx: isize) -> isize {
     sa[9] = 0x02; // ff02::2, all routers
     sa[23] = 0x02;
     sa[24..28].copy_from_slice(&(ifidx as u32).to_le_bytes()); // sin6_scope_id
-    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    let mut r = connect_bytes(fd, &sa[..28]);
     if r >= 0 {
         let rs = [133u8, 0, 0, 0, 0, 0, 0, 0]; // type 133, reserved
-        r = sys4(SYS_WRITE, fd as usize, rs.as_ptr() as usize, rs.len(), 0);
+        r = unsafe { sys4(SYS_WRITE, fd as usize, rs.as_ptr() as usize, rs.len(), 0) };
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     r
 }
 
 /// Wait up to `want_ms` for an RA with a usable prefix.
-unsafe fn ra_wait(want_ms: i32) -> Option<RaPio> {
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+fn ra_wait(want_ms: i32) -> Option<RaPio> {
+    let fd = socket_fd(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
     if fd < 0 {
         return None;
     }
@@ -14346,8 +16059,7 @@ unsafe fn ra_wait(want_ms: i32) -> Option<RaPio> {
     while left > 0 && out.is_none() {
         let step = if left >= 500 { 500 } else { left };
         left -= step;
-        let mut pfd = [fd as i32, 1i32, 0i32];
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, step as usize) > 0 {
+                if poll_one(fd, 1, step as i32).0 > 0 {
             let mut buf = [0u8; 640];
             // `recvmsg`, not `read`: the sender is the default router, and `read`
             // discards it. On this 32-bit ABI `struct iovec` is {ptr, u32} and
@@ -14362,7 +16074,7 @@ unsafe fn ra_wait(want_ms: i32) -> Option<RaPio> {
             msg[4..8].copy_from_slice(&28u32.to_le_bytes());
             msg[8..12].copy_from_slice(&(iov.as_mut_ptr() as u32).to_le_bytes());
             msg[12..16].copy_from_slice(&1u32.to_le_bytes());
-            let n = sys3(SYS_RECVMSG, fd as usize, msg.as_mut_ptr() as usize, 0);
+            let n = unsafe { sys3(SYS_RECVMSG, fd as usize, msg.as_mut_ptr() as usize, 0) };
             if n > 16 {
                 if let Some(mut pio) = parse_ra(&buf[..n as usize]) {
                     // sockaddr_in6: sin6_family(2) sin6_port(2) sin6_flowinfo(4)
@@ -14374,7 +16086,7 @@ unsafe fn ra_wait(want_ms: i32) -> Option<RaPio> {
             }
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     out
 }
 
@@ -14445,7 +16157,7 @@ fn ifs_ipv6_linklocal(name: &[u8], out: &mut [u8; 16]) -> bool {
 /// Everything this does is traced to `/tmp/ra-trace` as it goes (see `ra_trace`):
 /// the failure mode that matters is a silent stop, not a wrong answer.
 fn ra_trace(tty: isize, log: isize, msg: &[u8]) {
-    unsafe {
+    {
         let fd = open(
             b"/tmp/ra-trace\0",
             O_WRONLY | O_CREAT | O_APPEND,
@@ -14453,14 +16165,15 @@ fn ra_trace(tty: isize, log: isize, msg: &[u8]) {
         );
         if fd >= 0 {
             write_fd(fd, msg);
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            cap_log(fd, 64 * 1024);
+            close_fd(fd);
         }
         out2(tty, log, msg);
     }
 }
 
 /// Ask the bearer for a Router Advertisement and install what it names.
-unsafe fn ra_stage(tty: isize, log: isize, name: &[u8]) -> bool {
+fn ra_stage(tty: isize, log: isize, name: &[u8]) -> bool {
     let idx = if_index(name);
     if idx < 0 {
         ra_trace(tty, log, b"ra: no such interface\n");
@@ -14491,7 +16204,7 @@ unsafe fn ra_stage(tty: isize, log: isize, name: &[u8]) -> bool {
     // That is the signature of a solicitation arriving before the modem is ready
     // to answer it, so giving up after one RS and then sleeping for 12 s wastes the
     // window that retrying would use. Same wall-clock budget, three chances.
-    let mut last_rs: isize = -1;
+    let mut last_rs: isize;
     let mut got: Option<RaPio> = None;
     let mut tries = 0;
     while tries < 3 && got.is_none() {
@@ -14634,12 +16347,12 @@ fn if_index(name: &[u8]) -> isize {
     let mut req = [0u8; 40]; // struct ifreq
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCGIFINDEX, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCGIFINDEX, &mut req);
+    { close_fd(fd) };
     if r < 0 {
         return -1;
     }
@@ -14734,20 +16447,20 @@ fn if_flags(name: &[u8], set_up: bool) -> bool {
     req[..n].copy_from_slice(&name[..n]);
     // AF_INET is the socket the flags ioctl is documented against; AF_INET6 works
     // too on this kernel, but the flags path is protocol-independent.
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return false;
     }
     let mut ok = false;
-    if unsafe { sys3(SYS_IOCTL, fd as usize, SIOCGIFFLAGS, req.as_mut_ptr() as usize) } >= 0 {
+    if ioctl_ref(fd, SIOCGIFFLAGS, &mut req) >= 0 {
         let mut flags = i16::from_le_bytes([req[16], req[17]]);
         if set_up {
             flags |= IFF_UP;
         }
         req[16..18].copy_from_slice(&flags.to_le_bytes());
-        ok = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCSIFFLAGS, req.as_mut_ptr() as usize) } >= 0;
+        ok = ioctl_ref(fd, SIOCSIFFLAGS, &mut req) >= 0;
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     ok
 }
 
@@ -14756,18 +16469,18 @@ fn if_set_mtu(name: &[u8], mtu: i32) -> bool {
     let n = name.len().min(15);
     req[..n].copy_from_slice(&name[..n]);
     req[16..20].copy_from_slice(&mtu.to_le_bytes());
-    let fd = unsafe { sys3(SYS_SOCKET, 2, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(2, SOCK_DGRAM, 0) };
     if fd < 0 {
         return false;
     }
-    let ok = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCSIFMTU, req.as_mut_ptr() as usize) } >= 0;
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let ok = ioctl_ref(fd, SIOCSIFMTU, &mut req) >= 0;
+    { close_fd(fd) };
     ok
 }
 
 /// Signed decimal to both sinks, so a console session and the persistent log show
 /// identical numbers without formatting the value twice.
-unsafe fn out_dec2(a: isize, b: isize, v: i32) {
+fn out_dec2(a: isize, b: isize, v: i32) {
     let mut s = [0u8; 16];
     let mut n = 0usize;
     push_dec(&mut s, &mut n, v);
@@ -14776,12 +16489,12 @@ unsafe fn out_dec2(a: isize, b: isize, v: i32) {
 
 /// Wait for `events` on one descriptor; returns the revents word, or 0 on timeout
 /// or error. `events`/revents are the low shorts of a `struct pollfd`.
-unsafe fn wait_fd(fd: isize, events: i32, ms: i32) -> i32 {
-    let mut pfd = [fd as i32, events, 0i32];
-    if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, ms as usize) <= 0 {
+fn wait_fd(fd: isize, events: i32, ms: i32) -> i32 {
+    let (r, revents) = poll_one(fd, events as u16, ms);
+    if r <= 0 {
         return 0;
     }
-    pfd[2]
+    revents as i32
 }
 
 /// Re-apply the packet-data configuration if the modem has bounced it.
@@ -14879,7 +16592,7 @@ fn ra_copy(dst: &mut [u8], k: &mut usize, s: &[u8]) {
 ///
 /// A `static mut` rather than a field because `data_keep` is called from the main
 /// loop and from `data_probe`, and the rate limit has to hold across both.
-static mut LAST_RS_MS: i64 = 0;
+static LAST_RS_MS: AtomicI64 = AtomicI64::new(0);
 
 fn data_keep() {
     let mut ib = [0u8; 32];
@@ -15017,10 +16730,10 @@ fn data_keep() {
             // minute, from a child so a stuck read cannot wedge PID 1.
             if !has_default_route6(name) {
                 let now = now_ms();
-                let due = unsafe { now - LAST_RS_MS >= 60_000 };
+                let due = { now - LAST_RS_MS.load(Ordering::Relaxed) >= 60_000 };
                 if due {
-                    unsafe {
-                        LAST_RS_MS = now;
+                    {
+                        LAST_RS_MS.store(now, Ordering::Relaxed);
                     }
                     let mut nm = [0u8; 16];
                     let nl = name.len().min(nm.len());
@@ -15029,7 +16742,7 @@ fn data_keep() {
                         unsafe {
                             sys3(27 /* SYS_ALARM */, 20, 0, 0);
                         }
-                        let _ = unsafe { ra_stage(-1, -1, &nm[..nl]) };
+                        let _ = { ra_stage(-1, -1, &nm[..nl]) };
                     });
                     v6_writes += 1;
                 }
@@ -15080,10 +16793,10 @@ fn data_keep() {
             // solicitations are only sent while there is no address, so a working
             // bearer goes quiet immediately.
             let now = now_ms();
-            let due = unsafe { now - LAST_RS_MS >= 60_000 };
+            let due = { now - LAST_RS_MS.load(Ordering::Relaxed) >= 60_000 };
             if due && v6_writes == 0 {
-                unsafe {
-                    LAST_RS_MS = now;
+                {
+                    LAST_RS_MS.store(now, Ordering::Relaxed);
                 }
                 // Forked with the same alarm the console path uses: this runs inside
                 // PID 1's loop, and no RA is worth a wedged supervisor.
@@ -15120,7 +16833,7 @@ fn data_keep() {
     // became visible in the first place.
     let mut m = [0u8; 96];
     let mut k = 0usize;
-    let mut put = |m: &mut [u8; 96], k: &mut usize, s: &[u8]| {
+    let put = |m: &mut [u8; 96], k: &mut usize, s: &[u8]| {
         for b in s {
             if *k < m.len() {
                 m[*k] = *b;
@@ -15301,7 +17014,7 @@ fn stage_v4(ifn: &[u8], v4: &[u8; 4], log: isize) -> bool {
     let _ = write_file_create(b"/tmp/data-addr\0", &txt[..k]);
     let _ = write_file_create(b"/tmp/data-iface\0", ifn);
     if changed {
-        unsafe {
+        {
             say(-1, log, "  stage v4 ");
             say_bytes(-1, log, ifn);
             say(-1, log, " ");
@@ -15338,7 +17051,7 @@ fn stage_v6_saved(v6: &[u8; 16], plen: u8, log: isize) -> bool {
     fb[k] = b'\n';
     k += 1;
     let _ = write_file_create(b"/tmp/v6-saved\0", &fb[..k]);
-    unsafe {
+    {
         say(-1, log, "  stage v6 ");
         say_bytes(-1, log, &txt[..tn]);
         say(-1, log, "\n");
@@ -15484,7 +17197,7 @@ fn stage_cgcontrdp(rep: &[u8], log: isize, cid: i32, allow_addr: bool) -> bool {
             }
             if ln > 0 {
                 write_pcscf_list(&list, ln);
-                unsafe {
+                {
                     say(-1, log, "  cgcontrdp: pcscf anchors ");
                     put_dec(log, ln as i32);
                     say(-1, log, "\n");
@@ -15492,7 +17205,7 @@ fn stage_cgcontrdp(rep: &[u8], log: isize, cid: i32, allow_addr: bool) -> bool {
                 for idx in 0..ln {
                     let mut txt = [0u8; 48];
                     let tn = ipv6_to_text(&list[idx], &mut txt);
-                    unsafe {
+                    {
                         say(-1, log, "  cgcontrdp: pcscf ");
                         say_bytes(-1, log, &txt[..tn]);
                         say(-1, log, "\n");
@@ -15512,16 +17225,17 @@ fn stage_cgcontrdp(rep: &[u8], log: isize, cid: i32, allow_addr: bool) -> bool {
 /// A dedicated, append-only file that only this function writes cannot be misread
 /// and cannot hide an event behind another daemon's chatter.
 fn ims_note(log: isize, text: &[u8]) {
-    let fd = unsafe { open(b"/tmp/ims.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
+    let fd = { open(b"/tmp/ims.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
     if fd >= 0 {
-        unsafe { write_fd(fd, text) };
-        unsafe { write_fd(fd, b"\n") };
-        unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+        { write_fd(fd, text) };
+        { write_fd(fd, b"\n") };
+        cap_log(fd, 64 * 1024);
+        { close_fd(fd) };
     }
     // The init log carries it as well, so one `log` dump shows boot and keep
     // lines in order.
-    unsafe { say_bytes(-1, log, text) };
-    unsafe { say_bytes(-1, log, b"\n") };
+    { say_bytes(-1, log, text) };
+    { say_bytes(-1, log, b"\n") };
 }
 
 /// The bearer keeper's breadcrumb descriptor, held open for one session.
@@ -15530,7 +17244,7 @@ fn ims_note(log: isize, text: &[u8]) {
 /// open+close an hour for a file only read when someone asks why a bearer was not
 /// repaired (audit IO-15). `pdn_keeper` opens it once and this holds it; -1 means
 /// a one-shot caller outside the keeper round, which still opens its own.
-static mut KEEPER_FD: isize = -1;
+static KEEPER_FD: AtomicIsize = AtomicIsize::new(-1);
 
 /// Breadcrumb for the bearer keeper, in a file nothing else writes.
 ///
@@ -15541,19 +17255,19 @@ static mut KEEPER_FD: isize = -1;
 /// how one boot appeared to run its radio bring-up 150 times. A file written from
 /// exactly one place cannot be inflated, which is what makes it worth having.
 fn keeper_note(text: &[u8]) {
-    unsafe {
-        if KEEPER_FD >= 0 {
-            write_fd(KEEPER_FD, text);
+    {
+        if KEEPER_FD.load(Ordering::Relaxed) >= 0 {
+            write_fd(KEEPER_FD.load(Ordering::Relaxed), text);
             // One breadcrumb per keeper round, 60 an hour, and nothing ever
             // rotated it (audit MEM-03).
-            cap_log(KEEPER_FD, KEEPER_MAX);
+            cap_log(KEEPER_FD.load(Ordering::Relaxed), KEEPER_MAX);
             return;
         }
         let fd = open(b"/tmp/keeper.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
         if fd >= 0 {
             write_fd(fd, text);
             cap_log(fd, KEEPER_MAX);
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
         }
     }
 }
@@ -15627,13 +17341,13 @@ fn keeper_open(log: isize) -> (isize, &'static [u8]) {
         b"/dev/radio/pttycmd11\0",
     ];
     for path in CANDS {
-        let fd = unsafe { at_open_verbose_on(path, -1, log, false) };
+        let fd = { at_open_verbose_on(path, -1, log, false) };
         if fd < 0 {
             keeper_note(b"open failed\n");
             continue;
         }
         let mut rep = [0u8; 64];
-        let ok = match unsafe { at_exchange_budget(fd, -1, log, b"AT", &mut rep, false, 3_000) } {
+        let ok = match { at_exchange_budget(fd, -1, log, b"AT", &mut rep, false, 3_000) } {
             Some(n) => n > 0 && find_bytes(&rep[..n], b"OK").is_some(),
             None => false,
         };
@@ -15641,7 +17355,7 @@ fn keeper_open(log: isize) -> (isize, &'static [u8]) {
             return (fd, path);
         }
         keeper_note(b"channel opened but did not answer\n");
-        unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+        { close_fd(fd) };
     }
     (-1, b"")
 }
@@ -15723,7 +17437,7 @@ fn restore_default_pdn(fd: isize, log: isize) -> bool {
     /// Is any context active? Returns `None` when the modem did not answer, so a
     /// silent channel never reads as "nothing is up" and cannot trigger a burst
     /// of activating commands.
-    unsafe fn any_context_up(fd: isize, log: isize) -> Option<bool> {
+    fn any_context_up(fd: isize, log: isize) -> Option<bool> {
         let mut v = [0u8; 160];
         let n = at_exchange_budget(fd, -1, log, b"AT+CGACT?", &mut v, false, 6_000)?;
         let hay = &v[..n];
@@ -15743,7 +17457,7 @@ fn restore_default_pdn(fd: isize, log: isize) -> bool {
         }
         Some(up)
     }
-    unsafe {
+    {
         if any_context_up(fd, log) == Some(true) {
             return true;
         }
@@ -15812,7 +17526,7 @@ fn ims_keep(fd: isize, log: isize) {
     // "ims","ims",0`). This constant is only used to READ state for reporting while
     // `IMS_AP_SIDE_ACTIVATION` is false; it no longer drives any command.
     const IMS_CID: i32 = 1;
-    unsafe {
+    {
         // 0. Is cid 2 actually up? This is a read, so it is safe every round.
         let mut rep = [0u8; 640];
         let mut up = false;
@@ -15828,10 +17542,10 @@ fn ims_keep(fd: isize, log: isize) {
         if !known {
             // No usable answer is not "down": `+CGACT?` has been measured lying on
             // this firmware. Leave the bearer alone and say so once a minute.
-            static mut LAST_UNKNOWN: i64 = 0;
+            static LAST_UNKNOWN: AtomicI64 = AtomicI64::new(0);
             let now = now_ms();
-            if now - LAST_UNKNOWN >= 60_000 {
-                LAST_UNKNOWN = now;
+            if now - LAST_UNKNOWN.load(Ordering::Relaxed) >= 60_000 {
+                LAST_UNKNOWN.store(now, Ordering::Relaxed);
                 ims_note(log, b"ims keep: +CGACT? gave no verdict, bearer untouched");
             }
             return;
@@ -15846,18 +17560,18 @@ fn ims_keep(fd: isize, log: isize) {
             // stock lets own this. (v358 keeps activation ON, so this arm is for
             // the flag-off build only.)
             if !IMS_AP_SIDE_ACTIVATION {
-                static mut LAST_DOWN: i64 = 0;
+                static LAST_DOWN: AtomicI64 = AtomicI64::new(0);
                 let now = now_ms();
-                if now - LAST_DOWN >= 60_000 {
-                    LAST_DOWN = now;
+                if now - LAST_DOWN.load(Ordering::Relaxed) >= 60_000 {
+                    LAST_DOWN.store(now, Ordering::Relaxed);
                     ims_note(log, b"ims keep: IMS context down, left to IMCB (activation off)");
                 }
                 return;
             }
-            static mut LAST_TRY: i64 = 0;
+            static LAST_TRY: AtomicI64 = AtomicI64::new(0);
             let now = now_ms();
-            if now - LAST_TRY >= 60_000 {
-                LAST_TRY = now;
+            if now - LAST_TRY.load(Ordering::Relaxed) >= 60_000 {
+                LAST_TRY.store(now, Ordering::Relaxed);
                 ims_note(log, b"ims keep: cid 2 down, re-activating after the handover");
                 // A definition has to exist for EAPNACT to name. Check first, so a
                 // healthy table is never rewritten.
@@ -15989,10 +17703,10 @@ fn ims_keep(fd: isize, log: isize) {
             }
         }
         if !have {
-            static mut LAST_NOADDR: i64 = 0;
+            static LAST_NOADDR: AtomicI64 = AtomicI64::new(0);
             let now = now_ms();
-            if now - LAST_NOADDR >= 60_000 {
-                LAST_NOADDR = now;
+            if now - LAST_NOADDR.load(Ordering::Relaxed) >= 60_000 {
+                LAST_NOADDR.store(now, Ordering::Relaxed);
                 ims_note(log, b"ims keep: cid 2 up but still no global address");
             }
             return;
@@ -16018,18 +17732,18 @@ fn ims_keep(fd: isize, log: isize) {
         // runs every 15 s and re-adds the same address (EEXIST), so an
         // unconditional line would make /tmp/ims.log say "staged" forever and
         // hide the one thing it exists to show: whether the bearer was rebuilt.
-        static mut LAST_STAGED: [u8; 16] = [0; 16];
-        static mut LAST_STAGED_SET: bool = false;
-        let changed = !LAST_STAGED_SET || LAST_STAGED != addr;
+        static LAST_STAGED: BssCell<[u8; 16]> = BssCell::new([0; 16]);
+        static LAST_STAGED_SET: AtomicBool = AtomicBool::new(false);
+        let changed = !LAST_STAGED_SET.load(Ordering::Relaxed) || *LAST_STAGED.borrow() != addr;
         if changed {
-            LAST_STAGED = addr;
-            LAST_STAGED_SET = true;
+            *LAST_STAGED.borrow_mut() = addr;
+            LAST_STAGED_SET.store(true, Ordering::Relaxed);
         }
         if !changed {
             return;
         }
         let mut line = [0u8; 128];
-        let mut k = 0usize;
+        let mut k;
         // 17 = "ims keep: staged " -- counted, because a short slice here would
         // panic in the one place that runs on every keeper round.
         line[..17].copy_from_slice(b"ims keep: staged ");
@@ -16063,7 +17777,7 @@ fn ims_keep(fd: isize, log: isize) {
             j += 1;
             let _ = write_file_create(b"/tmp/ims-addr\0", &f[..j]);
             let mut g = [0u8; 32];
-            let mut gn = 0usize;
+            let mut gn;
             g[..iflen].copy_from_slice(iface);
             gn = iflen;
             g[gn] = b'\n';
@@ -16111,7 +17825,7 @@ fn ims_keep(fd: isize, log: isize) {
 /// Bounded: if no radio-off is seen in the window, it returns and the bring-up
 /// runs anyway.
 fn await_rild_radio(fd: isize, log: isize) {
-    unsafe fn cfun_now(fd: isize, log: isize) -> Option<i32> {
+    fn cfun_now(fd: isize, log: isize) -> Option<i32> {
         let mut rc = [0u8; 96];
         let n = at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000)?;
         let mut v = [0i32; 1];
@@ -16139,14 +17853,14 @@ fn await_rild_radio(fd: isize, log: isize) {
     /// Except when the cap in `logd_emit`'s loop truncates it. Then `from` is past
     /// EOF and a seek there would find nothing forever, so a stale offset is reset
     /// to the start of the file.
-    unsafe fn logd_find(needle: &[u8], from: usize) -> Option<usize> {
+    fn logd_find(needle: &[u8], from: usize) -> Option<usize> {
         let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
         if fd < 0 {
             return None;
         }
-        let size = sys3(SYS_LSEEK, fd as usize, 0, 2);
+        let size = lseek_fd(fd, (0) as isize, 2);
         let from = if size < 0 || from as isize > size { 0 } else { from };
-        sys3(SYS_LSEEK, fd as usize, from, 0);
+        lseek_fd(fd, (from) as isize, 0);
         let mut buf = [0u8; 4096];
         let mut base = from;
         let mut keep = 0usize;
@@ -16172,7 +17886,7 @@ fn await_rild_radio(fd: isize, log: isize) {
             base += end - tail;
             keep = tail;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         found
     }
     if proc_pid_named("mtkfusionrild") <= 0 {
@@ -16182,7 +17896,7 @@ fn await_rild_radio(fd: isize, log: isize) {
     let start = now_ms();
     let mut off_at = None;
     while now_ms() - start < 120_000 {
-        off_at = unsafe { logd_find(b"> AT+EFUN=0", 0) };
+        off_at = logd_find(b"> AT+EFUN=0", 0);
         if off_at.is_some() {
             break;
         }
@@ -16192,7 +17906,7 @@ fn await_rild_radio(fd: isize, log: isize) {
         Some(p) => p,
         None => {
             keeper_note(b"rild radio: no radio-off within 120 s\n");
-            unsafe { say(-1, log, "vortex-init: rild radio: no radio-off seen, provisioning anyway\n") };
+            { say(-1, log, "vortex-init: rild radio: no radio-off seen, provisioning anyway\n") };
             return;
         }
     };
@@ -16202,7 +17916,7 @@ fn await_rild_radio(fd: isize, log: isize) {
     let t_off = now_ms();
     let mut back = false;
     while now_ms() - t_off < 90_000 {
-        if unsafe { logd_find(b"> AT+EFUN=1", off_at) }.is_some() {
+        if { logd_find(b"> AT+EFUN=1", off_at) }.is_some() {
             back = true;
             break;
         }
@@ -16210,7 +17924,7 @@ fn await_rild_radio(fd: isize, log: isize) {
     }
     let mut got = -1i32;
     if back {
-        if let Some(v) = unsafe { cfun_now(fd, log) } {
+        if let Some(v) = { cfun_now(fd, log) } {
             got = v;
         }
         note(b"rild radio: back on by itself, cfun=", got, (now_ms() - start) / 1000);
@@ -16220,12 +17934,12 @@ fn await_rild_radio(fd: isize, log: isize) {
         for _pass in 0..3 {
             let mut rr = [0u8; 96];
             let _ =
-                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000) };
+                { at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000) };
             sleep_ms(1_500);
             let _ =
-                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000) };
+                { at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000) };
             sleep_ms(3_000);
-            if let Some(v) = unsafe { cfun_now(fd, log) } {
+            if let Some(v) = { cfun_now(fd, log) } {
                 got = v;
                 if v == 1 {
                     break;
@@ -16242,7 +17956,7 @@ fn await_rild_radio(fd: isize, log: isize) {
         sleep_ms(3_000);
         let mut ra = [0u8; 96];
         if let Some(n) =
-            unsafe { at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut ra, false, 6_000) }
+            { at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut ra, false, 6_000) }
         {
             let mut v = [0i32; 1];
             if ints_after(&ra[..n], b"+CGATT:", &mut v) > 0 {
@@ -16254,7 +17968,12 @@ fn await_rild_radio(fd: isize, log: isize) {
         }
     }
     note(b"rild radio: cgatt=", att, (now_ms() - start) / 1000);
-    unsafe {
+    if att == 1 {
+        write_file_atomic(KEEPER_REG, KEEPER_REG_NEW, b"1\n");
+    } else if att == 0 {
+        write_file_atomic(KEEPER_REG, KEEPER_REG_NEW, b"0\n");
+    }
+    {
         say(-1, log, if back {
             "vortex-init: rild radio: cycled by rild, cfun="
         } else {
@@ -16276,14 +17995,25 @@ fn await_rild_radio(fd: isize, log: isize) {
 ///
 /// Every exit path of the round goes through this wrapper, including the early
 /// returns (`/tmp/pdn-off`, handing the AT port to a call), so it cannot leak.
+const KEEPER_BUSY: &[u8] = b"/tmp/keeper.busy\0";
+
+fn wait_keeper_idle() {
+    let mut tries = 0u32;
+    while tries < 60 && exists(KEEPER_BUSY) {
+        sleep_ms(100);
+        tries += 1;
+    }
+}
+
 fn pdn_keeper(fd: isize, log: isize) -> bool {
-    let kf = unsafe { open(b"/tmp/keeper.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
-    unsafe { KEEPER_FD = kf };
+    let kf = { open(b"/tmp/keeper.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644) };
+    KEEPER_FD.store(kf, Ordering::Relaxed);
     let keep = pdn_keeper_round(fd, log);
-    unsafe {
-        KEEPER_FD = -1;
+    {
+        unlink_path(KEEPER_BUSY);
+        KEEPER_FD.store(-1, Ordering::Relaxed);
         if kf >= 0 {
-            sys3(SYS_CLOSE, kf as usize, 0, 0);
+            close_fd(kf);
         }
     }
     keep
@@ -16305,11 +18035,11 @@ fn radio_follow(fd: isize, log: isize) {
         return;
     }
     if asked {
-        unsafe {
-            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_REQ) as usize, 0);
+        {
+            unlink_path(RADIO_REQ);
         }
     }
-    unsafe {
+    {
         let mut rc = [0u8; 96];
         let mut cfun = -1i32;
         if let Some(n) = at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000) {
@@ -16337,13 +18067,31 @@ fn radio_follow(fd: isize, log: isize) {
     }
 }
 
+/// Suppress unsolicited signal/cell/RRC URCs while the screen is dark so the
+/// baseband does not assert CCIF wakeup IRQs every few seconds during suspend.
+/// Incoming call (+EAIC) and SMS (+CMTI) URCs are untouched.
+fn radio_urc_filter(fd: isize, log: isize, mute: bool) {
+    let mut rr = [0u8; 96];
+    if mute {
+        let _ = at_exchange_budget(fd, -1, log, b"AT+ECSQ=0", &mut rr, false, 3_000);
+        let _ = at_exchange_budget(fd, -1, log, b"AT+CSCON=0", &mut rr, false, 3_000);
+        let _ = at_exchange_budget(fd, -1, log, b"AT+ECELL=7,0", &mut rr, false, 3_000);
+        keeper_note(b"urc muted\n");
+    } else {
+        let _ = at_exchange_budget(fd, -1, log, b"AT+ECSQ=1", &mut rr, false, 3_000);
+        let _ = at_exchange_budget(fd, -1, log, b"AT+CSCON=3", &mut rr, false, 3_000);
+        keeper_note(b"urc active\n");
+    }
+}
+
 fn pdn_keeper_round(fd: isize, log: isize) -> bool {
     // The default PDN on this firmware is cid 0 (the `+CGDCONT: 0,"IPV4V6"` line
     // EAPNSET writes). `ims` keeps its own cid and is activated separately.
-    let mut cid = 0i32;
+    let cid = 0i32;
     let mut rep = [0u8; 640];
     let mut round = 0u32;
     let mut clean_rounds = 0u32;
+    let mut urc_muted = false;
     loop {
         if exists(PDN_OFF) {
             return false;
@@ -16352,10 +18100,10 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // channel, so holding this descriptor open would make a dial fail with no
         // visible reason. Hand it over and stop watching instead.
         if call_running() {
-            unsafe {
-                sys3(SYS_CLOSE, fd as usize, 0, 0);
+            {
+                close_fd(fd);
             }
-            unsafe {
+            {
                 say(
                     -1,
                     log,
@@ -16364,9 +18112,18 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             }
             return true;
         }
+        if console_wants_at() {
+            sleep_ms(500);
+            continue;
+        }
+        write_file_create(KEEPER_BUSY, b"1\n");
         round += 1;
         radio_follow(fd, log);
         if exists(AIRPLANE_FILE) {
+            write_file_atomic(KEEPER_REG, KEEPER_REG_NEW, b"0\n");
+            {
+                unlink_path(KEEPER_BUSY);
+            }
             // The radio stays parked. The usual repair would turn it back on,
             // which is exactly what the switch is asking not to happen.
             let mut left = 15_000i64;
@@ -16378,6 +18135,11 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
                 }
             }
             continue;
+        }
+        let want_mute = !exists(AWAKE_FILE) && !call_live();
+        if want_mute != urc_muted {
+            radio_urc_filter(fd, log, want_mute);
+            urc_muted = want_mute;
         }
         // Order inside a round, and why it is this way.
         //
@@ -16401,7 +18163,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // read from it is inflated. This file is written only here.
         {
             let mut m = [0u8; 40];
-            let mut k = 0usize;
+            let mut k;
             m[..6].copy_from_slice(b"round ");
             k = 6;
             push_dec(&mut m, &mut k, round as i32);
@@ -16433,7 +18195,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         {
             let mut rc = [0u8; 96];
             if let Some(n) =
-                unsafe { at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000) }
+                { at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rc, false, 6_000) }
             {
                 let mut v = [0i32; 1];
                 if ints_after(&rc[..n], b"+CFUN:", &mut v) > 0 {
@@ -16457,7 +18219,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // alone -- the same rule the `cgatt unknown` arm below already follows.
         if cfun_seen && cfun != 1 {
             let mut m = [0u8; 40];
-            let mut k = 0usize;
+            let mut k;
             m[..5].copy_from_slice(b"cfun=");
             k = 5;
             push_dec(&mut m, &mut k, cfun);
@@ -16479,16 +18241,16 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             let mut got = -1i32;
             for _pass in 0..3 {
                 let mut rr = [0u8; 96];
-                let _ = unsafe {
+                let _ = {
                     at_exchange_budget(fd, -1, log, b"AT+CFUN=0", &mut rr, false, 8_000)
                 };
                 sleep_ms(1_500);
-                let _ = unsafe {
+                let _ = {
                     at_exchange_budget(fd, -1, log, b"AT+CFUN=1", &mut rr, false, 8_000)
                 };
                 sleep_ms(3_000);
                 let mut rv = [0u8; 96];
-                if let Some(n) = unsafe {
+                if let Some(n) = {
                     at_exchange_budget(fd, -1, log, b"AT+CFUN?", &mut rv, false, 6_000)
                 } {
                     let mut v = [0i32; 1];
@@ -16501,14 +18263,14 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
                 }
             }
             let mut m2 = [0u8; 40];
-            let mut k2 = 0usize;
+            let mut k2;
             m2[..8].copy_from_slice(b"cfun_ok=");
             k2 = 8;
             push_dec(&mut m2, &mut k2, got);
             m2[k2] = b'\n';
             k2 += 1;
             keeper_note(&m2[..k2]);
-            unsafe {
+            {
                 say(-1, log, "  pdn keep: radio was off (CFUN ");
                 put_dec(log, cfun);
                 say(-1, log, "), now ");
@@ -16561,7 +18323,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         let mut rep_a = [0u8; 96];
         let mut attached = true;
         let mut seen = false;
-        if let Some(n) = unsafe {
+        if let Some(n) = {
             at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut rep_a, false, 6_000)
         } {
             let mut vals = [0i32; 1];
@@ -16576,7 +18338,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // modem looked identical.
         {
             let mut m = [0u8; 40];
-            let mut k = 0usize;
+            let mut k;
             if !seen {
                 m[..13].copy_from_slice(b"cgatt unknown");
                 k = 13;
@@ -16591,6 +18353,13 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             k += 1;
             keeper_note(&m[..k]);
         }
+        if seen {
+            write_file_atomic(
+                KEEPER_REG,
+                KEEPER_REG_NEW,
+                if attached { b"1\n" } else { b"0\n" },
+            );
+        }
         if !attached {
             // Only `CGATT=1`. The `AT+EIAAPN="ereseller",0` gesture that used to
             // run first is gone because it was measured to be irrelevant: on
@@ -16599,14 +18368,14 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
             // attached with the gesture never sent. It was a plausible theory
             // that the logs do not support, and it cost a round trip each time.
             let mut r2 = [0u8; 96];
-            let o2 = unsafe {
+            let o2 = {
                 at_exchange_budget(fd, -1, log, b"AT+CGATT=1", &mut r2[..], false, 8_000)
             };
             keeper_result(b"cgatt1 ", o2.map(|n| &r2[..n]));
             sleep_ms(5_000);
             let mut rep_b = [0u8; 96];
             let mut back = false;
-            if let Some(n) = unsafe {
+            if let Some(n) = {
                 at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut rep_b, false, 6_000)
             } {
                 let mut vals = [0i32; 1];
@@ -16614,17 +18383,25 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
                     back = vals[0] == 1;
                 }
             }
-            unsafe {
+            {
                 say(-1, log, "  pdn keep: PS detached, re-bind+CGATT=1 -> ");
                 put_dec(log, back as i32);
                 say(-1, log, "\n");
             }
             attached = back;
+            write_file_atomic(
+                KEEPER_REG,
+                KEEPER_REG_NEW,
+                if attached { b"1\n" } else { b"0\n" },
+            );
         }
         // A detached modem has no context worth repairing, and `CGACT=1` there just
         // spends AT traffic. Back off a minute and try the attach again.
         if !attached {
             clean_rounds = 0;
+            {
+                unlink_path(KEEPER_BUSY);
+            }
             sleep_ms(60_000);
             continue;
         }
@@ -16636,7 +18413,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // 1. Is it still up?
         let mut up = false;
         if let Some(n) =
-            unsafe { at_exchange_budget(fd, -1, log, b"AT+CGACT?", &mut rep, false, 6_000) }
+            { at_exchange_budget(fd, -1, log, b"AT+CGACT?", &mut rep, false, 6_000) }
         {
             if let Some(s) = cgact_state(&rep[..n], cid) {
                 up = s == 1;
@@ -16651,18 +18428,18 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
                 let mut c = [0u8; 16];
                 c[..11].copy_from_slice(b"AT+CGACT=0,");
                 c[11] = b'0' + (cid as u8);
-                let _ = unsafe {
+                let _ = {
                     at_exchange_budget(fd, -1, log, &c[..12], &mut rep, false, 12_000)
                 };
                 up = false;
             }
         } else if !up && IMS_PIN_CID {
             let mut c = [0u8; 32];
-            let mut cn = 0usize;
+            let mut cn;
             c[..11].copy_from_slice(b"AT+CGACT=1,");
             cn = 11;
             push_dec(&mut c, &mut cn, cid);
-            let _ = unsafe {
+            let _ = {
                 at_exchange_budget(fd, -1, log, &c[..cn], &mut rep, false, 20_000)
             };
             reactivated = true;
@@ -16681,18 +18458,18 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         let mut rep2 = [0u8; 640];
         let mut got_addr = false;
         if let Some(n) =
-            unsafe { at_exchange_budget(fd, -1, log, &q[..qn], &mut rep2, false, 8_000) }
+            { at_exchange_budget(fd, -1, log, &q[..qn], &mut rep2, false, 8_000) }
         {
             got_addr = stage_epdn(&rep2[..n], log, cid);
         }
         let mut c = [0u8; 40];
-        let mut cn = 0usize;
+        let mut cn;
         c[..13].copy_from_slice(b"AT+CGCONTRDP=");
         cn = 13;
         push_dec(&mut c, &mut cn, cid);
         let mut rep3 = [0u8; 640];
         if let Some(n) =
-            unsafe { at_exchange_budget(fd, -1, log, &c[..cn], &mut rep3, false, 8_000) }
+            { at_exchange_budget(fd, -1, log, &c[..cn], &mut rep3, false, 8_000) }
         {
             stage_cgcontrdp(&rep3[..n], log, cid, !got_addr);
         }
@@ -16705,7 +18482,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         //     See the comment there: it used to be this line, and a blocking
         //     descriptor meant the round never reached it.
         if reactivated || round % 4 == 0 {
-            unsafe {
+            {
                 say(-1, log, "  pdn keep ");
                 put_dec(log, round as i32);
                 say(-1, log, ": up=");
@@ -16718,12 +18495,11 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // awake for a URC that is not coming. If the channel is quiet, skip the
         // wait; a request that arrives later stays in the pty and is answered
         // on the next round, or as soon as this poll sees it.
-        let quiet = unsafe {
-            let mut pfd = [fd as i32, 1i32, 0i32];
-            sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 0) <= 0
+        let quiet = {
+                        poll_one(fd, 1, 0).0 <= 0
         };
         if !quiet {
-            let _ = unsafe { answer_eimspdis(fd, log, -1, 300, 4) };
+            let _ = { answer_eimspdis(fd, log, -1, 300, 4) };
         }
         // How often to poll the modem, and why it is not a constant.
         //
@@ -16743,7 +18519,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         // within five minutes.
         // `call_live`, not `call_running`: the call child is forked by the
         // console process, so this keeper's own CALL_PID is always -1.
-        let lit = exists(AWAKE_FILE);
+        let mut lit = exists(AWAKE_FILE);
         let call = call_live();
         let clean = cfun_seen
             && cfun == 1
@@ -16761,23 +18537,34 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         } else if lit || clean_rounds < 3 {
             60_000
         } else {
-            300_000
+            900_000
         };
         // Sleep in short slices so a panel wake or a post-nap kick is noticed
         // without waiting out the whole backoff. LTE and IMS are checked on the
         // next round, which this returns to as soon as either marker appears.
+        {
+            unlink_path(KEEPER_BUSY);
+        }
         let mut left = wait;
         while left > 0 {
-            let slice = if left > 1_000 { 1_000 } else { left };
+            let step = if lit { 1_000 } else { 30_000 };
+            let slice = if left > step { step } else { left };
             sleep_ms(slice);
             left -= slice;
+            if lit && !exists(AWAKE_FILE) && !call_live() {
+                lit = false;
+                if !urc_muted && !exists(AIRPLANE_FILE) {
+                    radio_urc_filter(fd, log, true);
+                    urc_muted = true;
+                }
+            }
             if exists(RADIO_REQ) {
                 clean_rounds = 0;
                 break;
             }
             if exists(RADIO_KICK) {
-                unsafe {
-                    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_KICK) as usize, 0);
+                {
+                    unlink_path(RADIO_KICK);
                 }
                 clean_rounds = 0;
                 break;
@@ -16794,7 +18581,7 @@ fn pdn_keeper_round(fd: isize, log: isize) -> bool {
         }
     }
 }
-unsafe fn data_probe(tty: isize, log: isize) {
+fn data_probe(tty: isize, log: isize) {
     const TARGETS: [([u8; 4], u16); 4] = [
         ([1, 1, 1, 1], 80),
         ([1, 0, 0, 1], 80),
@@ -16828,7 +18615,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
         out_dec2(tty, log, port as i32);
         out2(tty, log, b"\n");
 
-        let fd = sys3(SYS_SOCKET, 2, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        let fd = socket_fd(2, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             out2(tty, log, b"data: socket failed\n");
             continue;
@@ -16839,7 +18626,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
         sa[0..2].copy_from_slice(&(2u16).to_le_bytes());
         sa[2..4].copy_from_slice(&port.to_be_bytes());
         sa[4..8].copy_from_slice(&ip);
-        let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 16);
+        let mut r = connect_bytes(fd, &sa[..16]);
         if r == -115 {
             // EINPROGRESS: the SYN is out. 8 s covers two TCP retransmits, so a
             // dead path costs a timeout instead of hanging PID 1.
@@ -16847,7 +18634,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
             out2(tty, log, b"data: poll revents=");
             out_dec2(tty, log, ev);
             out2(tty, log, b"\n");
-            r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 16);
+            r = connect_bytes(fd, &sa[..16]);
         }
         out2(tty, log, b"data: connect=");
         out_dec2(tty, log, r as i32);
@@ -16855,7 +18642,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
         // 0, or EISCONN when the non-blocking retry finds it already established.
         if r == 0 || r == -106 {
             reachable = true;
-            let w = sys3(SYS_WRITE, fd as usize, req.as_ptr() as usize, req.len());
+            let w = unsafe { sys3(SYS_WRITE, fd as usize, req.as_ptr() as usize, req.len()) };
             out2(tty, log, b"data: wrote=");
             out_dec2(tty, log, w as i32);
             let ev = wait_fd(fd, 1, 6000);
@@ -16863,7 +18650,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
             out_dec2(tty, log, ev);
             out2(tty, log, b"\n");
             let mut buf = [0u8; 96];
-            let n = sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len());
+            let n = unsafe { sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
             out2(tty, log, b"data: read=");
             out_dec2(tty, log, n as i32);
             out2(tty, log, b"\n");
@@ -16880,7 +18667,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
                 out2(tty, log, b"]\n");
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if reachable {
             break;
         }
@@ -16908,7 +18695,7 @@ unsafe fn data_probe(tty: isize, log: isize) {
 /// P-CSCF is dropped by the network even when everything is correct. A reply from
 /// 2606:4700:4700::1111 proves the path; the P-CSCF's own reachability then belongs
 /// to the vendor stack and its IPsec state.
-unsafe fn v6_probe(tty: isize, log: isize) {
+fn v6_probe(tty: isize, log: isize) {
     const TARGETS: [([u8; 16], u16); 2] = [
         (
             [
@@ -17031,39 +18818,39 @@ unsafe fn v6_probe(tty: isize, log: isize) {
     // point at the gateway dropping global-address traffic.
     if gw_known {
         let idx = if_index(&defdev[..defdev_len.max(1)]);
-        let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+        let fd = socket_fd(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
         if fd >= 0 && idx >= 0 {
             let mut hops: i32 = 255;
             for opt in [18usize, 16usize] {
-                sys5(
+                unsafe { sys5(
                     SYS_SETSOCKOPT,
                     fd as usize,
                     41,
                     opt,
                     &mut hops as *mut i32 as usize,
                     4,
-                );
+                ) };
             }
             let mut sa = [0u8; 28];
             sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
             sa[8..24].copy_from_slice(&gw);
             sa[24..28].copy_from_slice(&(idx as u32).to_le_bytes());
             let mut answered = false;
-            if sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28) >= 0 {
+            if connect_bytes(fd, &sa[..28]) >= 0 {
                 // type 128 (echo request), code 0, checksum filled by the kernel,
                 // identifier 0x5658 ("VX"), sequence 1.
                 let pkt = [128u8, 0, 0, 0, 0x56, 0x58, 0x00, 0x01];
-                if sys3(SYS_WRITE, fd as usize, pkt.as_ptr() as usize, pkt.len()) == 8 {
+                if unsafe { sys3(SYS_WRITE, fd as usize, pkt.as_ptr() as usize, pkt.len()) } == 8 {
                     if wait_fd(fd, 1, 3000) > 0 {
                         let mut b = [0u8; 64];
-                        let n = sys3(SYS_READ, fd as usize, b.as_mut_ptr() as usize, b.len());
+                        let n = unsafe { sys3(SYS_READ, fd as usize, b.as_mut_ptr() as usize, b.len()) };
                         if n >= 8 && b[0] == 129 {
                             answered = true;
                         }
                     }
                 }
             }
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
             out2(tty, log, b"v6: router_echo=");
             out_dec2(tty, log, answered as i32);
             out2(tty, log, b"\n");
@@ -17083,7 +18870,7 @@ unsafe fn v6_probe(tty: isize, log: isize) {
         out_dec2(tty, log, port as i32);
         out2(tty, log, b"\n");
 
-        let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        let fd = socket_fd(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             out2(tty, log, b"v6: socket failed\n");
             continue;
@@ -17094,20 +18881,20 @@ unsafe fn v6_probe(tty: isize, log: isize) {
         sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
         sa[2..4].copy_from_slice(&port.to_be_bytes());
         sa[8..24].copy_from_slice(&ip);
-        let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+        let mut r = connect_bytes(fd, &sa[..28]);
         if r == -115 {
             let ev = wait_fd(fd, 4, 8000);
             out2(tty, log, b"v6: poll revents=");
             out_dec2(tty, log, ev);
             out2(tty, log, b"\n");
-            r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+            r = connect_bytes(fd, &sa[..28]);
         }
         out2(tty, log, b"v6: connect=");
         out_dec2(tty, log, r as i32);
         out2(tty, log, b"\n");
         if r == 0 || r == -106 {
             reachable = true;
-            let w = sys3(SYS_WRITE, fd as usize, req.as_ptr() as usize, req.len());
+            let w = unsafe { sys3(SYS_WRITE, fd as usize, req.as_ptr() as usize, req.len()) };
             out2(tty, log, b"v6: wrote=");
             out_dec2(tty, log, w as i32);
             let ev = wait_fd(fd, 1, 6000);
@@ -17115,7 +18902,7 @@ unsafe fn v6_probe(tty: isize, log: isize) {
             out_dec2(tty, log, ev);
             out2(tty, log, b"\n");
             let mut buf = [0u8; 96];
-            let n = sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len());
+            let n = unsafe { sys3(SYS_READ, fd as usize, buf.as_mut_ptr() as usize, buf.len()) };
             out2(tty, log, b"v6: read=");
             out_dec2(tty, log, n as i32);
             out2(tty, log, b"\n");
@@ -17130,7 +18917,7 @@ unsafe fn v6_probe(tty: isize, log: isize) {
                 out2(tty, log, b"]\n");
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if reachable {
             break;
         }
@@ -17323,7 +19110,7 @@ fn route6_lookup(dst: &[u8; 16], dev: &mut [u8; 16], dev_len: &mut usize, gw: &m
 /// `connect=0` proved a handshake happened but not which PDN carried it, and the
 /// P-CSCF route was inferred rather than read. The last block here is the one that
 /// settles it -- a longest-prefix lookup of the P-CSCF in the kernel's own table.
-unsafe fn net6_report(tty: isize, log: isize) {
+fn net6_report(tty: isize, log: isize) {
     let mut buf = [0u8; 2048];
     let n = read_file_bytes(b"/proc/net/if_inet6\0", &mut buf);
     out2(tty, log, b"net6: --- addresses ---\n");
@@ -17496,7 +19283,7 @@ unsafe fn net6_report(tty: isize, log: isize) {
 ///
 /// `bearer` is the interface name the IMS PDN owns; it may be empty, in which case
 /// the verdict can only report the device the packet leaves by.
-unsafe fn net6_route_one(addr_text: &[u8], bearer: &[u8], tty: isize, log: isize) {
+fn net6_route_one(addr_text: &[u8], bearer: &[u8], tty: isize, log: isize) {
     let mut dst = [0u8; 16];
     if !ipv6_parse_text(addr_text, &mut dst) {
         out2(tty, log, b"net6:   cannot parse this address\n");
@@ -17540,8 +19327,8 @@ unsafe fn net6_route_one(addr_text: &[u8], bearer: &[u8], tty: isize, log: isize
 /// Split out of `pcs_probe` so the real ports and the control port go through
 /// byte-identical code. A control that took a different path would not be a
 /// control.
-unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, log: isize) -> isize {
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, log: isize) -> isize {
+    let fd = socket_fd(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if fd < 0 {
         return -1;
     }
@@ -17549,7 +19336,7 @@ unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, lo
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
     sa[2..4].copy_from_slice(&port.to_be_bytes());
     sa[8..24].copy_from_slice(pc);
-    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    let mut r = connect_bytes(fd, &sa[..28]);
     if r == -115 {
         let ev = wait_fd(fd, 4, 8000);
         if !quiet {
@@ -17557,14 +19344,14 @@ unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, lo
             out_dec2(tty, log, ev);
             out2(tty, log, b"\n");
         }
-        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+        r = connect_bytes(fd, &sa[..28]);
     }
     if !quiet {
         out2(tty, log, b"pcs: connect=");
         out_dec2(tty, log, r as i32);
         out2(tty, log, b"\n");
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     r
 }
 
@@ -17579,7 +19366,7 @@ unsafe fn tcp_connect_once(pc: &[u8; 16], port: u16, quiet: bool, tty: isize, lo
 /// the bearer carries traffic and moves the problem back into SIP; a timeout on
 /// every sequence, while `Ip6OutRequests` in net6 still climbs, proves the bearer
 /// does not. Either answer is worth more than another theory.
-unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
+fn ping6(tty: isize, log: isize, arg: &[u8]) {
     let mut pos = 0usize;
     let a = next_word(arg, &mut pos);
     if a.is_empty() {
@@ -17612,7 +19399,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
     out_dec2(tty, log, count);
     out2(tty, log, b"\n");
 
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+    let fd = socket_fd(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
     if fd < 0 {
         out2(tty, log, b"ping6: cannot open an ICMPv6 raw socket\n");
         return;
@@ -17623,9 +19410,9 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
     let mut sa = [0u8; 28];
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
     sa[8..24].copy_from_slice(&dst);
-    if sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28) < 0 {
+    if connect_bytes(fd, &sa[..28]) < 0 {
         out2(tty, log, b"ping6: connect failed -- no route out of the bearer\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         return;
     }
 
@@ -17641,7 +19428,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
         msg[4..6].copy_from_slice(&id.to_be_bytes());
         msg[6..8].copy_from_slice(&(seq as u16).to_be_bytes());
         msg[8..16].copy_from_slice(b"vortex6\0");
-        let w = sys4(SYS_WRITE, fd as usize, msg.as_ptr() as usize, 16, 0);
+        let w = unsafe { sys4(SYS_WRITE, fd as usize, msg.as_ptr() as usize, 16, 0) };
         if w < 0 {
             out2(tty, log, b"ping6: write failed errno ");
             out_dec2(tty, log, -(w as i32));
@@ -17653,8 +19440,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
         while left > 0 && !replied {
             let step = if left >= 250 { 250 } else { left };
             left -= step;
-            let mut pfd = [fd as i32, 1i32, 0i32];
-            if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, step as usize) <= 0 {
+                        if poll_one(fd, 1, step as i32).0 <= 0 {
                 continue;
             }
             let mut buf = [0u8; 256];
@@ -17667,7 +19453,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
             m[4..8].copy_from_slice(&28u32.to_le_bytes());
             m[8..12].copy_from_slice(&(iov.as_mut_ptr() as u32).to_le_bytes());
             m[12..16].copy_from_slice(&1u32.to_le_bytes());
-            let n = sys3(SYS_RECVMSG, fd as usize, m.as_mut_ptr() as usize, 0);
+            let n = unsafe { sys3(SYS_RECVMSG, fd as usize, m.as_mut_ptr() as usize, 0) };
             if n < 8 {
                 continue;
             }
@@ -17702,7 +19488,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
     out2(tty, log, b"/");
     out_dec2(tty, log, count);
     out2(tty, log, b" replies\n");
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
 }
 
 /// Is the P-CSCF's signalling port actually reachable?
@@ -17717,7 +19503,7 @@ unsafe fn ping6(tty: isize, log: isize, arg: &[u8]) {
 /// result is only called reachable when the real port answers and the controls do
 /// not. Without that comparison every "the P-CSCF answers on its signalling port"
 /// claim in docs/MODEM-CALLS.md would rest on an unvalidated number.
-unsafe fn pcs_probe(tty: isize, log: isize) {
+fn pcs_probe(tty: isize, log: isize) {
     let mut txt = [0u8; 64];
     let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
     let mut end = n;
@@ -17813,7 +19599,7 @@ unsafe fn pcs_probe(tty: isize, log: isize) {
 ///
 /// The `ClientHello` carries an SNI for the IMS domain, because a server that
 /// selects its certificate by name may alert without one.
-unsafe fn tls_hello_probe(tty: isize, log: isize) {
+fn tls_hello_probe(tty: isize, log: isize) {
     let mut txt = [0u8; 64];
     let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
     let mut end = n;
@@ -17925,7 +19711,7 @@ unsafe fn tls_hello_probe(tty: isize, log: isize) {
         out2(tty, log, b":");
         out_dec2(tty, log, port as i32);
         out2(tty, log, b"\n");
-        let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        let fd = socket_fd(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             out2(tty, log, b"tls: socket failed\n");
             return;
@@ -17934,20 +19720,20 @@ unsafe fn tls_hello_probe(tty: isize, log: isize) {
         sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
         sa[2..4].copy_from_slice(&port.to_be_bytes());
         sa[8..24].copy_from_slice(&pc);
-        let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+        let mut r = connect_bytes(fd, &sa[..28]);
         if r == -115 {
             let _ = wait_fd(fd, 4, 8000);
-            r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+            r = connect_bytes(fd, &sa[..28]);
         }
         if r != 0 && r != -106 {
             out2(tty, log, b"tls: no connect\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
             continue;
         }
         let mut sent = 0usize;
         let mut guard = 0;
         while sent < w && guard < 20 {
-            let k = sys3(SYS_WRITE, fd as usize, h[sent..w].as_ptr() as usize, w - sent);
+            let k = unsafe { sys3(SYS_WRITE, fd as usize, h[sent..w].as_ptr() as usize, w - sent) };
             if k > 0 {
                 sent += k as usize;
             } else if k == -11 {
@@ -17981,7 +19767,7 @@ unsafe fn tls_hello_probe(tty: isize, log: isize) {
                 break;
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         out_dec2(tty, log, got as i32);
         out2(tty, log, b" back");
         if got >= 2 {
@@ -18025,7 +19811,7 @@ unsafe fn tls_hello_probe(tty: isize, log: isize) {
 /// Stock's log says plaintext works (its first REGISTER is sent before any XFRM
 /// policy exists and earns a 401 in 129 ms), so a silent answer here would mean the
 /// difference is the *channel* rather than the message.
-unsafe fn sip_raw(tty: isize, log: isize) {
+fn sip_raw(tty: isize, log: isize) {
     let mut txt = [0u8; 64];
     let n = read_file_bytes(b"/tmp/ims-pcscf\0", &mut txt);
     let mut end = n;
@@ -18042,7 +19828,7 @@ unsafe fn sip_raw(tty: isize, log: isize) {
         return;
     }
     data_keep();
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    let fd = socket_fd(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if fd < 0 {
         out2(tty, log, b"raw: socket failed\n");
         return;
@@ -18051,20 +19837,20 @@ unsafe fn sip_raw(tty: isize, log: isize) {
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
     sa[2..4].copy_from_slice(&5060u16.to_be_bytes());
     sa[8..24].copy_from_slice(&pc);
-    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    let mut r = connect_bytes(fd, &sa[..28]);
     if r == -115 {
         let _ = wait_fd(fd, 4, 8000);
-        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+        r = connect_bytes(fd, &sa[..28]);
     }
     if r != 0 && r != -106 {
         out2(tty, log, b"raw: connect failed\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         return;
     }
     // Not SIP. Any RFC 3261 parser answers this with 400 or 505; a port that is
     // not parsing SIP at all answers with silence.
     let junk = b"NOTSIP\r\n\r\n";
-    let _ = sys3(SYS_WRITE, fd as usize, junk.as_ptr() as usize, junk.len());
+    let _ = unsafe { sys3(SYS_WRITE, fd as usize, junk.as_ptr() as usize, junk.len()) };
     out2(tty, log, b"raw: sent 9 junk bytes\n");
     let mut buf = [0u8; 512];
     let mut got = 0usize;
@@ -18089,7 +19875,7 @@ unsafe fn sip_raw(tty: isize, log: isize) {
             break;
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     out2(tty, log, b"raw: received ");
     out_dec2(tty, log, got as i32);
     out2(tty, log, if closed { b" then EOF\n" } else { b", open\n" });
@@ -18124,7 +19910,7 @@ unsafe fn sip_raw(tty: isize, log: isize) {
 /// The console beat is refreshed between attempts: three blocking exchanges can
 /// approach the 60 s stale threshold, and PID 1 would then respawn a console that
 /// was working correctly.
-unsafe fn sip_register_all(tty: isize, log: isize) {
+fn sip_register_all(tty: isize, log: isize) {
     let mut list = [0u8; 256];
     let n = read_file_bytes(b"/tmp/ims-pcscf-all\0", &mut list);
     if n == 0 {
@@ -18175,7 +19961,7 @@ unsafe fn sip_register_all(tty: isize, log: isize) {
 /// we have parsed, and IMS identity on a USIM-only profile is the IMSI in the home
 /// domain, `ims.mnc<MNC>.mcc<MCC>.gprs`. Both halves come from `AT+CIMI`, so the
 /// request cannot silently disagree with the SIM that is in the handset.
-unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
+fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // --- the P-CSCF -----------------------------------------------------------
     //
     // `reg` uses the stored anchor. `reg6 <ipv6>` overrides it, which exists so the
@@ -18456,7 +20242,7 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // Route the anchor out of its own bearer before connecting. This is the fix
     // for 13.52: without it the P-CSCF is reached over the internet PDN.
     let _ = ensure_pcscf_route(log);
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    let fd = socket_fd(AF_INET6, SOCK_STREAM | SOCK_NONBLOCK, 0);
     if fd < 0 {
         out2(tty, log, b"reg: socket failed\n");
         return;
@@ -18471,7 +20257,7 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // that assigned you an address discards traffic claiming any other one, which
     // is consistent with what we measured: TCP accepted, 751 bytes written, no
     // response, no close.
-    let mut bound = false;
+    let mut bound;
     {
         let mut f = [0u8; 64];
         let fk = read_file_bytes(b"/tmp/ims-addr\0", &mut f);
@@ -18494,11 +20280,11 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
             // saw in Contact is entitled to ignore a request whose Contact port it
             // cannot reach, so match stock before concluding anything else.
             ba[2..4].copy_from_slice(&5060u16.to_be_bytes());
-            bound = sys3(SYS_BIND, fd as usize, ba.as_ptr() as usize, 28) >= 0;
+            bound = bind_bytes(fd, &ba[..28]) >= 0;
             let mut which = 5060u16;
             if !bound {
                 ba[2..4].copy_from_slice(&0u16.to_be_bytes());
-                bound = sys3(SYS_BIND, fd as usize, ba.as_ptr() as usize, 28) >= 0;
+                bound = bind_bytes(fd, &ba[..28]) >= 0;
                 which = 0;
             }
             let mut mt = [0u8; 52];
@@ -18516,26 +20302,26 @@ unsafe fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
     sa[2..4].copy_from_slice(&5060u16.to_be_bytes());
     sa[8..24].copy_from_slice(&pc);
-    let mut r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+    let mut r = connect_bytes(fd, &sa[..28]);
     if r == -115 {
         let _ = wait_fd(fd, 4, 8000);
-        r = sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28);
+        r = connect_bytes(fd, &sa[..28]);
     }
     if r != 0 && r != -106 {
         out2(tty, log, b"reg: connect failed\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         return;
     }
     let mut me = [0u8; 16];
     {
         let mut ga = [0u8; 28];
         let mut gl = 28i32;
-        if sys3(
+        if unsafe { sys3(
             SYS_GETSOCKNAME,
             fd as usize,
             ga.as_mut_ptr() as usize,
             &mut gl as *mut i32 as usize,
-        ) >= 0
+        ) } >= 0
         {
             me.copy_from_slice(&ga[8..24]);
         }
@@ -18652,12 +20438,12 @@ spi-c=0f3a11c3; spi-s=52b7e006; port-c=50002; port-s=50003\r\n");
     let mut sent = 0usize;
     let mut guard = 0;
     while sent < rl && guard < 40 {
-        let w = sys3(
+        let w = unsafe { sys3(
             SYS_WRITE,
             fd as usize,
             req[sent..rl].as_ptr() as usize,
             rl - sent,
-        );
+        ) };
         if w > 0 {
             sent += w as usize;
         } else if w == -11 {
@@ -18700,7 +20486,7 @@ spi-c=0f3a11c3; spi-s=52b7e006; port-c=50002; port-s=50003\r\n");
             break;
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     out2(tty, log, b"reg: received ");
     out_dec2(tty, log, got as i32);
     out2(tty, log, b" bytes");
@@ -18918,40 +20704,40 @@ fn ipv6_parse_text(t: &[u8], out: &mut [u8; 16]) -> bool {
 /// One ICMPv6 echo request to `dst`, with `scope` as the interface index for a
 /// link-local destination (0 for a global one). Returns true if a Type 129 reply
 /// came back.
-unsafe fn icmp6_echo(dst: &[u8; 16], scope: isize) -> bool {
-    let fd = sys3(SYS_SOCKET, AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
+fn icmp6_echo(dst: &[u8; 16], scope: isize) -> bool {
+    let fd = socket_fd(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6);
     if fd < 0 {
         return false;
     }
     let mut hops: i32 = 255;
     for opt in [18usize, 16usize] {
-        sys5(
+        unsafe { sys5(
             SYS_SETSOCKOPT,
             fd as usize,
             41,
             opt,
             &mut hops as *mut i32 as usize,
             4,
-        );
+        ) };
     }
     let mut sa = [0u8; 28];
     sa[0..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
     sa[8..24].copy_from_slice(dst);
     sa[24..28].copy_from_slice(&(scope.max(0) as u32).to_le_bytes());
     let mut answered = false;
-    if sys3(SYS_CONNECT, fd as usize, sa.as_ptr() as usize, 28) >= 0 {
+    if connect_bytes(fd, &sa[..28]) >= 0 {
         let pkt = [128u8, 0, 0, 0, 0x56, 0x58, 0x00, 0x01];
-        if sys3(SYS_WRITE, fd as usize, pkt.as_ptr() as usize, pkt.len()) == 8 {
+        if unsafe { sys3(SYS_WRITE, fd as usize, pkt.as_ptr() as usize, pkt.len()) } == 8 {
             if wait_fd(fd, 1, 3000) > 0 {
                 let mut b = [0u8; 64];
-                let n = sys3(SYS_READ, fd as usize, b.as_mut_ptr() as usize, b.len());
+                let n = unsafe { sys3(SYS_READ, fd as usize, b.as_mut_ptr() as usize, b.len()) };
                 if n >= 8 && b[0] == 129 {
                     answered = true;
                 }
             }
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     answered
 }
 
@@ -18960,12 +20746,12 @@ fn if_del_addr6(index: isize, addr: &[u8; 16]) -> isize {
     let mut req = [0u8; 24];
     req[..16].copy_from_slice(addr);
     req[20..24].copy_from_slice(&(index as i32).to_le_bytes());
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCDIFADDR6, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCDIFADDR6, &mut req);
+    { close_fd(fd) };
     r
 }
 
@@ -18975,12 +20761,12 @@ fn if_add_addr6(index: isize, addr: &[u8; 16], prefix: u32) -> isize {
     req[..16].copy_from_slice(addr);
     req[16..20].copy_from_slice(&prefix.to_le_bytes());
     req[20..24].copy_from_slice(&(index as i32).to_le_bytes());
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCSIFADDR6, req.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCSIFADDR6, &mut req);
+    { close_fd(fd) };
     r
 }
 
@@ -18993,12 +20779,12 @@ fn if_add_route6_via(index: isize, gw: &[u8; 16]) -> isize {
                                                              // rtmsg_dst_len stays 0: this is the default route.
     msg[64..68].copy_from_slice(&(RTF_UP | RTF_GATEWAY).to_le_bytes());
     msg[68..72].copy_from_slice(&(index as i32).to_le_bytes());
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCADDRT6, msg.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCADDRT6, &mut msg);
+    { close_fd(fd) };
     r
 }
 
@@ -19092,12 +20878,12 @@ fn if_add_route6(index: isize, dst: &[u8; 16], prefix: u16) -> isize {
     msg[56..60].copy_from_slice(&0u32.to_le_bytes()); // rtmsg_metric
     msg[64..68].copy_from_slice(&RTF_UP.to_le_bytes()); // rtmsg_flags
     msg[68..72].copy_from_slice(&(index as i32).to_le_bytes()); // rtmsg_ifindex
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCADDRT6, msg.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCADDRT6, &mut msg);
+    { close_fd(fd) };
     r
 }
 
@@ -19125,12 +20911,12 @@ fn if_add_route6_gw(index: isize, dst: &[u8; 16], prefix: u16, gw: &[u8; 16]) ->
     msg[56..60].copy_from_slice(&1024u32.to_le_bytes()); // rtmsg_metric
     msg[64..68].copy_from_slice(&(RTF_UP | RTF_GATEWAY).to_le_bytes());
     msg[68..72].copy_from_slice(&(index as i32).to_le_bytes());
-    let fd = unsafe { sys3(SYS_SOCKET, AF_INET6, SOCK_DGRAM, 0) };
+    let fd = { socket_fd(AF_INET6, SOCK_DGRAM, 0) };
     if fd < 0 {
         return -1;
     }
-    let r = unsafe { sys3(SYS_IOCTL, fd as usize, SIOCADDRT6, msg.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let r = ioctl_ref(fd, SIOCADDRT6, &mut msg);
+    { close_fd(fd) };
     r
 }
 
@@ -19141,7 +20927,7 @@ fn if_add_route6_gw(index: isize, dst: &[u8; 16], prefix: u16, gw: &[u8; 16]) ->
 /// address, `/128`. A `/128` is deliberate: it changes nothing else on the phone,
 /// so a mistake here cannot disturb the default internet path the UI and the rest
 /// of the OS depend on.
-unsafe fn ensure_pcscf_route(log: isize) -> isize {
+fn ensure_pcscf_route(log: isize) -> isize {
     let mut pc = [0u8; 64];
     let pn = read_file_bytes(b"/tmp/ims-pcscf\0", &mut pc);
     let mut e = pn;
@@ -19224,7 +21010,7 @@ unsafe fn ensure_pcscf_route(log: isize) -> isize {
 /// not the cid -- v230/v231 sent aid 1 only, on the assumption it matched the cid,
 /// and got silence for every attempt. Both are tried for every aid instead.
 fn build_epdn(out: &mut [u8], aid: i32, mode: &[u8]) -> usize {
-    let mut n = 0usize;
+    let mut n;
     out[..8].copy_from_slice(b"AT+EPDN=");
     n = 8;
     push_dec(out, &mut n, aid);
@@ -19249,7 +21035,7 @@ fn build_epdn(out: &mut [u8], aid: i32, mode: &[u8]) -> usize {
 /// `"ifst"` the interface status. Stock only ever needs one of them because it is
 /// told the aid by the RIL state machine; we are not, so all four are probed and the
 /// raw replies logged. `CGPADDR` is the 3GPP equivalent and costs one line.
-unsafe fn epdn_probe_all(fd: isize, log: isize, lf: isize) {
+fn epdn_probe_all(fd: isize, log: isize, lf: isize) {
     if lf >= 0 {
         write_fd(lf, b"== epdn probe: CGPADDR + aid 0..3 addr/ifst ==\n");
     }
@@ -19293,7 +21079,7 @@ fn stage_iface(log: isize, lf: isize, name: &[u8], addr: &[u8; 16], prefix: u32,
     let r_def = 0isize;
     let mut txt = [0u8; 48];
     let tn = ipv6_to_text(addr, &mut txt);
-    unsafe {
+    {
         say(-1, log, "  staged ");
         say_bytes(-1, log, name);
         say(-1, log, " idx=");
@@ -19340,7 +21126,7 @@ fn stage_iface(log: isize, lf: isize, name: &[u8], addr: &[u8; 16], prefix: u32,
 /// the modem's request sat unanswered and the hand-off of the discovered address
 /// to the IMS stack had no reply to wait for. Bounded by `ms` of quiet and by
 /// `max` answers, so a modem that spams the URC cannot hold the boot up.
-unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -> u32 {
+fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -> u32 {
     let mut answered = 0u32;
     // Wall-clock deadline, NOT an accumulated count of poll timeouts.
     //
@@ -19357,8 +21143,7 @@ unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -
     let deadline = now_ms() + ms;
     let mut buf = [0u8; 256];
     while now_ms() < deadline && answered < max {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200) <= 0 {
+                if poll_one(fd, 1, 200).0 <= 0 {
             continue;
         }
         let got = read_fd(fd, &mut buf);
@@ -19368,7 +21153,7 @@ unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -
         let hay = &buf[..got as usize];
         // The modem names the bearer's netdev in this same URC stream; see
         // `note_modem_iface` for why a name derived from the cid is not enough.
-        unsafe {
+        {
             note_modem_iface(hay);
         }
         if lf >= 0 {
@@ -19475,14 +21260,13 @@ unsafe fn answer_eimspdis(fd: isize, log: isize, lf: isize, ms: i64, max: u32) -
 /// Returns the number of bytes read. `quiet_ms` is how long the node must stay
 /// silent before the burst is considered over; `max_ms` bounds the whole drain so a
 /// permanent flood cannot wedge the caller the way v314 did.
-unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64) -> u32 {
+fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64) -> u32 {
     let mut total = 0u32;
     let mut quiet = 0i64;
     let mut spent = 0i64;
     let mut buf = [0u8; 512];
     while quiet < quiet_ms && spent < max_ms {
-        let mut pfd = [fd as i32, 1i32, 0i32];
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 250) <= 0 {
+                if poll_one(fd, 1, 250).0 <= 0 {
             quiet += 250;
             spent += 250;
             continue;
@@ -19531,7 +21315,7 @@ unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64
                     // for, and guessing it earns CME ERROR 5636.
                     let mut v = [0i32; 1];
                     if ints_after(&hay[s..e], b"+EIF:", &mut v) > 0 {
-                        IMS_EIF_ID = v[0];
+                        IMS_EIF_ID.store(v[0], Ordering::Relaxed);
                     }
                 }
                 if find_bytes(&hay[s..e], b"+EIMSPDN:").is_some() {
@@ -19549,7 +21333,7 @@ unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64
                     if find_bytes(&hay[s..e], b"notify").is_some() {
                         let mut v = [0i32; 2];
                         if ints_after(&hay[s..e], b"notify", &mut v) > 0 {
-                            IMS_NOTIFY_AID = v[0];
+                            IMS_NOTIFY_AID.store(v[0], Ordering::Relaxed);
                             write_fd(log, b"modem: IMS PDN proposed, aid=");
                             let mut d = [0u8; 12];
                             let mut dn = 0usize;
@@ -19636,7 +21420,7 @@ unsafe fn drain_urc(fd: isize, log: isize, lf: isize, quiet_ms: i64, max_ms: i64
 const URC_NODE: &[u8] = b"/dev/radio/pttynoti\0";
 
 fn open_urc(log: isize, lf: isize) -> isize {
-    unsafe {
+    {
         let fd = open(URC_NODE, O_RDWR | O_NONBLOCK | O_NOCTTY, 0);
         if fd < 0 {
             say(-1, log, "  URC node open failed");
@@ -19698,10 +21482,10 @@ fn eif_report(
     v4: Option<[u8; 4]>,
     have_v6: bool,
 ) {
-    unsafe { eif_report_inner(log, lf, iofd, v6, prefix, v4, have_v6) }
+    eif_report_inner(log, lf, iofd, v6, prefix, v4, have_v6)
 }
 
-unsafe fn eif_report_inner(
+fn eif_report_inner(
     log: isize,
     lf: isize,
     iofd: isize,
@@ -19710,7 +21494,7 @@ unsafe fn eif_report_inner(
     v4: Option<[u8; 4]>,
     have_v6: bool,
 ) {
-    let announced = unsafe { IMS_EIF_ID };
+    let announced = { IMS_EIF_ID.load(Ordering::Relaxed) };
     let mut ids = [100i32, 0i32, 1i32];
     let mut nids = 3usize;
     if announced >= 0 {
@@ -19731,7 +21515,7 @@ unsafe fn eif_report_inner(
         c[n..n + q].copy_from_slice(&Q[..q]);
         n += q;
         let mut rep = [0u8; 256];
-        let rn = unsafe { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
+        let rn = { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
         let ok = rn > 0
             && find_bytes(&rep[..rn as usize], b"OK").is_some()
             && find_bytes(&rep[..rn as usize], b"ERROR").is_none();
@@ -19745,7 +21529,7 @@ unsafe fn eif_report_inner(
         return;
     }
         say(-1, log, "  eif: interface ");
-        unsafe { put_dec(log, live) };
+        { put_dec(log, live) };
         say(-1, log, " reported up; sending ipupdate\n");
         // Stock leaves 282 ms between the status report and the address, and the
         // modem proposes the IMS PDN 7 ms after the address lands, so the two are one
@@ -19809,12 +21593,12 @@ unsafe fn eif_report_inner(
         c[n] = b'"';
         n += 1;
         let mut rep = [0u8; 256];
-        let rn = unsafe { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
+        let rn = { modem_at_logged_buf(iofd, log, lf, &c[..n], &mut rep) };
         let ok = rn > 0
             && find_bytes(&rep[..rn as usize], b"OK").is_some()
             && find_bytes(&rep[..rn as usize], b"ERROR").is_none();
         say(-1, log, "  eif: ipupdate shape ");
-        unsafe { put_dec(log, k as i32) };
+        { put_dec(log, k as i32) };
         say(-1, log, " ->");
         if ok {
             say(-1, log, " OK\n");
@@ -19904,11 +21688,11 @@ fn borrowed_ims_address(ims_if: &[u8], out: &mut [u8; 16]) -> Option<u32> {
 /// thing from the other side: its IMS context is 1 and its URC names `"ccmni0"`.
 /// The modem numbers data interfaces by activation order, not by cid, so a name
 /// derived from the cid is a guess -- and on this boot it was the wrong interface.
-static mut MODEM_IFACE: [u8; 16] = [0; 16];
-static mut MODEM_IFACE_LEN: usize = 0;
+static MODEM_IFACE: BssCell<[u8; 16]> = BssCell::new([0; 16]);
+static MODEM_IFACE_LEN: AtomicUsize = AtomicUsize::new(0);
 
 /// Remember the last `"ccmniN"` the modem named in this read.
-unsafe fn note_modem_iface(hay: &[u8]) {
+fn note_modem_iface(hay: &[u8]) {
     let mut from = 0usize;
     while let Some(rel) = find_bytes(&hay[from..], b"\"ccmni") {
         let s = from + rel + 1;
@@ -19918,9 +21702,9 @@ unsafe fn note_modem_iface(hay: &[u8]) {
             e += 1;
         }
         if e > s && e < hay.len() && hay[e] == b'"' && e - s >= 6 {
-            unsafe {
-                MODEM_IFACE[..e - s].copy_from_slice(&hay[s..e]);
-                MODEM_IFACE_LEN = e - s;
+            {
+                MODEM_IFACE.borrow_mut()[..e - s].copy_from_slice(&hay[s..e]);
+                MODEM_IFACE_LEN.store(e - s, Ordering::Relaxed);
             }
         }
         from = if e > from { e } else { from + rel + 1 };
@@ -19934,9 +21718,9 @@ unsafe fn note_modem_iface(hay: &[u8]) {
 /// context 1 -> `ccmni0`, our context 2 -> `ccmni1`), and only then the old
 /// `ccmni<cid>`.
 fn ims_iface_name(cid: i32, out: &mut [u8; 16]) -> usize {
-    let len = unsafe { MODEM_IFACE_LEN };
+    let len = { MODEM_IFACE_LEN.load(Ordering::Relaxed) };
     if len > 0 && len <= 16 {
-        out[..len].copy_from_slice(unsafe { &MODEM_IFACE[..len] });
+        out[..len].copy_from_slice(&MODEM_IFACE.borrow()[..len]);
         return len;
     }
     if cid > 0 {
@@ -19975,11 +21759,11 @@ fn ims_bringup(fd: isize, log: isize) {
         // twice, which repeats every APN rewrite and every registration poll for
         // no gain -- the modem state after the first pass is already what the
         // second pass would ask for.
-        if IMS_BRINGUP_DONE {
+        if IMS_BRINGUP_DONE.load(Ordering::Relaxed) {
             write_fd(log, b"vortex-init: modem bring-up already ran this boot\n");
             return;
         }
-        IMS_BRINGUP_DONE = true;
+        IMS_BRINGUP_DONE.store(true, Ordering::Relaxed);
         let lf = open(
             b"/tmp/modem-at.log\0",
             O_WRONLY | O_CREAT | O_APPEND,
@@ -20081,9 +21865,13 @@ fn ims_bringup(fd: isize, log: isize) {
         sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"disable_sms\",\"0\"");
         sleep_ms(250);
-        // Deliver the text to the AP as +CMT, body included. Store-and-notify
-        // (+CMTI) would force a second reader onto rild's AT port to fetch it.
-        modem_at_logged(iofd, log, lf, b"AT+CNMI=2,2,0,0,0");
+        // Route MO SMS over SGs/NAS rather than IMS SIP so AT+CMGS succeeds
+        // even when IMS SMS isn't provisioned on the carrier registration.
+        modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"sms_over_ip\",\"0\"");
+        sleep_ms(100);
+        // Store incoming texts on SIM and notify the AP with +CMTI so our
+        // PDU-mode fetcher on /dev/radio/pttynwcmd reads them unredacted.
+        modem_at_logged(iofd, log, lf, b"AT+CNMI=2,1,0,0,0");
         sleep_ms(250);
         modem_at_logged(iofd, log, lf, b"AT+ECFGSET=\"report_eimsreginfo_urc\",\"1\"");
         sleep_ms(250);
@@ -20281,7 +22069,7 @@ fn ims_bringup(fd: isize, log: isize) {
         for i in 0..8 {
             sleep_ms(if i == 0 { 1_500 } else { 2_000 });
             let mut buf = [0u8; 96];
-            let got = unsafe {
+            let got = {
                 at_exchange_budget(fd, -1, log, b"AT+CGATT?", &mut buf, false, 4_000)
             };
             let mut vals = [0i32; 1];
@@ -20290,7 +22078,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 None => 0,
             };
             if n > 0 {
-                unsafe {
+                {
                     say(-1, log, "  attach poll ");
                     put_dec(log, (i + 1) as i32);
                     say(-1, log, " -> +CGATT: ");
@@ -20304,7 +22092,7 @@ fn ims_bringup(fd: isize, log: isize) {
             }
         }
         if !attached {
-            unsafe {
+            {
                 say(-1, log,
                     "  not packet-switched attached: no default profile, so the IMS bearer cannot come up\n");
                 if lf >= 0 {
@@ -20312,7 +22100,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 }
             }
         } else if lf >= 0 {
-            unsafe { write_fd(lf, b"== CGATT: 1 (attached) ==\n") };
+            { write_fd(lf, b"== CGATT: 1 (attached) ==\n") };
         }
         // Drain whatever the modem has queued before the next command.
         //
@@ -20370,7 +22158,7 @@ fn ims_bringup(fd: isize, log: isize) {
         // explicitly, before the IMS PDN, which is also the order stock's timestamps
         // show (default at 54 s, ims at 30:18).
         let mut drep = [0u8; 256];
-        let mut dres = 0isize;
+        let mut dres;
         let mut def_cid = -1i32;
         // The first argument of EAPNACT is most likely the IP version, not an aid:
         // every stock activation is `AT+EAPNACT=1,"ims","ims",0`, and the ims PDN
@@ -20387,7 +22175,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 break;
             }
             let mut c = [0u8; 56];
-            let mut n = 0usize;
+            let mut n;
             c[..11].copy_from_slice(b"AT+EAPNACT=");
             n = 11;
             push_dec(&mut c, &mut n, first);
@@ -20403,7 +22191,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 }
             }
             if def_cid >= 0 {
-                unsafe {
+                {
                     say(-1, log, "  default PDN activated with first arg=");
                     put_dec(log, first);
                     say(-1, log, "\n");
@@ -20439,7 +22227,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 && find_bytes(&d0[..n0 as usize], b"ERROR").is_none()
             {
                 def_cid = 0;
-                unsafe {
+                {
                     say(-1, log, "  default PDN activated with CGACT=1,0\n");
                 }
             }
@@ -20523,7 +22311,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 let a4 = if_add_addr4(&name[..nlen], &v4);
                 let up = if_flags(&name[..nlen], true);
                 let r4 = if_add_route4_dev(&[0, 0, 0, 0], &[0, 0, 0, 0], &name[..nlen]);
-                unsafe {
+                {
                     say(-1, log, "  staged IPv4 ");
                     say_bytes(-1, log, &name[..nlen]);
                     say(-1, log, " addr=");
@@ -20563,7 +22351,7 @@ fn ims_bringup(fd: isize, log: isize) {
                     // Read it back. v241's ioctls all returned 0 and yet the address
                     // was gone from /proc/net/fib_trie and the route table was empty,
                     // so the return code alone is not evidence the bearer is staged.
-                    unsafe {
+                    {
                         say(-1, log, "  verify: addr=");
                         match if_get_addr4(&name[..nlen]) {
                             Some(b) => {
@@ -20610,7 +22398,7 @@ fn ims_bringup(fd: isize, log: isize) {
                     let _ = write_file_create(b"/tmp/data-iface\0", &g[..nlen + 1]);
                 }
             }
-            unsafe {
+            {
                 say(-1, log, "  default PDN cid=");
                 put_dec(log, def_cid);
                 say(-1, log, " iface=");
@@ -20625,7 +22413,9 @@ fn ims_bringup(fd: isize, log: isize) {
             // this used to, leaves nothing for the report to act on.
             modem_at_logged(fd, log, lf, b"AT+EIMSRCS=0,0");
             sleep_ms(20);
-            modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,1,1");
+            // `sms_en=0` so AT+CMGS uses SGs/NAS instead of failing +CMS ERROR: 0
+        // when IMS SMS isn't up; VoLTE voice (first arg = 1) stays enabled.
+        modem_at_logged(fd, log, lf, b"AT+EIMSCFG=1,0,0,0,0,1");
             sleep_ms(557);
             // Consume the burst the arming provokes before the report goes out, or
             // the next blocking read starves -- which is how v314 hung PID 1.
@@ -20642,7 +22432,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 found,
             );
         } else {
-            unsafe {
+            {
                 say(-1, log, "  default PDN did not activate\n");
             }
         }
@@ -20777,7 +22567,7 @@ fn ims_bringup(fd: isize, log: isize) {
         // is the obvious suspect. The APN profile written above is kept -- that is
         // provisioning data, not activation.
         let actn = if !IMS_AP_SIDE_ACTIVATION {
-            unsafe { say(-1, log, "  ims activation: left to IMCB\n") };
+            { say(-1, log, "  ims activation: left to IMCB\n") };
             0
         } else {
             modem_at_logged_buf(
@@ -20791,15 +22581,15 @@ fn ims_bringup(fd: isize, log: isize) {
         let eapnact_ok = actn > 0
             && find_bytes(&actrep[..actn as usize], b"OK").is_some()
             && find_bytes(&actrep[..actn as usize], b"ERROR").is_none();
-        unsafe {
+        {
             say(-1, log, "  ims EAPNACT: ");
             say(-1, log, if eapnact_ok { "OK\n" } else { "refused, trying CGDCONT/CGACT\n" });
         }
         // The same flag `ims_ensure` consults: this bearer is the modem's own
         // activation now, so the 15 s timer must keep it rather than clear it.
         if eapnact_ok {
-            unsafe {
-                IMS_ACTIVATED_THIS_BOOT = true;
+            {
+                IMS_ACTIVATED_THIS_BOOT.store(true, Ordering::Relaxed);
             }
         }
         // `CGDCONT`/`CGACT` stays as the fallback, and only the fallback: on a boot
@@ -20817,8 +22607,8 @@ fn ims_bringup(fd: isize, log: isize) {
         // A fallback bearer is still *our* bearer. Without this the keeper treats
         // it as stale on the next round and clears it, which is the churn above.
         if cgact_ok {
-            unsafe {
-                IMS_FALLBACK_USED_THIS_BOOT = true;
+            {
+                IMS_FALLBACK_USED_THIS_BOOT.store(true, Ordering::Relaxed);
             }
         }
         // Stock's order, straight from `logs/cccidump-stock-full.txt`:
@@ -20838,7 +22628,7 @@ fn ims_bringup(fd: isize, log: isize) {
         // answers a proposal about a different bearer. Nothing at all is sent when
         // the modem never proposed -- which is what "AT+EIMSPDN=confirm going out
         // into a conversation the modem had never started" was.
-        let aid = unsafe { IMS_NOTIFY_AID };
+        let aid = { IMS_NOTIFY_AID.load(Ordering::Relaxed) };
         if aid >= 0 {
             let mut c = [0u8; 40];
             const P: &[u8] = b"AT+EIMSPDN=\"confirm\",";
@@ -20905,12 +22695,12 @@ fn ims_bringup(fd: isize, log: isize) {
         // interface of the three that the modem never sent a byte to.
         let mut ifname = [0u8; 16];
         let mut iflen = ims_iface_name(ims_cid, &mut ifname);
-        unsafe {
+        {
             say(-1, log, "  IMS bearer cid=");
             put_dec(log, ims_cid);
             say(-1, log, " iface=");
             say_bytes(-1, log, &ifname[..iflen]);
-            if MODEM_IFACE_LEN > 0 {
+            if MODEM_IFACE_LEN.load(Ordering::Relaxed) > 0 {
                 say(-1, log, " (named by the modem)\n");
             } else {
                 say(-1, log, " (ordinal guess; the modem has not named one yet)\n");
@@ -20948,7 +22738,7 @@ fn ims_bringup(fd: isize, log: isize) {
             }
             if best >= 6 && best <= 15 {
                 let _ = write_file_create(b"/tmp/ims-imsi\0", &cir[best_at..best_at + best]);
-                unsafe {
+                {
                     say(-1, log, "  IMSI saved for REGISTER\n");
                 }
             }
@@ -21005,7 +22795,7 @@ fn ims_bringup(fd: isize, log: isize) {
         let _ = if_sysctl(&ifname[..iflen], "autoconf", "1");
         let up_early = if_flags(&ifname[..iflen], true);
         let mtu_early = if_set_mtu(&ifname[..iflen], 1430);
-        unsafe {
+        {
             say(-1, log, "  lo up=");
             put_dec(log, lo_up as i32);
             say(-1, log, " pre-poll: idx=");
@@ -21035,7 +22825,7 @@ fn ims_bringup(fd: isize, log: isize) {
             if nlen > 0 && &named[..nlen] != &ifname[..iflen] {
                 ifname = named;
                 iflen = nlen;
-                unsafe {
+                {
                     say(-1, log, "  IMS bearer iface re-aimed to ");
                     say_bytes(-1, log, &ifname[..iflen]);
                     say(-1, log, "\n");
@@ -21103,7 +22893,7 @@ fn ims_bringup(fd: isize, log: isize) {
             // The 3GPP view, on the bearer's own cid, for the P-CSCF list.
             {
                 let mut c = [0u8; 40];
-                let mut cn = 0usize;
+                let mut cn;
                 // 13 bytes: "AT+" + "CGCONTRDP=". Killing the bring-up child on a
                 // length mismatch is what v234 did -- copy_from_slice panics on
                 // unequal lengths, and the supervisor restarting the child is why
@@ -21161,7 +22951,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 if let Some(pfx) = if_inet6_global(&ifname[..iflen], &mut addr) {
                     found = true;
                     prefix = pfx;
-                    unsafe {
+                    {
                         say(-1, log, "  bearer round ");
                         put_dec(log, (round + 1) as i32);
                         say(-1, log, ": address via router advertisement\n");
@@ -21192,7 +22982,7 @@ fn ims_bringup(fd: isize, log: isize) {
                     found = true;
                     borrowed = true;
                     prefix = pfx;
-                    unsafe {
+                    {
                         say(-1, log, "  bearer round ");
                         put_dec(log, (round + 1) as i32);
                         say(-1, log, ": address borrowed from the default bearer's prefix\n");
@@ -21200,7 +22990,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 }
             }
             if !found {
-                unsafe {
+                {
                     say(-1, log, "  bearer round ");
                     put_dec(log, (round + 1) as i32);
                     say(-1, log, ": no address yet, up=");
@@ -21236,7 +23026,7 @@ fn ims_bringup(fd: isize, log: isize) {
             let r_def = 0isize;
             let mut txt = [0u8; 48];
             let tn = ipv6_to_text(&addr, &mut txt);
-            unsafe {
+            {
                 say(-1, log, "  staged ");
                 say_bytes(-1, log, &ifname[..iflen]);
                 say(-1, log, " idx=");
@@ -21278,7 +23068,7 @@ fn ims_bringup(fd: isize, log: isize) {
                 // the cid.
                 {
                     let mut g = [0u8; 32];
-                    let mut kn = 0usize;
+                    let mut kn;
                     g[..iflen].copy_from_slice(&ifname[..iflen]);
                     kn = iflen;
                     g[kn] = b'\n';
@@ -21309,7 +23099,7 @@ fn ims_bringup(fd: isize, log: isize) {
             }
         }
         if !staged {
-            unsafe {
+            {
                 say(-1, log, "  IMS bearer never gave an address; interface left unset\n");
             }
             // The bearer is signalling-active but has no address, which is a
@@ -21361,10 +23151,10 @@ fn ims_bringup(fd: isize, log: isize) {
         // P-CSCF gave us. Measured, that is the difference between stock's REGISTER
         // earning a 401 in 129 ms and ours being discarded without a reply (13.33).
         {
-            let mut nm = ifname;
+            let nm = ifname;
             let nml = iflen;
             let _ = fork_child(move || {
-                unsafe { sys3(27 /* SYS_ALARM */, 90, 0, 0) };
+                { sys3(27 /* SYS_ALARM */, 90, 0, 0) };
                 for attempt in 0..5 {
                     if ra_stage(-1, log, &nm[..nml]) {
                         break;
@@ -21396,7 +23186,7 @@ fn ims_bringup(fd: isize, log: isize) {
         // by the time anyone looked, and a single sample cannot tell "never came up"
         // from "came up and was torn down". Bounded, so it cannot hold the boot up.
         for w in 0..8 {
-            unsafe {
+            {
                 say(-1, log, "  bearer watch ");
                 put_dec(log, (w + 1) as i32);
                 say(-1, log, ": up=");
@@ -21420,19 +23210,19 @@ fn ims_bringup(fd: isize, log: isize) {
                     let _ = if_add_addr6(if_index(&ifname[..iflen]), &a, pfx);
                     // No `::/0` here either: see stage_iface. The default route is
                     // the advertisement's, not an on-link guess.
-                    unsafe {
+                    {
                         say(-1, log, " addr=");
                         say_bytes(-1, log, &txt[..tn]);
                         say(-1, log, "/");
                         put_dec(log, pfx as i32);
                     }
                 }
-                None => unsafe {
+                None => {
                     say(-1, log, " addr=none");
                 },
             }
             answer_eimspdis(iofd, log, lf, 200, 2);
-            unsafe {
+            {
                 say(-1, log, "\n");
             }
             sleep_ms(3_000);
@@ -21460,7 +23250,7 @@ fn ims_bringup(fd: isize, log: isize) {
         }
         if lf >= 0 {
             write_fd(lf, b"== end of bring-up ==\n");
-            sys3(SYS_CLOSE, lf as usize, 0, 0);
+            close_fd(lf);
         }
     }
 }
@@ -21513,7 +23303,7 @@ fn radio_path(node: &[u8]) -> ([u8; 64], usize) {
 /// Writes nothing, so it cannot disturb an AT session.
 fn channel_dump(tty: isize, log: isize, node: &[u8], secs: i64) {
     let (p, pl) = radio_path(node);
-    unsafe {
+    {
         let fd = open(&p[..pl], O_RDWR | O_NONBLOCK | O_NOCTTY, 0);
         if fd < 0 {
             out2(tty, log, b"ch: cannot open ");
@@ -21534,8 +23324,7 @@ fn channel_dump(tty: isize, log: isize, node: &[u8], secs: i64) {
         let deadline = now_ms() + secs * 1000;
         let mut total = 0usize;
         while now_ms() < deadline {
-            let mut pfd = [fd as i32, 1i32, 0i32];
-            if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200) <= 0 {
+                        if poll_one(fd, 1, 200).0 <= 0 {
                 continue;
             }
             let n = read_fd(fd, &mut buf);
@@ -21550,7 +23339,7 @@ fn channel_dump(tty: isize, log: isize, node: &[u8], secs: i64) {
                 out2(tty, log, b"\n");
             }
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         out2(tty, log, b"ch: ");
         put_dec(tty, total as i32);
         if log >= 0 && log != tty {
@@ -21568,7 +23357,7 @@ fn channel_dump(tty: isize, log: isize, node: &[u8], secs: i64) {
 /// this is the measurement tool for finding a private one.
 fn chat_node(tty: isize, log: isize, node: &[u8], text: &[u8]) {
     let (p, pl) = radio_path(node);
-    unsafe {
+    {
         let fd = open(&p[..pl], O_RDWR | O_NONBLOCK | O_NOCTTY, 0);
         if fd < 0 {
             out2(tty, log, b"chat: cannot open ");
@@ -21583,7 +23372,7 @@ fn chat_node(tty: isize, log: isize, node: &[u8], text: &[u8]) {
             return;
         }
         radio_cmd(fd, tty, log, text);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
@@ -21599,7 +23388,7 @@ fn chat_node(tty: isize, log: isize, node: &[u8], text: &[u8]) {
 ///
 /// `lf >= 0` records the exchange in the transcript, because the commands that
 /// matter here are the ones nobody can watch on the console.
-unsafe fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<usize> {
+fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<usize> {
     let got = at_io(-1, log, text, out, false);
     if lf >= 0 {
         write_fd(lf, b"> ");
@@ -21627,7 +23416,7 @@ unsafe fn at_once(log: isize, lf: isize, text: &[u8], out: &mut [u8]) -> Option<
 /// `ims_ensure` (the 15 s timer). Without sharing, the timer would see a context
 /// that `ims_bringup` had just created, treat it as pre-existing and clear it --
 /// the same churn this flag exists to stop.
-static mut IMS_ACTIVATED_THIS_BOOT: bool = false;
+static IMS_ACTIVATED_THIS_BOOT: AtomicBool = AtomicBool::new(false);
 
 /// True once *our* fallback (`CGDCONT` + `CGACT=1,2`) has brought cid 2 up.
 ///
@@ -21640,7 +23429,7 @@ static mut IMS_ACTIVATED_THIS_BOOT: bool = false;
 /// `handleImsBearerNotify aid=2 action=1` and then `action=0`, and IMSMMD completed
 /// `ACT_DATA_CALL_CNF` before hearing a `DEACT_DATA_CALL_REQ`. The bearer was torn
 /// down from this side, not by the network.
-static mut IMS_FALLBACK_USED_THIS_BOOT: bool = false;
+static IMS_FALLBACK_USED_THIS_BOOT: AtomicBool = AtomicBool::new(false);
 
 /// Set once `ims_ensure` has spent its single provisioning pass.
 ///
@@ -21650,7 +23439,7 @@ static mut IMS_FALLBACK_USED_THIS_BOOT: bool = false;
 /// detached (`+CGATT: 0`, all contexts inactive, `AT+CGATT=1` answering ERROR)
 /// with `ccmni2` reporting zero received bytes for the whole boot. Provisioning is
 /// now a one-shot; the steady state only reads.
-static mut IMS_PROVISION_TRIED: bool = false;
+static IMS_PROVISION_TRIED: AtomicBool = AtomicBool::new(false);
 
 /// The `aid` from the modem's own `+EIMSPDN: "notify"`, or -1 if it never proposed.
 ///
@@ -21665,13 +23454,13 @@ static mut IMS_PROVISION_TRIED: bool = false;
 /// type=ims, action = 1`, with `imsm_save_pdn_act_info: aid(1) -> cid(1)`. So the
 /// confirm carries (aid, 0). A fixed `1` is right for stock, whose IMS PDN is its
 /// first data connection, and wrong here, where the IMS PDN lands on interface 2.
-static mut IMS_NOTIFY_AID: i32 = -1;
+static IMS_NOTIFY_AID: AtomicI32 = AtomicI32::new(-1);
 
 /// The interface number from the modem's `+EIF: <if>, ...` notice, or -1 if none came.
 ///
 /// `AT+EIF=<if>, "ifst", ...` is refused with CME ERROR 5636 for an interface the
 /// modem has not announced, so the announced number is the only one worth using.
-static mut IMS_EIF_ID: i32 = -1;
+static IMS_EIF_ID: AtomicI32 = AtomicI32::new(-1);
 
 /// Activate the IMS PDN, at the only moments it can actually succeed.
 ///
@@ -21703,7 +23492,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
     // cid 1 (`AT+CGACT: 0,0 / 1,1 / 2,0`). With AP-side activation off this
     // constant only labels what is reported, so it follows stock.
     const IMS_CID: i32 = 1;
-    unsafe {
+    {
         // 0. Wait for the channel to actually carry a command.
         //
         // Measured on v278, per-command opens, right after the previous owner
@@ -21773,7 +23562,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // never receives a Router Advertisement, which is why ccmni2 kept only its
         // link-local address and no SIP REGISTER could ever be sourced from it.
         // The timer is not a retry loop for a healthy bearer.
-        if unsafe { IMS_ACTIVATED_THIS_BOOT || IMS_FALLBACK_USED_THIS_BOOT } {
+        if IMS_ACTIVATED_THIS_BOOT.load(Ordering::Relaxed) || IMS_FALLBACK_USED_THIS_BOOT.load(Ordering::Relaxed) {
             let mut chk = [0u8; 320];
             if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
                 if cgact_state(&chk[..n], IMS_CID) == Some(1) {
@@ -21794,7 +23583,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // wrong twice over: the IMS cid is fixed at 2 by our own `CGDCONT` write in
         // `ims_bringup`, and on a boot where the default internet bearer is cid 1
         // the scan would have torn that down instead. Never touch 0 or 1 here.
-        if unsafe { !(IMS_ACTIVATED_THIS_BOOT || IMS_FALLBACK_USED_THIS_BOOT) } {
+        if !(IMS_ACTIVATED_THIS_BOOT.load(Ordering::Relaxed) || IMS_FALLBACK_USED_THIS_BOOT.load(Ordering::Relaxed)) {
             let mut chk = [0u8; 320];
             if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
                 if cgact_state(&chk[..n], IMS_CID) == Some(1) {
@@ -21834,7 +23623,8 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // 896 ms later. The `1,1,0,0,1,1` form this used to send does not appear in
         // stock's transcript at all -- it was our own invention. Keep the retry path
         // identical to the bring-up and to stock.
-        let _ = at_once(log, lf, b"AT+EIMSCFG=1,0,0,0,1,1", &mut rep);
+        // `sms_en=0` so AT+CMGS uses SGs/NAS instead of failing +CMS ERROR: 0.
+    let _ = at_once(log, lf, b"AT+EIMSCFG=1,0,0,0,0,1", &mut rep);
         sleep_ms(300);
         // 2c. ONCE PER BOOT (v328). Everything above and below is a provisioning
         // pass, and it used to run on EVERY 15 s round. Two of its steps are
@@ -21851,7 +23641,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // matching moment and is already once-per-boot; it is kept here for the
         // boot where the bring-up window was missed entirely, and bounded by this
         // flag. Steady state is read-only.
-        if unsafe { IMS_PROVISION_TRIED } {
+        if IMS_PROVISION_TRIED.load(Ordering::Relaxed) {
             let mut chk = [0u8; 320];
             let mut active = false;
             if let Some(n) = at_once(log, lf, b"AT+CGACT?", &mut chk) {
@@ -21859,7 +23649,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
             }
             return active;
         }
-        unsafe { IMS_PROVISION_TRIED = true; }
+        { IMS_PROVISION_TRIED.store(true, Ordering::Relaxed); }
         // The `1,1,0,0,1,1` form stock's RIL sends is NOT added to this sequence:
         // it hung the boot in v314 (see the note at the boot's EAPNACT). It provokes
         // `+EIWLPL: "notify","ims"` when sent live, so it is worth finishing -- but
@@ -21895,7 +23685,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // Confirm only a proposal the modem actually made, and name the aid it
         // proposed. Stock confirms 239 ms after EAPNACT; a fixed `1` is stock's own
         // aid because its IMS PDN is its first data connection, and this OS's is not.
-        let aid = unsafe { IMS_NOTIFY_AID };
+        let aid = { IMS_NOTIFY_AID.load(Ordering::Relaxed) };
         if ok && aid >= 0 {
             let mut c = [0u8; 40];
             const P: &[u8] = b"AT+EIMSPDN=\"confirm\",";
@@ -21940,8 +23730,8 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
         // that is up without an accepted EAPNACT is exactly the stale one step 2
         // has to clear.
         if ok {
-            unsafe {
-                IMS_ACTIVATED_THIS_BOOT = true;
+            {
+                IMS_ACTIVATED_THIS_BOOT.store(true, Ordering::Relaxed);
             }
         }
         up
@@ -21977,7 +23767,7 @@ fn ims_ensure(log: isize, lf: isize) -> bool {
 /// IMCB's `ims_hif` cannot see EIO -- and rild reconnects when the supervisor is
 /// re-armed here at the end.
 fn imsact(tty: isize, log: isize) {
-    unsafe {
+    {
         let lf = open(
             b"/tmp/imsact.log\0",
             O_WRONLY | O_CREAT | O_APPEND,
@@ -22018,10 +23808,10 @@ fn imsact(tty: isize, log: isize) {
         at_once(tty, lf, b"AT+CIREG?", &mut post);
         // Hand the port back. Without this the supervisor stays off for the life
         // of the boot and the console's `at` stops working too.
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+        unlink_path(RILD_OFF);
         out2(tty, log, b"imsact: rild re-armed; check `grep PDN_ACT /tmp/logd.log`\n");
         if lf >= 0 {
-            sys3(SYS_CLOSE, lf as usize, 0, 0);
+            close_fd(lf);
         }
     }
 }
@@ -22042,7 +23832,7 @@ fn imsact(tty: isize, log: isize) {
 ///
 /// THIS TEARS DOWN THE INTERNET PDN for the rest of the boot -- it is an
 /// experiment, not a bring-up. `reboot` restores everything.
-unsafe fn imsprim(tty: isize, log: isize) {
+fn imsprim(tty: isize, log: isize) {
     let lf = open(
         b"/tmp/imsprim.log\0",
         O_WRONLY | O_CREAT | O_APPEND,
@@ -22132,9 +23922,9 @@ unsafe fn imsprim(tty: isize, log: isize) {
         j = e + 1;
     }
     out2(tty, log, b"imsprim: internet PDN is down until `reboot`\n");
-    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    unlink_path(RILD_OFF);
     if lf >= 0 {
-        sys3(SYS_CLOSE, lf as usize, 0, 0);
+        close_fd(lf);
     }
 }
 
@@ -22147,7 +23937,7 @@ unsafe fn imsprim(tty: isize, log: isize) {
 /// script. This exposes the same sequence for one arbitrary command, which is what
 /// makes questions like "does the modem know an IPv6 address for the IMS PDN"
 /// answerable without a flash each.
-unsafe fn atx(tty: isize, log: isize, arg: &[u8]) {
+fn atx(tty: isize, log: isize, arg: &[u8]) {
     if arg.is_empty() {
         write_fd(tty, b"usage: atx AT+COMMAND\n");
         return;
@@ -22171,9 +23961,9 @@ unsafe fn atx(tty: isize, log: isize, arg: &[u8]) {
         out2(tty, log, &b[..n]);
         out2(tty, log, b"\n");
     }
-    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    unlink_path(RILD_OFF);
     if lf >= 0 {
-        sys3(SYS_CLOSE, lf as usize, 0, 0);
+        close_fd(lf);
     }
 }
 
@@ -22183,7 +23973,7 @@ unsafe fn atx(tty: isize, log: isize, arg: &[u8]) {
 /// shape of `AT+EIF=<if>, "ipupdate", <n>, "<addressing>"` can then be tried against
 /// the live modem in a single boot instead of one flash per guess; the modem answers
 /// `OK` or `CME ERROR`, so it is its own decoder.
-unsafe fn atraw(tty: isize, log: isize, arg: &[u8]) {
+fn atraw(tty: isize, log: isize, arg: &[u8]) {
     let mut bytes = [0u8; 384];
     let mut n = 0usize;
     let mut hi = -1i32;
@@ -22224,22 +24014,22 @@ unsafe fn atraw(tty: isize, log: isize, arg: &[u8]) {
         out2(tty, log, &b[..got]);
         out2(tty, log, b"\n");
     }
-    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OFF) as usize, 0);
+    unlink_path(RILD_OFF);
     if lf >= 0 {
-        sys3(SYS_CLOSE, lf as usize, 0, 0);
+        close_fd(lf);
     }
 }
 
 fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md-auto-started\0";
-    unsafe {
+    {
         let seen = open(MARK, O_RDONLY, 0);
         if seen >= 0 {
-            sys3(SYS_CLOSE, seen as usize, 0, 0);
+            close_fd(seen);
             return;
         }
     }
     if !write_num_file(MARK, 1) {
-        unsafe { say(tty, log, "vortex-init: modem auto-start marker failed\n") };
+        { say(tty, log, "vortex-init: modem auto-start marker failed\n") };
         return;
     }
     // Fork, don't call. This runs *before* the console loop, so anything that can
@@ -22247,8 +24037,8 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
     // inspect the phone down with it. That happened: a wedged mount() left PID 1
     // stuck with no console and no output at all, which is indistinguishable from
     // a brick. As a child it can block forever and the console still comes up.
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             // Publish who is running the radio sequence. Nothing in the image can
             // otherwise tell "the sequence is still settling" from "the sequence
@@ -22257,7 +24047,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
             // marker file below is written by this child alone, so if this child
             // is killed or never finishes, a working modem is invisible for the
             // whole boot. The adopter in the console loop reads this pid.
-            let me = sys3(SYS_GETPID, 0, 0, 0);
+            let me = getpid();
             if me > 0 {
                 let _ = write_num_file(RADIO_PID, me as i64);
             }
@@ -22320,7 +24110,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
             // it is installed only when the real area is missing. Keeping it as a
             // fallback rather than deleting it means a regression in the store shows
             // up as "modem still works, store broken" instead of "modem gone".
-            unsafe { PRELOAD_NEXT = !pa_ready() && install_prop_shim() };
+            PRELOAD_NEXT.store(!pa_ready() && install_prop_shim(), Ordering::Relaxed);
 
             // emdlogger1 sits between ccci_fsd and the mux in stock's boot chain,
             // and ccci_mdinit blocks on `init.svc.emdlogger1 = running` before it
@@ -22357,9 +24147,9 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                 // would come up with no property shim on any boot where the arena
                 // is not ready -- the modem would not boot at all, and the log would
                 // blame the modem. Cost of getting this wrong: the whole radio.
-                let preload_saved = unsafe { PRELOAD_NEXT };
+                let preload_saved = { PRELOAD_NEXT.load(Ordering::Relaxed) };
                 start_bg(b"/vendor/bin/emdlogger1\0", &[], -1, log, true);
-                unsafe { PRELOAD_NEXT = preload_saved };
+                PRELOAD_NEXT.store(preload_saved, Ordering::Relaxed);
                 sleep_ms(400);
                 let emd = proc_pid_named("emdlogger1");
                 if emd > 0 {
@@ -22394,12 +24184,12 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
             start_bg(b"/vendor/bin/ccci_mdinit\0", &[b"0\0"], -1, log, true);
             sleep_ms(1500);
             if !mux_claimed {
-                unsafe {
+                {
                     say(-1, log, "vortex-init: mux claim failed, ttyC0 stays direct\n")
                 };
             }
             let md = proc_pid_named("ccci_mdinit");
-            unsafe {
+            {
                 if md > 0 {
                     say(-1, log, "vortex-init: ccci_mdinit running, driving md1\n");
                     // Keep the driver's one-shot probe verdict on disk while it
@@ -22429,7 +24219,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
             // had told it to start. Stock's rild sends this; we send it here.
             let mut last = [0u8; 24];
             let mut last_len = 0usize;
-            let mut radio_on = false;
+            let radio_on = false;
             let mut t = 0i64;
             while t < 90_000 {
                 let mut st = [0u8; 24];
@@ -22437,14 +24227,13 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                 if n > 0 && (n != last_len || st[..n] != last[..n]) {
                     last[..n].copy_from_slice(&st[..n]);
                     last_len = n;
-                    unsafe {
+                    {
                         say_bytes(-1, log, b"MD ");
                         say_bytes(-1, log, &st[..n]);
                         say_bytes(-1, log, b"\n");
                     }
                 }
                 if !radio_on && last_len >= 5 && &last[..5] == b"md1:4" {
-                    radio_on = true;
                     // Do NOT send CFUN=1 the moment md1:4 appears. v120 did, and
                     // the command was accepted (+CFUN: 1) while the radio never
                     // acquired:
@@ -22470,8 +24259,8 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                         // recovery: v173 measured that the kernel can keep the CCCI
                         // claim and leave ttyC0 unopenable until the next boot.
                         let killed = kill_named("gsm0710muxd");
-                        unsafe {
-                            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0)
+                        {
+                            unlink_path(MUX_HOLD)
                         };
                         say(-1, log, "vortex-init: no mux channels, killed ");
                         put_num(log, killed as i64);
@@ -22517,9 +24306,9 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // `AT+CFUN=1` and hoping. At CFUN 4 this modem answers OK and
                     // stays there (see `radio_power_on`), which is how boots have
                     // ended with no signal while every command was answered.
-                    let cfun = unsafe { radio_power_on(session, log) };
+                    let cfun = { radio_power_on(session, log) };
                     boot_step(b"radio-on");
-                    unsafe {
+                    {
                         say(-1, log, "vortex-init: radio power -> CFUN ");
                         put_dec(log, cfun);
                         say(-1, log, "\n");
@@ -22565,7 +24354,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                         sleep_ms(5_000);
                         waited += 5_000;
                         round += 1;
-                        unsafe {
+                        {
                             say(-1, log, "vortex-init: radio poll ");
                             if log >= 0 {
                                 put_dec(log, round as i32);
@@ -22582,7 +24371,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             at_send(-1, log, b"AT+COPS?");
                         }
                         if let Some(true) = radio_is_registered(session) {
-                            unsafe {
+                            {
                                 say(-1, log, "vortex-init: registered after ");
                                 put_dec(log, (waited / 1000) as i32);
                                 say(-1, log, "s, ending the poll early\n");
@@ -22635,17 +24424,17 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                     // `AT+CREG?`. Stock never has this problem because rild owns the
                     // AT channel from the start.
                     if session >= 0 {
-                        unsafe {
-                            sys3(SYS_CLOSE, session as usize, 0, 0);
-                            sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
+                        {
+                            close_fd(session);
+                            unlink_path(CONSOLE_WANT);
                         }
                     }
                     if mux_up {
                         // Withdraw ownership BEFORE the handover. `start_modem`
                         // refuses to start rild while the radio sequence is alive,
                         // and this call IS the handover.
-                        unsafe {
-                            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_PID) as usize, 0)
+                        {
+                            unlink_path(RADIO_PID)
                         };
                         say(-1, log, "vortex-init: handing the AT channel to rild\n");
                         start_modem(-1, log);
@@ -22682,7 +24471,7 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             }
                             {
                                 let mut line = [0u8; 48];
-                                let mut k = 0usize;
+                                let mut k;
                                 line[..6].copy_from_slice(b"using ");
                                 k = 6;
                                 line[k..k + nn].copy_from_slice(&nm[..nn]);
@@ -22703,8 +24492,8 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
                             let took_port = pdn_keeper(kfd, log);
                             say(-1, log, "vortex-init: bearer keeper stopped\n");
                             if !took_port {
-                                unsafe {
-                                    sys3(SYS_CLOSE, kfd as usize, 0, 0);
+                                {
+                                    close_fd(kfd);
                                 }
                             }
                         } else {
@@ -22723,18 +24512,15 @@ fn md_boot_auto_once(tty: isize, log: isize) {    const MARK: &[u8] = b"/tmp/.md
             // to the pid checks means adoption waits on a reap and, if the pid is
             // ever reused, never happens at all -- a registered radio reporting no
             // signal for the rest of the boot.
-            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RADIO_PID) as usize, 0);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            unlink_path(RADIO_PID);
+            exit_proc(0);
         }
         if pid < 0 {
             // Take the one-shot marker back. It is written before the fork so a
             // second call cannot start a competing sequence, but a failed fork
             // means no sequence exists -- leaving the marker would make this boot
             // permanently radio-less with a log that says only "fork failed".
-            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MARK) as usize, 0);
+            unlink_path(MARK);
             say(tty, log, "vortex-init: modem bring-up fork failed\n");
             return;
         }
@@ -22761,25 +24547,22 @@ fn md_boot(tty: isize, log: isize, watch_ms: i64) {
 /// every experiment -- and the console is the only instrument on this phone. The
 /// child is recorded in `MD_BRINGUP` and reaped by the console loop instead.
 fn md_boot_supervised(tty: isize, log: isize, watch_ms: i64) {
-    unsafe {
-        if MD_BRINGUP > 0 {
+    {
+        if MD_BRINGUP.load(Ordering::Relaxed) > 0 {
             out2(tty, log, b"mdboot: a bring-up is already running\n");
             return;
         }
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+        let pid = fork_proc();
         if pid == 0 {
             md_boot(tty, log, watch_ms);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             out2(tty, log, b"mdboot: fork failed\n");
             return;
         }
-        MD_BRINGUP = pid as i32;
-        MD_BRINGUP_DEADLINE = now_ms() + watch_ms + 20_000;
+        MD_BRINGUP.store(pid as i32, Ordering::Relaxed);
+        MD_BRINGUP_DEADLINE.store(now_ms() + watch_ms + 20_000, Ordering::Relaxed);
         out2(tty, log, b"mdboot: bring-up running in background, console free\n");
     }
 }
@@ -22790,21 +24573,21 @@ fn md_boot_supervised(tty: isize, log: isize, watch_ms: i64) {
 /// child can sit inside a CCCI call forever, so the deadline here is the backstop
 /// that keeps such a call from leaking a process on every experiment.
 fn md_bringup_poll(tty: isize, log: isize) {
-    unsafe {
-        if MD_BRINGUP <= 0 {
+    {
+        if MD_BRINGUP.load(Ordering::Relaxed) <= 0 {
             return;
         }
-        if reap_nohang(MD_BRINGUP as isize) {
-            MD_BRINGUP = -1;
+        if reap_nohang(MD_BRINGUP.load(Ordering::Relaxed) as isize) {
+            MD_BRINGUP.store(-1, Ordering::Relaxed);
             out2(tty, log, b"mdboot: bring-up finished\n");
             return;
         }
-        if now_ms() > MD_BRINGUP_DEADLINE {
+        if now_ms() > MD_BRINGUP_DEADLINE.load(Ordering::Relaxed) {
             // Still inside the driver after the deadline. Kill it and say so --
             // an abandoned child must never be silent.
-            sys3(SYS_KILL, MD_BRINGUP as usize, SIGKILL, 0);
-            reap_nohang(MD_BRINGUP as isize);
-            MD_BRINGUP = -1;
+            kill_pid((MD_BRINGUP.load(Ordering::Relaxed)) as i32, SIGKILL);
+            reap_nohang(MD_BRINGUP.load(Ordering::Relaxed) as isize);
+            MD_BRINGUP.store(-1, Ordering::Relaxed);
             out2(tty, log,
                  b"mdboot: bring-up abandoned (blocked in the driver)\n");
         }
@@ -22831,7 +24614,7 @@ fn md_boot_raw(tty: isize, log: isize, watch_ms: i64) {
 /// Whether that difference changes what the modem reports at HS1 (md_featrue)
 /// is exactly what a raw start tests.
 fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: bool) {
-    unsafe {
+    {
         // Name FIRST, before any port is opened.
         //
         // The CCCI driver attributes a port to a user when it is opened, and it
@@ -22843,7 +24626,7 @@ fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: 
         // goes away -- which is exactly what happened when this was tried with
         // the rename done later.
         let mdinit = b"ccci_mdinit\0";
-        sys3(SYS_PRCTL, PR_SET_NAME, mdinit.as_ptr() as usize, 0);
+        prctl_set_name(mdinit);
 
         // Hold the RX-carrying ports for the whole handshake, and keep holding
         // them until the boot resolves.
@@ -22983,12 +24766,12 @@ fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: 
         // than let it swallow the console.
         if !did_reset {
             let mut md_type: u32 = 0;
-            let r = sys3(
+            let r = unsafe { sys3(
                 SYS_IOCTL,
                 fd as usize,
                 CCCI_GET_MD_TYPE,
                 &mut md_type as *mut u32 as usize,
-            );
+            ) };
             ioctl_step(tty, log, b"get_md_type", r);
             if r >= 0 {
                 out2(tty, log, b"    md_type=");
@@ -23040,23 +24823,23 @@ fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: 
             put_dec(log, bd[0] as i32);
         }
         out2(tty, log, b"\n");
-        let r = sys3(
+        let r = unsafe { sys3(
             SYS_IOCTL,
             fd as usize,
             CCCI_SET_BOOT_DATA,
             bd.as_mut_ptr() as usize,
-        );
+        ) };
         ioctl_step(tty, log, b"set_boot_data", r);
 
-        let r = sys3(SYS_IOCTL, fd as usize, CCCI_DO_START_MD, 0);
+        let r = unsafe { sys3(SYS_IOCTL, fd as usize, CCCI_DO_START_MD, 0) };
         ioctl_step(tty, log, b"do_start_md", r);
 
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
 
         // Restore the name so `ps` and any name-based logic still see PID 1 as
         // init once the modem is on its way up.
         let me = b"init\0";
-        sys3(SYS_PRCTL, PR_SET_NAME, me.as_ptr() as usize, 0);
+        prctl_set_name(me);
 
         // NOW take the MD log channel.
         //
@@ -23120,7 +24903,7 @@ fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: 
             // Either way this boot reports whether the name-first ordering was
             // accepted, instead of just hanging on it.
             if mon_fd >= 0 && waited >= 12_000 && s <= 1 {
-                sys3(SYS_CLOSE, mon_fd as usize, 0, 0);
+                close_fd(mon_fd);
                 mon_fd = -1;
                 out2(tty, log, b"  released monitor: FSM still gated\n");
             }
@@ -23182,16 +24965,16 @@ fn md_boot_ex(tty: isize, log: isize, watch_ms: i64, hold_fs: bool, open_ports: 
         }
 
         if fs_fd >= 0 {
-            sys3(SYS_CLOSE, fs_fd as usize, 0, 0);
+            close_fd(fs_fd);
         }
         if at_fd >= 0 {
-            sys3(SYS_CLOSE, at_fd as usize, 0, 0);
+            close_fd(at_fd);
         }
         if ml_fd >= 0 {
-            sys3(SYS_CLOSE, ml_fd as usize, 0, 0);
+            close_fd(ml_fd);
         }
         if mon_fd >= 0 {
-            sys3(SYS_CLOSE, mon_fd as usize, 0, 0);
+            close_fd(mon_fd);
         }
     }
 }
@@ -23219,7 +25002,7 @@ fn keep_printable(dst: &mut [u8], len: &mut usize, src: &[u8]) {
 /// the first thing to look at when the modem goes quiet. Non-blocking and
 /// bounded: a drained port must never be able to wedge the console.
 fn md_log(tty: isize, log: isize) {
-    unsafe {
+    {
         let fd = open(b"/dev/ttyC1\0", O_RDONLY | O_NONBLOCK, 0);
         if fd < 0 {
             out2(tty, log, b"mdlog: cannot open /dev/ttyC1\n");
@@ -23246,7 +25029,7 @@ fn md_log(tty: isize, log: isize) {
             total += n as usize;
             keep_printable(&mut out, &mut olen, &buf[..n as usize]);
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
 
         out2(tty, log, b"mdlog: ");
         if tty >= 0 {
@@ -23271,19 +25054,19 @@ fn md_log(tty: isize, log: isize) {
 /// second start then does nothing. CCCI_IOC_DO_MD_RST is the documented "md_init"
 /// reset path, and it goes through the same name check as start.
 fn md_reset(tty: isize, log: isize) {
-    unsafe {
+    {
         let fd = open(b"/dev/ccci_ioctl0\0", O_RDWR, 0);
         if fd < 0 {
             out2(tty, log, b"mdreset: cannot open /dev/ccci_ioctl0\n");
             return;
         }
         let mdinit = b"ccci_mdinit\0";
-        sys3(SYS_PRCTL, PR_SET_NAME, mdinit.as_ptr() as usize, 0);
-        let r = sys3(SYS_IOCTL, fd as usize, CCCI_DO_MD_RST, 0);
+        prctl_set_name(mdinit);
+        let r = unsafe { sys3(SYS_IOCTL, fd as usize, CCCI_DO_MD_RST, 0) };
         ioctl_step(tty, log, b"do_md_rst", r);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         let me = b"init\0";
-        sys3(SYS_PRCTL, PR_SET_NAME, me.as_ptr() as usize, 0);
+        prctl_set_name(me);
 
         let mut buf = [0u8; 128];
         let n = read_file_bytes(b"/sys/kernel/ccci/boot\0", &mut buf);
@@ -23313,19 +25096,19 @@ fn md_reset(tty: isize, log: isize) {
 /// emitted range. The checksum is FNV-1a, 32 bit, computed over the bytes as they
 /// are emitted, so it validates the transfer and not the file on disk.
 fn pull_file(tty: isize, log: isize, path: &[u8], off: i64, len: i64) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY, 0);
         if fd < 0 {
             out2(tty, log, b"pull: cannot open\n");
             return;
         }
-        if let Ok(end) = i32::try_from(sys3(SYS_LSEEK, fd as usize, 0, 2)) {
+        if let Ok(_end) = i32::try_from(lseek_fd(fd, (0) as isize, 2)) {
             // size-only mode
             if off < 0 {
                 let mut h = [0u8; 12];
                 let mut fnv: u32 = 0x811c9dc5;
                 let mut chunk = [0u8; 1024];
-                sys3(SYS_LSEEK, fd as usize, 0, 0);
+                lseek_fd(fd, (0) as isize, 0);
                 let mut total: i64 = 0;
                 loop {
                     let n = read_fd(fd, &mut chunk);
@@ -23344,7 +25127,7 @@ fn pull_file(tty: isize, log: isize, path: &[u8], off: i64, len: i64) {
                 hex32(&mut h, fnv);
                 out2(tty, log, &h);
                 out2(tty, log, b"\n");
-                sys3(SYS_CLOSE, fd as usize, 0, 0);
+                close_fd(fd);
                 return;
             }
             let start = off as usize;
@@ -23352,9 +25135,9 @@ fn pull_file(tty: isize, log: isize, path: &[u8], off: i64, len: i64) {
             if want > 32768 {
                 want = 32768;
             }
-            if sys3(SYS_LSEEK, fd as usize, start, 0) < 0 {
+            if lseek_fd(fd, (start) as isize, 0) < 0 {
                 out2(tty, log, b"pull: seek failed\n");
-                sys3(SYS_CLOSE, fd as usize, 0, 0);
+                close_fd(fd);
                 return;
             }
             let mut fnv: u32 = 0x811c9dc5;
@@ -23398,7 +25181,7 @@ fn pull_file(tty: isize, log: isize, path: &[u8], off: i64, len: i64) {
             out2(tty, log, &h);
             out2(tty, log, b"\n");
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
     }
 }
 
@@ -23413,7 +25196,7 @@ fn hex32(out: &mut [u8; 12], v: u32) {
 }
 
 fn grep_file(tty: isize, log: isize, pat: &[u8], path: &[u8]) {
-    unsafe {
+    {
         // O_NONBLOCK is essential, not an optimisation: /dev/kmsg is a stream, not
         // a file. A blocking read on a drained ring waits for the next message
         // forever, which stops the console dead -- and since the console is the
@@ -23457,7 +25240,7 @@ fn grep_file(tty: isize, log: isize, pat: &[u8], path: &[u8]) {
             out2(tty, log, b"\n");
             hits += 1;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         out2(tty, log, b"grep: ");
         if tty >= 0 {
             put_dec(tty, hits as i32);
@@ -23513,7 +25296,7 @@ fn mux_holds_port() -> bool {
     // the marker is validated rather than merely tested for existence.
     let pid = read_int(MUX_HOLD, -1);
     if pid > 0 && !pid_alive(pid as i32) {
-        unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(MUX_HOLD) as usize, 0) };
+        { unlink_path(MUX_HOLD) };
         return false;
     }
     true
@@ -23562,13 +25345,13 @@ fn pid_alive(pid: i32) -> bool {
         p[n] = b;
         n += 1;
     }
-    let fd = unsafe { open(&p[..], O_RDONLY, 0) };
+    let fd = { open(&p[..], O_RDONLY, 0) };
     if fd < 0 {
         return false;
     }
     let mut b = [0u8; 128];
-    let n = unsafe { read_fd(fd, &mut b) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let n = { read_fd(fd, &mut b) };
+    { close_fd(fd) };
     if n <= 0 {
         // The entry exists but will not read: do not let unreadable evidence hold
         // a port. "Gone" is the safe answer because the claim then gets cleared.
@@ -23626,7 +25409,7 @@ fn rild_owns_at() -> bool {
     if proc_pid_named("mtkfusionrild") > 0 {
         return true;
     }
-    unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(RILD_OWNS_AT) as usize, 0) };
+    { unlink_path(RILD_OWNS_AT) };
     false
 }
 
@@ -23638,7 +25421,7 @@ fn open_at_retry() -> isize {
 
 /// Open a specific AT node, retrying briefly while the mux finishes publishing it.
 fn open_path_retry(path: &[u8]) -> isize {
-    unsafe {
+    {
         let mut waited = 0i64;
         loop {
             let fd = open(path, O_RDWR | O_NONBLOCK | 0x100, 0);
@@ -23702,28 +25485,28 @@ const SIGNAL_AT: &[u8] = b"/dev/radio/pttycmd11\0";
 /// nobody is listening on and reads nothing back -- indistinguishable from a dead
 /// modem. Holding the descriptor keeps the connection alive, which is exactly what
 /// rild does on atci1.
-static mut SIGNAL_FD: isize = -1;
+static SIGNAL_FD: AtomicIsize = AtomicIsize::new(-1);
 
 /// One exchange on the held signal channel, reopening it if it has gone stale.
 ///
 /// The 1.2 s budget is not tuning, it is the freeze fix: this runs in PID 1 and
 /// every millisecond here is a millisecond the console, the UI request socket and
 /// the heartbeat do not run. See `at_exchange_budget`.
-unsafe fn signal_exchange(text: &[u8], out: &mut [u8]) -> Option<usize> {
-    let mut fd = SIGNAL_FD;
+fn signal_exchange(text: &[u8], out: &mut [u8]) -> Option<usize> {
+    let mut fd = SIGNAL_FD.load(Ordering::Relaxed);
     if fd < 0 {
         fd = at_open_verbose_on(SIGNAL_AT, -1, -1, false);
         if fd < 0 {
             return None;
         }
-        SIGNAL_FD = fd;
+        SIGNAL_FD.store(fd, Ordering::Relaxed);
     }
     let r = at_exchange_budget(fd, -1, -1, text, out, false, 1_200);
     if r.is_none() {
         // A refused write or a dead descriptor: drop it so the next round opens
         // a fresh connection instead of retrying a broken one forever.
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
-        SIGNAL_FD = -1;
+        close_fd(fd);
+        SIGNAL_FD.store(-1, Ordering::Relaxed);
     }
     r
 }
@@ -23733,10 +25516,10 @@ unsafe fn signal_exchange(text: &[u8], out: &mut [u8]) -> Option<usize> {
 /// Called when the channel stops being ours. Leaving the descriptor open after
 /// the handover keeps a mux channel occupied for no benefit, and the mux is the
 /// thing rild needs.
-unsafe fn signal_close() {
-    if SIGNAL_FD >= 0 {
-        sys3(SYS_CLOSE, SIGNAL_FD as usize, 0, 0);
-        SIGNAL_FD = -1;
+fn signal_close() {
+    if SIGNAL_FD.load(Ordering::Relaxed) >= 0 {
+        close_fd(SIGNAL_FD.load(Ordering::Relaxed));
+        SIGNAL_FD.store(-1, Ordering::Relaxed);
     }
 }
 
@@ -23769,18 +25552,18 @@ fn mux_channels_up() -> bool {
 /// `reap_all` is a zombie that signal 0 still finds, so it is reaped here first:
 /// otherwise a call that comes in seconds after the last one ended is turned away.
 fn call_running() -> bool {
-    unsafe {
-        if CALL_PID <= 0 {
+    {
+        if CALL_PID.load(Ordering::Relaxed) <= 0 {
             return false;
         }
-        if reap_nohang(CALL_PID as isize) {
-            CALL_PID = -1;
+        if reap_nohang(CALL_PID.load(Ordering::Relaxed) as isize) {
+            CALL_PID.store(-1, Ordering::Relaxed);
             return false;
         }
         // signal 0 asks "does this pid exist" without delivering anything.
-        let r = sys3(SYS_KILL, CALL_PID as usize, 0, 0);
+        let r = kill_pid((CALL_PID.load(Ordering::Relaxed)) as i32, 0);
         if r < 0 {
-            CALL_PID = -1;
+            CALL_PID.store(-1, Ordering::Relaxed);
             return false;
         }
         true
@@ -23833,12 +25616,12 @@ fn call_ringing() -> bool {
 }
 
 fn preempt_modem_probe() {
-    unsafe {
-        if sys3(SYS_GETPID, 0, 0, 0) != 1 {
+    {
+        if getpid() != 1 {
             return;
         }
-        if MODEM_PROBE > 0 {
-            sys3(SYS_KILL, MODEM_PROBE as usize, SIGKILL, 0);
+        if MODEM_PROBE.load(Ordering::Relaxed) > 0 {
+            kill_pid((MODEM_PROBE.load(Ordering::Relaxed)) as i32, SIGKILL);
             // Wait for it to actually die, not just for the signal to be queued.
             //
             // It was mid-`write()` on the AT port; forking the call while that write
@@ -23847,14 +25630,14 @@ fn preempt_modem_probe() {
             // did nothing. Reaping first makes the port clean before we dial.
             let mut waited = 0i64;
             while waited < 3_000 {
-                if sys3(SYS_KILL, MODEM_PROBE as usize, 0, 0) < 0 {
+                if kill_pid((MODEM_PROBE.load(Ordering::Relaxed)) as i32, 0) < 0 {
                     break; // gone
                 }
                 sleep_ms(50);
                 waited += 50;
             }
-            reap_nohang(MODEM_PROBE as isize);
-            MODEM_PROBE = -1;
+            reap_nohang(MODEM_PROBE.load(Ordering::Relaxed) as isize);
+            MODEM_PROBE.store(-1, Ordering::Relaxed);
         }
     }
 }
@@ -23869,9 +25652,8 @@ fn console_tapped(tty: isize, ms: i64) -> bool {
         sleep_ms(ms);
         return false;
     }
-    unsafe {
-        let mut pfd: [i32; 2] = [tty as i32, 1];
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, ms as usize) <= 0 {
+    {
+                if poll_one(tty, 1, ms as i32).0 <= 0 {
             return false;
         }
         // Consume the line so it is not echoed as the next command.
@@ -23925,14 +25707,11 @@ fn console_child(
     abort: Option<&[u8]>,
     body: impl FnOnce(),
 ) {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             body();
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             out2(tty, log, b"init: fork failed, running inline\n");
@@ -23948,7 +25727,7 @@ fn console_child(
                 // SIGKILL closes the child's descriptors, which is what releases
                 // the modem port. That is the point: the port comes back even if
                 // the child was stuck.
-                sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+                kill_pid((pid) as i32, SIGKILL);
                 reap_nohang(pid);
                 out2(tty, log, b"\nat: abandoned, it did not return in time\n");
                 return;
@@ -23981,7 +25760,7 @@ fn console_child(
                     }
                 }
                 if !gone {
-                    sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+                    kill_pid((pid) as i32, SIGKILL);
                     reap_nohang(pid);
                 }
                 out2(tty, log, b"init: cancelled, that keystroke was discarded\n");
@@ -23997,14 +25776,11 @@ fn console_child(
 /// serving the console while a background probe runs. The caller owns the pid and
 /// must reap or kill it.
 fn fork_child(body: impl FnOnce()) -> isize {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             body();
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         pid
     }
@@ -24051,7 +25827,7 @@ fn atwatch(tty: isize, log: isize, arg: &[u8]) {
     preempt_modem_probe();
     write_file_create(CONSOLE_WANT, b"1");
     console_child(tty, log, secs * 1000 + 6_000, None, || {
-        unsafe {
+        {
             let fd = at_open_verbose_on(at_port(), tty, log, true);
             if fd < 0 {
                 return;
@@ -24075,8 +25851,7 @@ fn atwatch(tty: isize, log: isize, arg: &[u8]) {
             let mut line = [0u8; 200];
             let mut ln = 0usize;
             while now_ms() < deadline {
-                let mut pfd = [fd as i32, 1i16 as i32, 0i32]; // POLLIN
-                let r = sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200);
+                                let r = poll_one(fd, 1, 200).0;
                 if r <= 0 {
                     continue;
                 }
@@ -24105,10 +25880,10 @@ fn atwatch(tty: isize, log: isize, arg: &[u8]) {
                 out2(tty, log, b"\n");
             }
             out2(tty, log, b"atwatch: window over\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
         }
     });
-    unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+    { unlink_path(CONSOLE_WANT) };
 }
 
 fn at_send(tty: isize, log: isize, text: &[u8]) {
@@ -24119,7 +25894,7 @@ fn at_send(tty: isize, log: isize, text: &[u8]) {
     // mystery. The radio sequence's own commands all run before the handover, so
     // this never fires for them.
     if rild_owns_at() {
-        unsafe {
+        {
             out2(tty, log,
                  b"at: rild owns the AT channel; this exchange takes bytes out of its replies\n")
         };
@@ -24130,15 +25905,15 @@ fn at_send(tty: isize, log: isize, text: &[u8]) {
     preempt_modem_probe();
     write_file_create(CONSOLE_WANT, b"1");
     console_child(tty, log, 15_000, None, || at_send_now(tty, log, text));
-    unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+    { unlink_path(CONSOLE_WANT) };
 }
 
 /// The AT exchange itself. Only ever called from a child (see `at_send`), so a
 /// blocked driver open here costs one abandoned child, not the console.
 fn at_send_now(tty: isize, log: isize, text: &[u8]) {
     let mut buf = [0u8; 512];
-    let got = unsafe { at_io(tty, log, text, &mut buf, true) };
-    unsafe {
+    let got = { at_io(tty, log, text, &mut buf, true) };
+    {
         // `None` has already printed why it could not run; a reason is better
         // than a generic line here.
         match got {
@@ -24169,7 +25944,7 @@ fn at_send_now(tty: isize, log: isize, text: &[u8]) {
 ///
 /// `verbose` exists so the same code can serve the console and the publisher:
 /// the publish path must not write anything to the console.
-unsafe fn at_io(
+fn at_io(
     tty: isize,
     log: isize,
     text: &[u8],
@@ -24183,7 +25958,7 @@ unsafe fn at_io(
 }
 
 /// `at_io` on a named node; see `SIGNAL_AT`.
-unsafe fn at_io_on(
+fn at_io_on(
     path: &[u8],
     tty: isize,
     log: isize,
@@ -24196,17 +25971,17 @@ unsafe fn at_io_on(
         return None;
     }
     let r = at_exchange(fd, tty, log, text, out, verbose);
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     r
 }
 
 /// Open the AT node, saying why only when a person is asking.
-unsafe fn at_open_verbose(tty: isize, log: isize, verbose: bool) -> isize {
+fn at_open_verbose(tty: isize, log: isize, verbose: bool) -> isize {
     at_open_verbose_on(at_port(), tty, log, verbose)
 }
 
 /// `at_open_verbose` for a named node. See `SIGNAL_AT`.
-unsafe fn at_open_verbose_on(path: &[u8], tty: isize, log: isize, verbose: bool) -> isize {
+fn at_open_verbose_on(path: &[u8], tty: isize, log: isize, verbose: bool) -> isize {
     let say_at = |a: isize, b: isize, t: &[u8]| {
         if verbose {
             out2(a, b, t);
@@ -24266,7 +26041,7 @@ unsafe fn at_open_verbose_on(path: &[u8], tty: isize, log: isize, verbose: bool)
 /// Opening is therefore not evidence of anything. `AT` is sent and its `OK` has
 /// to come back; on silence the channel is closed (which is also what makes the
 /// mux rebuild it), given a moment, and opened again.
-unsafe fn at_open_live(tty: isize, log: isize, verbose: bool) -> isize {
+fn at_open_live(tty: isize, log: isize, verbose: bool) -> isize {
     let mut tries = 0u32;
     while tries < 6 {
         tries += 1;
@@ -24292,7 +26067,7 @@ unsafe fn at_open_live(tty: isize, log: isize, verbose: bool) -> isize {
             return fd;
         }
         say(-1, log, "at: channel opened but never answered, reopening\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         sleep_ms(1_200);
     }
     say(-1, log, "at: no responsive AT session this attempt\n");
@@ -24314,7 +26089,7 @@ unsafe fn at_open_live(tty: isize, log: isize, verbose: bool) -> isize {
 /// mux had queued -- including the URCs it exists to deliver. Holding one
 /// descriptor for the whole sequence is also what stock does: rild opens the
 /// channel once and keeps it for the life of the modem.
-unsafe fn at_exchange(
+fn at_exchange(
     fd: isize,
     tty: isize,
     log: isize,
@@ -24361,7 +26136,7 @@ fn note_urc(log: isize, data: &[u8]) {
                 None => data.len(),
             };
             if end > at {
-                unsafe {
+                {
                     say(-1, log, "  urc ");
                     say_bytes(-1, log, &data[at..end]);
                     say(-1, log, "\n");
@@ -24385,7 +26160,7 @@ fn note_urc(log: isize, data: &[u8]) {
 /// publish round spent its full budget doing nothing.
 ///
 /// The publisher now passes a budget it can afford; nothing else changes.
-unsafe fn at_exchange_budget(
+fn at_exchange_budget(
     fd: isize,
     tty: isize,
     log: isize,
@@ -24474,17 +26249,16 @@ unsafe fn at_exchange_budget(
                 break;
             }
             let chunk = (ln - sent).min(96);
-            let mut wfd = [fd as i32, 4i32, 0i32]; // fd, POLLOUT, revents
-            let r = sys3(SYS_POLL, wfd.as_mut_ptr() as usize, 1, 100);
+                        let r = poll_one(fd, 4, 100).0;
             if r < 0 {
                 break;
             }
-            let n = sys3(
+            let n = unsafe { sys3(
                 SYS_WRITE,
                 fd as usize,
                 line[sent..sent + chunk].as_ptr() as usize,
                 chunk,
-            );
+            ) };
             if n > 0 {
                 sent += n as usize;
                 if sent < ln {
@@ -24526,8 +26300,7 @@ unsafe fn at_exchange_budget(
             if now_ms() >= deadline {
                 break;
             }
-            let mut pfd = [fd as i32, 1i16 as i32, 0i32]; // fd, POLLIN, revents
-            let r = sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100);
+                        let r = poll_one(fd, 1, 100).0;
             if r <= 0 {
                 // Stop early only on a complete line. Leaving mid-line hands the
                 // parser half a reply, and a truncated two-field `+CREG: 0,1`
@@ -24710,8 +26483,10 @@ fn apply_ctzeu(line: &[u8]) {
     write_signed_file(b"/tmp/vx-tz\0", tz_min);
     write_signed_file(b"/mnt/vendor/nvdata/vortex/tz\0", tz_min);
 
+    write_num_file(b"/mnt/vendor/nvdata/vortex/epoch\0", epoch);
+
     let mut now_ts = [0i32; 2];
-    let _ = unsafe { sys3(SYS_CLOCK_GETTIME, 0, now_ts.as_mut_ptr() as usize, 0) };
+    let _ = { clock_gettime_into(0, &mut now_ts) };
     let drift = (now_ts[0] as i64 - epoch).abs();
     if drift <= 2 {
         return;
@@ -24719,7 +26494,6 @@ fn apply_ctzeu(line: &[u8]) {
     let set_ts = [epoch as i32, 0i32];
     let _ = unsafe { sys3(SYS_CLOCK_SETTIME, 0, set_ts.as_ptr() as usize, 0) };
     let rtc_ok = set_rtc(year, month, day, hour, min, sec);
-    write_num_file(b"/mnt/vendor/nvdata/vortex/epoch\0", epoch);
 
     let mut msg = [0u8; 96];
     let mut k = 0usize;
@@ -24734,11 +26508,11 @@ fn apply_ctzeu(line: &[u8]) {
             k += 1;
         }
     }
-    unsafe {
+    {
         let fd = open(b"/tmp/vortex-init.log\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
         if fd >= 0 {
             write_fd(fd, &msg[..k]);
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
         }
     }
 }
@@ -24750,7 +26524,7 @@ fn set_rtc(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> bo
     if !exists_noopen(b"/dev/rtc0\0") {
         materialize_class(b"/sys/class/rtc\0", 0o666);
     }
-    let fd = unsafe { open(b"/dev/rtc0\0", O_RDWR, 0) };
+    let fd = { open(b"/dev/rtc0\0", O_RDWR, 0) };
     if fd < 0 {
         return false;
     }
@@ -24761,8 +26535,8 @@ fn set_rtc(year: i64, month: i64, day: i64, hour: i64, min: i64, sec: i64) -> bo
     tm[3] = day as i32;
     tm[4] = (month - 1) as i32;
     tm[5] = (year - 1900) as i32;
-    let rc = unsafe { sys3(SYS_IOCTL, fd as usize, 0x4024_700a, tm.as_mut_ptr() as usize) };
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    let rc = ioctl_ref(fd, 0x4024_700a, &mut tm);
+    { close_fd(fd) };
     rc == 0
 }
 
@@ -24833,8 +26607,11 @@ fn push_dec(buf: &mut [u8], n: &mut usize, v: i32) {
 const MODEM_VAR_RILD: i32 = -6;
 
 /// Where `publish_from_rild_trace` resumes in `/tmp/logd.log`, and what it has
-/// learned so far: `trace <offset> <csq> <cs stat> <ps stat>`.
+/// learned so far: `trace <offset> <csq> <cs stat> <ps stat> <ims reg>`.
 const RILD_TRACE_STATE: &[u8] = b"/tmp/modem-trace\0";
+/// Latest PS attach state observed by `pdn_keeper` / `rild_radio_watch`.
+const KEEPER_REG: &[u8] = b"/tmp/keeper-reg\0";
+const KEEPER_REG_NEW: &[u8] = b"/tmp/keeper-reg.new\0";
 
 /// Publish signal and registration from rild's own indications.
 ///
@@ -24850,17 +26627,17 @@ const RILD_TRACE_STATE: &[u8] = b"/tmp/modem-trace\0";
 /// Registration lines are rare,
 /// so the state carries over between rounds and only appended bytes are read.
 fn publish_from_rild_trace() {
-    let mut st = [0i32, -1, -1, -1];
+    let mut st = [0i32, -1, -1, -1, -1];
     let mut sb = [0u8; 64];
     let sn = read_file_bytes(RILD_TRACE_STATE, &mut sb);
     if ints_after(&sb[..sn], b"trace", &mut st) < 4 {
-        st = [0, -1, -1, -1];
+        st = [0, -1, -1, -1, -1];
     }
-    let fd = unsafe { open(b"/tmp/logd.log\0", O_RDONLY, 0) };
+    let fd = { open(b"/tmp/logd.log\0", O_RDONLY, 0) };
     if fd < 0 {
         return;
     }
-    let size = unsafe { sys3(SYS_LSEEK, fd as usize, 0, 2) };
+    let size = { lseek_fd(fd, (0) as isize, 2) };
     let mut pos = st[0].max(0) as usize;
     if size >= 0 && pos > size as usize {
         // `/tmp/logd.log` was capped by `cap_log` (2 MB, then the marker is
@@ -24874,8 +26651,8 @@ fn publish_from_rild_trace() {
     }
     let mut buf = [0u8; 4096];
     loop {
-        unsafe { sys3(SYS_LSEEK, fd as usize, pos, 0) };
-        let got = unsafe { read_fd(fd, &mut buf) };
+        { lseek_fd(fd, (pos) as isize, 0) };
+        let got = { read_fd(fd, &mut buf) };
         if got <= 0 {
             break;
         }
@@ -24902,6 +26679,11 @@ fn publish_from_rild_trace() {
                     if ints_after(line, b"stat=", &mut v) == 1 {
                         st[3] = v[0];
                     }
+                } else if find_bytes(line, b"< +CIREGU:").is_some() {
+                    let mut u = [0i32; 2];
+                    if ints_after(line, b"< +CIREGU:", &mut u) >= 1 {
+                        st[4] = if u[0] == 1 { 1 } else { 0 };
+                    }
                 }
                 done = i + 1;
             }
@@ -24915,7 +26697,7 @@ fn publish_from_rild_trace() {
             break;
         }
     }
-    unsafe { sys3(SYS_CLOSE, fd as usize, 0, 0) };
+    { close_fd(fd) };
     st[0] = pos as i32;
 
     let mut out = [0u8; 64];
@@ -24930,18 +26712,31 @@ fn publish_from_rild_trace() {
     out[k - 1] = b'\n';
     write_file_atomic(RILD_TRACE_STATE, b"/tmp/modem-trace.new\0", &out[..k]);
 
-    // 1 registered home, 5 roaming; voice (CS) or data (PS) either counts.
+    let mut kb = [0u8; 8];
+    let kn = read_file_bytes(KEEPER_REG, &mut kb);
+    let keeper_reg = if kn > 0 && kb[0] == b'1' {
+        Some(true)
+    } else if kn > 0 && kb[0] == b'0' {
+        Some(false)
+    } else {
+        None
+    };
+    let air = exists(AIRPLANE_FILE);
+    let csq_out = if air { -1 } else { st[1] };
+    // 1 registered home, 5 roaming; voice (CS), data (PS), IMS, or keeper attach counts.
     let on = |s: i32| s == 1 || s == 5;
-    let reg = if st[2] < 0 && st[3] < 0 {
-        -1
-    } else if on(st[2]) || on(st[3]) {
+    let reg = if air {
+        0
+    } else if on(st[2]) || on(st[3]) || st[4] == 1 || (keeper_reg == Some(true) && st[1] >= 0) {
         1
+    } else if st[2] < 0 && st[3] < 0 && st[4] < 0 && keeper_reg.is_none() {
+        -1
     } else {
         0
     };
     let mut out = [0u8; 32];
     let mut k = 0usize;
-    push_dec(&mut out, &mut k, st[1]);
+    push_dec(&mut out, &mut k, csq_out);
     out[k] = b' ';
     k += 1;
     push_dec(&mut out, &mut k, reg);
@@ -25011,7 +26806,7 @@ fn publish_modem_state() {
     // exists it publishes from rild's own indications and this whole path goes
     // away -- see docs/MODEM-CALLS.md 8.5.
     if rild_owns_at() {
-        unsafe { signal_close() };
+        { signal_close() };
         publish_from_rild_trace();
         return;
     }
@@ -25032,7 +26827,7 @@ fn publish_modem_state() {
     // when both used the same node.)
     {
         let mut reply = [0u8; 256];
-        let csq_r = unsafe { signal_exchange(b"AT+CSQ", &mut reply) };
+        let csq_r = { signal_exchange(b"AT+CSQ", &mut reply) };
         let mut csq = -1i32;
         if let Some(n) = csq_r {
             if n > 0 {
@@ -25048,7 +26843,7 @@ fn publish_modem_state() {
         }
 
         let mut reply2 = [0u8; 256];
-        let creg_r = unsafe { signal_exchange(b"AT+CREG?", &mut reply2) };
+        let creg_r = { signal_exchange(b"AT+CREG?", &mut reply2) };
         let mut reg = -1i32;
         if let Some(n2) = creg_r {
             if n2 > 0 {
@@ -25133,12 +26928,12 @@ fn publish_modem_state() {
         if !call_running() && !exists(CALL_ABORT) {
             // Same session as the probes, so the check costs nothing extra. With
             // its own budget it cannot outlast the round.
-            let fd = unsafe { SIGNAL_FD };
+            let fd = { SIGNAL_FD.load(Ordering::Relaxed) };
             if fd >= 0 {
-                let listed = matches!(unsafe { clcc_state(fd) }, Clcc::State(_));
+                let listed = matches!({ clcc_state(fd) }, Clcc::State(_));
                 // `clcc_state` shares the held session, so it must not close it.
                 if listed {
-                    unsafe {
+                    {
                         say(-1, -1, "init: warning: a call is listed while idle\n");
                     }
                 }
@@ -25159,14 +26954,14 @@ fn publish_modem_state() {
 /// Where the UI asks for a modem action.
 const REQ_SOCK: &[u8] = b"/tmp/vx-init.sock\0";
 
-static mut REQ_FD: isize = -1;
+static REQ_FD: AtomicIsize = AtomicIsize::new(-1);
 /// How many times the loop has tried to adopt an already-running radio.
-static mut ADOPT_TRIES: i32 = 0;
+static ADOPT_TRIES: AtomicI32 = AtomicI32::new(0);
 /// The call currently up, or -1. Always a forked child: a call lasts minutes, and
 /// PID 1 must keep sampling the pack and answering the console while it runs.
-static mut CALL_PID: i32 = -1;
+static CALL_PID: AtomicI32 = AtomicI32::new(-1);
 /// When to give up on a call child that has been asked to hang up.
-static mut CALL_DEADLINE: i64 = 0;
+static CALL_DEADLINE: AtomicI64 = AtomicI64::new(0);
 
 /// Take the modem port back from a call child that will not let go.
 ///
@@ -25182,32 +26977,32 @@ static mut CALL_DEADLINE: i64 = 0;
 /// Deliberately NOT a cap on call duration: a real call can legitimately last an hour,
 /// and a timer that hangs up on a working call would be a worse bug than this one.
 fn call_watchdog(now: i64, log: isize) {
-    unsafe {
-        if CALL_PID <= 0 {
-            CALL_DEADLINE = 0;
+    {
+        if CALL_PID.load(Ordering::Relaxed) <= 0 {
+            CALL_DEADLINE.store(0, Ordering::Relaxed);
             return;
         }
         if !exists(CALL_ABORT) {
-            CALL_DEADLINE = 0;
+            CALL_DEADLINE.store(0, Ordering::Relaxed);
             return;
         }
-        if CALL_DEADLINE == 0 {
-            CALL_DEADLINE = now + 6_000;
+        if CALL_DEADLINE.load(Ordering::Relaxed) == 0 {
+            CALL_DEADLINE.store(now + 6_000, Ordering::Relaxed);
             return;
         }
-        if now < CALL_DEADLINE {
+        if now < CALL_DEADLINE.load(Ordering::Relaxed) {
             return;
         }
-        sys3(SYS_KILL, CALL_PID as usize, SIGKILL, 0);
-        reap_nohang(CALL_PID as isize);
+        kill_pid((CALL_PID.load(Ordering::Relaxed)) as i32, SIGKILL);
+        reap_nohang(CALL_PID.load(Ordering::Relaxed) as isize);
         say(-1, log, "vortex-init: call child wedged, taking the port back\n");
-        CALL_PID = -1;
-        CALL_DEADLINE = 0;
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ABORT) as usize, 0);
+        CALL_PID.store(-1, Ordering::Relaxed);
+        CALL_DEADLINE.store(0, Ordering::Relaxed);
+        unlink_path(CALL_ACTIVE);
+        unlink_path(CALL_ABORT);
         // The child never got to write "ended"; without this the UI shows the
         // call forever.
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_STATE) as usize, 0);
+        unlink_path(CALL_STATE);
     }
 }
 
@@ -25224,14 +27019,14 @@ fn cpath_len(p: &[u8]) -> usize {
 /// keeps the old sleep -- a missing request socket must degrade to "the UI cannot
 /// dial", never to "PID 1 stops working".
 fn req_listen() -> isize {
-    unsafe {
+    {
         // A socket inode from a previous boot makes bind() fail with EADDRINUSE.
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(REQ_SOCK) as usize, 0);
+        let _ = unlink_path(REQ_SOCK);
         // SOCK_NONBLOCK in the socket() call itself, not fcntl afterwards: the
         // flag is atomic with creation, so there is no window in which a caller
         // could connect to a blocking listener. SOCK_NONBLOCK is O_NONBLOCK
         // (00004000 octal, 0x800 on this kernel) by definition.
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+        let fd = socket_fd(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
         if fd < 0 {
             return -1;
         }
@@ -25240,12 +27035,12 @@ fn req_listen() -> isize {
         addr[1] = 0;
         let n = cpath_len(REQ_SOCK).min(107);
         addr[2..2 + n].copy_from_slice(&REQ_SOCK[..n]);
-        if sys3(SYS_BIND, fd as usize, addr.as_ptr() as usize, 2 + n + 1) < 0 {
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if bind_bytes(fd, &addr[..2 + n + 1]) < 0 {
+            close_fd(fd);
             return -1;
         }
-        if sys3(SYS_LISTEN, fd as usize, 8, 0) < 0 {
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+        if listen_fd(fd, 8) < 0 {
+            close_fd(fd);
             return -1;
         }
         // Non-blocking, and this is not a nicety. The console loop calls
@@ -25268,14 +27063,14 @@ fn req_listen() -> isize {
 /// Used by `call_hold`, which must not call `at_io`: that opens its own descriptor
 /// and CCCI admits exactly one opener, so a second open would fail while the call
 /// is up.
-unsafe fn at_int(fd: isize, cmd: &[u8], tag: &[u8]) -> Option<i32> {
+#[allow(dead_code)]
+fn at_int(fd: isize, cmd: &[u8], tag: &[u8]) -> Option<i32> {
     at_put(fd, cmd);
     let mut buf = [0u8; 256];
     let mut got = 0usize;
     let mut waited = 0i64;
     while waited < 1_500 && got < buf.len() {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
+                if poll_one(fd, 1, 100).0 <= 0 {
             waited += 100;
             if got > 0 {
                 break;
@@ -25426,18 +27221,18 @@ const SPH_M2A_CODEC_INFO: u16 = 0xaf90;
 const SPH_M2A_ALIVE: u16 = 0xafa0;
 
 // Descriptors of the running chain, per process: a call runs in a forked child.
-static mut SPH_AUD: isize = -1;
-static mut SPH_SMEM: isize = -1;
-static mut SPH_UL: isize = -1;
-static mut SPH_DL: isize = -1;
+static SPH_AUD: AtomicIsize = AtomicIsize::new(-1);
+static SPH_SMEM: AtomicIsize = AtomicIsize::new(-1);
+static SPH_UL: AtomicIsize = AtomicIsize::new(-1);
+static SPH_DL: AtomicIsize = AtomicIsize::new(-1);
 /// Where the next parameter unit goes in the share memory ring.
-static mut SPH_RING_POS: usize = 0;
-static mut SPH_SPEAKER: bool = false;
-static mut SPH_MUTED: bool = false;
-static mut SPH_VOLUME: i32 = VOL_MAX;
+static SPH_RING_POS: AtomicUsize = AtomicUsize::new(0);
+static SPH_SPEAKER: AtomicBool = AtomicBool::new(false);
+static SPH_MUTED: AtomicBool = AtomicBool::new(false);
+static SPH_VOLUME: AtomicI32 = AtomicI32::new(VOL_MAX);
 
 /// A parameter-only message: `ffffffff`, id:param16, channel, param32.
-unsafe fn sph_send(fd: isize, id: u16, p16: u16, p32: u32) -> bool {
+fn sph_send(fd: isize, id: u16, p16: u16, p32: u32) -> bool {
     let mut m = [0u8; 16];
     m[..4].copy_from_slice(&u32::MAX.to_le_bytes());
     m[4..8].copy_from_slice(&((id as u32) << 16 | p16 as u32).to_le_bytes());
@@ -25450,7 +27245,7 @@ unsafe fn sph_send(fd: isize, id: u16, p16: u16, p32: u32) -> bool {
 /// header (sync `a2a2`, type 25, size 128). The fields are the ones the HAL's
 /// `configSpeechInfo()` logged for the captured calls; every other byte was zero,
 /// and the two messages differed only in where their parameters were.
-unsafe fn sph_send_info(fd: isize, id: u16, param_len: u16, param_at: u16) -> bool {
+fn sph_send_info(fd: isize, id: u16, param_len: u16, param_at: u16) -> bool {
     const LEN: usize = 6 + 128;
     let mut m = [0u8; 16 + LEN];
     m[4..8].copy_from_slice(&(LEN as u32).to_le_bytes());
@@ -25471,9 +27266,8 @@ unsafe fn sph_send_info(fd: isize, id: u16, param_len: u16, param_at: u16) -> bo
 }
 
 /// One message from the modem within `ms`: (id, param16, param32).
-unsafe fn sph_recv(fd: isize, ms: i64) -> Option<(u16, u16, u32)> {
-    let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-    if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, ms.max(0) as usize) <= 0 {
+fn sph_recv(fd: isize, ms: i64) -> Option<(u16, u16, u32)> {
+    if poll_one(fd, 1, ms.max(0) as i32).0 <= 0 {
         return None;
     }
     let mut b = [0u8; 512];
@@ -25490,7 +27284,7 @@ unsafe fn sph_recv(fd: isize, ms: i64) -> Option<(u16, u16, u32)> {
 }
 
 /// Log a modem message and answer the ones the HAL answers.
-unsafe fn sph_handle(log: isize, fd: isize, m: (u16, u16, u32)) {
+fn sph_handle(log: isize, fd: isize, m: (u16, u16, u32)) {
     out2(-1, log, b"init: speech <- ");
     put_hex(-1, log, m.0 as u32);
     out2(-1, log, b" ");
@@ -25509,7 +27303,7 @@ unsafe fn sph_handle(log: isize, fd: isize, m: (u16, u16, u32)) {
 
 /// Wait up to `ms` for the modem's ack of `id`, handling anything else that
 /// arrives meanwhile. The ack's param16 on success.
-unsafe fn sph_wait_ack(log: isize, fd: isize, id: u16, ms: i64) -> Option<u16> {
+fn sph_wait_ack(log: isize, fd: isize, id: u16, ms: i64) -> Option<u16> {
     let end = now_ms() + ms;
     loop {
         let left = end - now_ms();
@@ -25527,8 +27321,8 @@ unsafe fn sph_wait_ack(log: isize, fd: isize, id: u16, ms: i64) -> Option<u16> {
 /// Sleep for `ms`, answering the modem's speech messages as they come in. The
 /// codec-info ack in particular was sent within 10 ms on the stock call.
 fn speech_wait(log: isize, ms: i64) {
-    unsafe {
-        if SPH_AUD < 0 {
+    {
+        if SPH_AUD.load(Ordering::Relaxed) < 0 {
             sleep_ms(ms);
             return;
         }
@@ -25538,8 +27332,8 @@ fn speech_wait(log: isize, ms: i64) {
             if left <= 0 {
                 return;
             }
-            match sph_recv(SPH_AUD, left) {
-                Some(m) => sph_handle(log, SPH_AUD, m),
+            match sph_recv(SPH_AUD.load(Ordering::Relaxed), left) {
+                Some(m) => sph_handle(log, SPH_AUD.load(Ordering::Relaxed), m),
                 None => {
                     // Timed out, or the channel errored; either way no busy loop.
                     let rest = end - now_ms();
@@ -25553,7 +27347,7 @@ fn speech_wait(log: isize, ms: i64) {
     }
 }
 
-unsafe fn speech_fail(log: isize, what: &[u8], r: isize) {
+fn speech_fail(log: isize, what: &[u8], r: isize) {
     out2(-1, log, b"init: speech ");
     out2(-1, log, what);
     out2(-1, log, b" failed ");
@@ -25563,7 +27357,7 @@ unsafe fn speech_fail(log: isize, what: &[u8], r: isize) {
 
 /// Open one direction of `Voice_MD1` with the HAL's parameters: S16_LE, 2 ch,
 /// 32 kHz, 2 periods of 1024 frames, and its start/stop thresholds.
-unsafe fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isize {
+fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isize {
     let fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC, 0);
     if fd < 0 {
         speech_fail(log, path, fd);
@@ -25589,10 +27383,10 @@ unsafe fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isiz
     }
     hw[128] = u32::MAX; // rmask
     hw[130] = u32::MAX; // info
-    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_HW_PARAMS, hw.as_mut_ptr() as usize);
+    let r = ioctl_ref(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &mut hw);
     if r < 0 {
         speech_fail(log, b"hw_params", r);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         return -1;
     }
     // struct snd_pcm_sw_params (104 bytes).
@@ -25602,7 +27396,7 @@ unsafe fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isiz
     sw[3] = 1; // avail_min
     sw[5] = start;
     sw[6] = stop;
-    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_SW_PARAMS, sw.as_mut_ptr() as usize);
+    let r = ioctl_ref(fd, SNDRV_PCM_IOCTL_SW_PARAMS, &mut sw);
     if r < 0 {
         speech_fail(log, b"sw_params", r);
     }
@@ -25611,92 +27405,95 @@ unsafe fn voice_pcm_open(log: isize, path: &[u8], start: u32, stop: u32) -> isiz
 
 /// Prepare and start. Playback's start fails with EPIPE because nothing is ever
 /// written, exactly as on stock, and the stream stays PREPARED for the call.
-unsafe fn voice_pcm_go(log: isize, fd: isize) {
+fn voice_pcm_go(log: isize, fd: isize) {
     if fd < 0 {
         return;
     }
-    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_PREPARE, 0);
+    let r = ioctl_noarg(fd, SNDRV_PCM_IOCTL_PREPARE);
     if r < 0 {
         speech_fail(log, b"prepare", r);
         return;
     }
-    let r = sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_START, 0);
+    let r = ioctl_noarg(fd, SNDRV_PCM_IOCTL_START);
     if r < 0 && r != -32 {
         speech_fail(log, b"start", r);
     }
 }
 
-unsafe fn voice_pcm_close(fd: isize) {
+fn voice_pcm_close(fd: isize) {
     if fd >= 0 {
-        sys3(SYS_IOCTL, fd as usize, SNDRV_PCM_IOCTL_DROP, 0);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        ioctl_noarg(fd, SNDRV_PCM_IOCTL_DROP);
+        close_fd(fd);
     }
 }
 
 /// Write the header and parameters into the speech share memory. The
 /// descriptor stays open for the call, as the HAL keeps its own.
-unsafe fn sph_smem_load(log: isize) -> bool {
+fn sph_smem_load(log: isize) -> bool {
     let fd = open(CCCI_SPH_SMEM, O_RDWR | O_CLOEXEC, 0);
     if fd < 0 {
         speech_fail(log, b"share memory open", fd);
         return false;
     }
-    let p = sys6(SYS_MMAP2, 0, SPH_SMEM_LEN, 3 /* PROT_READ|PROT_WRITE */, 1 /* MAP_SHARED */,
-                 fd as usize, 0);
+    let p = unsafe { sys6(SYS_MMAP2, 0, SPH_SMEM_LEN, 3 /* PROT_READ|PROT_WRITE */, 1 /* MAP_SHARED */,
+                 fd as usize, 0) };
     // A 32-bit address above 2 GiB is negative as isize; only -4095..-1 is an error.
     if (p as usize) >= (-4095isize) as usize {
         speech_fail(log, b"share memory mmap", p);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         return false;
     }
-    core::ptr::copy_nonoverlapping(SPH_SMEM_IMAGE.as_ptr(), p as *mut u8, SPH_SMEM_IMAGE.len());
-    sys3(SYS_MUNMAP, p as usize, SPH_SMEM_LEN, 0);
-    SPH_SMEM = fd;
-    SPH_RING_POS = SPH_PARAM_LEN as usize;
+    let mem = unsafe { core::slice::from_raw_parts_mut(p as *mut u8, SPH_SMEM_LEN) };
+    mem[..SPH_SMEM_IMAGE.len()].copy_from_slice(SPH_SMEM_IMAGE);
+    let _ = munmap_raw(p, SPH_SMEM_LEN);
+    SPH_SMEM.store(fd, Ordering::Relaxed);
+    SPH_RING_POS.store(SPH_PARAM_LEN as usize, Ordering::Relaxed);
     true
 }
 
 /// Copy a parameter unit into the ring after the last one, wrapping as the HAL
 /// does, and return the offset the modem is to read it from.
-unsafe fn sph_param_put(log: isize, unit: &[u8]) -> Option<u16> {
-    if SPH_SMEM < 0 {
+fn sph_param_put(log: isize, unit: &[u8]) -> Option<u16> {
+    if SPH_SMEM.load(Ordering::Relaxed) < 0 {
         return None;
     }
-    let p = sys6(SYS_MMAP2, 0, SPH_SMEM_LEN, 3, 1, SPH_SMEM as usize, 0);
+    let p = unsafe { sys6(SYS_MMAP2, 0, SPH_SMEM_LEN, 3, 1, SPH_SMEM.load(Ordering::Relaxed) as usize, 0) };
     if (p as usize) >= (-4095isize) as usize {
         speech_fail(log, b"share memory mmap", p);
         return None;
     }
-    let ring = (p as *mut u8).add(128);
-    let at = SPH_RING_POS % SPH_RING_LEN;
+    let mem = unsafe { core::slice::from_raw_parts_mut(p as *mut u8, SPH_SMEM_LEN) };
+    let ring = &mut mem[128..128 + SPH_RING_LEN];
+    let at = SPH_RING_POS.load(Ordering::Relaxed) % SPH_RING_LEN;
     for (i, &b) in unit.iter().enumerate() {
-        *ring.add((at + i) % SPH_RING_LEN) = b;
+        ring[(at + i) % SPH_RING_LEN] = b;
     }
-    sys3(SYS_MUNMAP, p as usize, SPH_SMEM_LEN, 0);
-    SPH_RING_POS = (at + unit.len()) % SPH_RING_LEN;
+    let _ = munmap_raw(p, SPH_SMEM_LEN);
+    SPH_RING_POS.store((at + unit.len()) % SPH_RING_LEN, Ordering::Relaxed);
     Some(at as u16)
 }
 
 /// Hand the modem a parameter unit with `SPH_DYN_PARAM`.
-unsafe fn sph_dyn_param(log: isize, unit: &[u8]) {
+fn sph_dyn_param(log: isize, unit: &[u8]) {
     if let Some(at) = sph_param_put(log, unit) {
-        sph_send(SPH_AUD, SPH_DYN_PARAM, unit.len() as u16, at as u32);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_DYN_PARAM, unit.len() as u16, at as u32);
     }
 }
 
 /// Digital gains for the route and volume. The HAL sends -4 x its degrade in dB
-/// (`0xffc0`: 16 dB down on the loudspeaker, 0 on the earpiece, both at its top
+/// (`0xffd0`: 12 dB down on the loudspeaker, +4 dB over stock's -16 dB while
+/// keeping 12 dB headroom against clipping; 0 on the earpiece, both at top
 /// volume step); each step below the top is 3 dB more.
-unsafe fn sph_gains() {
-    let (dl, ul) = if SPH_SPEAKER { (-64i32, 0x34u16) } else { (0, 0x3c) };
-    let dl = dl - (VOL_MAX - SPH_VOLUME.clamp(1, VOL_MAX)) * 12;
-    sph_send(SPH_AUD, SPH_DL_GAIN, dl as i16 as u16, 0);
-    sph_send(SPH_AUD, SPH_UL_GAIN, ul, 0);
+fn sph_gains() {
+    let (dl, ul) = if SPH_SPEAKER.load(Ordering::Relaxed) { (-48i32, 0x34u16) } else { (0, 0x3c) };
+    let dl = dl - (VOL_MAX - SPH_VOLUME.load(Ordering::Relaxed).clamp(1, VOL_MAX)) * 12;
+    sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_DL_GAIN, dl as i16 as u16, 0);
+    sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_GAIN, ul, 0);
 }
 
 /// Open the speech channel and answer whatever the modem queued before anyone
 /// listened -- normally its alive message from boot, which the HAL acks.
-unsafe fn sph_open(log: isize) -> isize {
+fn sph_open(log: isize) -> isize {
     let fd = open(CCCI_AUD, O_RDWR | O_NONBLOCK | O_CLOEXEC, 0);
     if fd < 0 {
         speech_fail(log, b"ccci_aud open", fd);
@@ -25716,47 +27513,56 @@ unsafe fn sph_open(log: isize) -> isize {
 /// Bring up the voice-call audio chain in the stock HAL's order: both voice
 /// PCMs, the analog path, the share memory, then `SPH_ON` and the gains.
 fn speech_up(log: isize) {
-    unsafe {
-        if SPH_AUD >= 0 || SPH_UL >= 0 {
+    {
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 || SPH_UL.load(Ordering::Relaxed) >= 0 {
             say(-1, log, "init: call audio already on\n");
             return;
         }
-        SPH_UL = voice_pcm_open(log, PCM_VOICE_UL, 1, 20_480);
-        SPH_DL = voice_pcm_open(log, PCM_VOICE_DL, 1024, 2048);
-        voice_pcm_go(log, SPH_UL);
-        voice_pcm_go(log, SPH_DL);
+        SPH_UL.store(voice_pcm_open(log, PCM_VOICE_UL, 1, 20_480), Ordering::Relaxed);
+        SPH_DL.store(voice_pcm_open(log, PCM_VOICE_DL, 1024, 2048), Ordering::Relaxed);
+        voice_pcm_go(log, SPH_UL.load(Ordering::Relaxed));
+        voice_pcm_go(log, SPH_DL.load(Ordering::Relaxed));
     }
     // The captured call's values. MICBIAS0, Receiver_Speaker_Switch and
     // Speech_MD_Active, which this used to switch on, stayed Off on stock.
+    // Explicitly turn off the loudspeaker amps first so any prior ringback or
+    // chime loudspeaker state is cleanly reset before earpiece voice comes up.
     write_file_create(AUDIO_BUSY, b"1\n");
     mixer_set(log, "Codec_ADC_SampleRate", "32000");
     mixer_set(log, "Codec_DAC_SampleRate", "32000");
-    mixer_set(log, "AUD_CLK_BUF_Switch", "On");
-    mixer_set(log, "Audio_ADC_1_Switch", "On");
-    mixer_set(log, "Audio_Preamp1_Switch", "IN_ADC1");
-    mixer_set(log, "Audio_Preamp2_Switch", "IN_ADC1");
-    mixer_set(log, "Audio_PGA1_Setting", "12Db");
-    mixer_set(log, "Audio_PGA2_Setting", "12Db");
-    mixer_set(log, "Audio_Sidetone_Switch", "On");
-    mixer_set(log, "Handset_PGA_GAIN", "4Db");
-    mixer_set(log, "Voice_Amp_Switch", "On");
+    mixer_route_batch(
+        log,
+        &[
+            ("Ext_Speaker_Amp_Switch", "Off"),
+            ("Speaker_Amp_Switch", "Off"),
+            ("AUD_CLK_BUF_Switch", "On"),
+            ("Audio_ADC_1_Switch", "On"),
+            ("Audio_Preamp1_Switch", "IN_ADC1"),
+            ("Audio_Preamp2_Switch", "IN_ADC1"),
+            ("Audio_PGA1_Setting", "12Db"),
+            ("Audio_PGA2_Setting", "12Db"),
+            ("Audio_Sidetone_Switch", "On"),
+            ("Handset_PGA_GAIN", "4Db"),
+            ("Voice_Amp_Switch", "On"),
+        ],
+    );
     mixer_set(log, "Speech_MD_Status", "1");
-    unsafe {
+    {
         let smem = sph_smem_load(log);
-        SPH_AUD = sph_open(log);
-        SPH_SPEAKER = false;
+        SPH_AUD.store(sph_open(log), Ordering::Relaxed);
+        SPH_SPEAKER.store(false, Ordering::Relaxed);
         let mut ack = None;
-        if SPH_AUD >= 0 && sph_send_info(SPH_AUD, SPH_ON, SPH_PARAM_LEN, 0) {
-            ack = sph_wait_ack(log, SPH_AUD, SPH_ON, 1_000);
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 && sph_send_info(SPH_AUD.load(Ordering::Relaxed), SPH_ON, SPH_PARAM_LEN, 0) {
+            ack = sph_wait_ack(log, SPH_AUD.load(Ordering::Relaxed), SPH_ON, 1_000);
             sph_gains();
             sph_dyn_param(log, SPH_PARAM_HANDSET);
             // The previous call's hangup muted the uplink.
-            sph_send(SPH_AUD, SPH_UL_MUTE, SPH_MUTED as u16, 0);
+            sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_MUTE, SPH_MUTED.load(Ordering::Relaxed) as u16, 0);
         }
         out2(-1, log, b"init: call audio on: pcm ul ");
-        out2(-1, log, if SPH_UL >= 0 { b"ok" } else { b"FAIL" });
+        out2(-1, log, if SPH_UL.load(Ordering::Relaxed) >= 0 { b"ok" } else { b"FAIL" });
         out2(-1, log, b", dl ");
-        out2(-1, log, if SPH_DL >= 0 { b"ok" } else { b"FAIL" });
+        out2(-1, log, if SPH_DL.load(Ordering::Relaxed) >= 0 { b"ok" } else { b"FAIL" });
         out2(-1, log, b", params ");
         out2(-1, log, if smem { b"ok" } else { b"FAIL" });
         match ack {
@@ -25799,9 +27605,9 @@ const VXROUTE: &[u8] = b"/chime/vxroute\0";
 /// on the ramdisk. Falls back to one `tinymix` exec per control, which is the
 /// path that already works if an older image is missing the binary.
 fn mixer_route_batch(log: isize, pairs: &[(&str, &str)]) {
-    if exists(VXROUTE) && pairs.len() <= 8 {
-        let mut buf = [0u8; 512];
-        let mut argv: [*const u8; 10] = [core::ptr::null(); 10];
+    if exists(VXROUTE) && pairs.len() <= 12 {
+        let mut buf = [0u8; 768];
+        let mut argv: [*const u8; 14] = [core::ptr::null(); 14];
         let mut used = 0usize;
         let mut argc = 1usize;
         argv[0] = VXROUTE.as_ptr();
@@ -25826,36 +27632,36 @@ fn mixer_route_batch(log: isize, pairs: &[(&str, &str)]) {
         }
         if ok {
             argv[argc] = core::ptr::null();
-            unsafe {
-                let pid = sys3(SYS_FORK, 0, 0, 0);
+            {
+                let pid = fork_proc();
                 if pid == 0 {
                     let mut envp: [*const u8; 1] = [core::ptr::null()];
-                    let _ = sys3(
+                    let _ = unsafe { sys3(
                         SYS_EXECVE,
                         VXROUTE.as_ptr() as usize,
                         argv.as_mut_ptr() as usize,
                         envp.as_mut_ptr() as usize,
-                    );
-                    sys3(SYS_EXIT, 127, 0, 0);
+                    ) };
+                    exit_proc(127);
                 }
                 if pid > 0 {
                     let mut status = 0i32;
                     let mut waited = 0i64;
                     let mut finished = false;
                     loop {
-                        let r = sys4(
+                        let r = unsafe { sys4(
                             SYS_WAIT4,
                             pid as usize,
                             &mut status as *mut i32 as usize,
                             WNOHANG,
                             0,
-                        );
+                        ) };
                         if r == pid || (r < 0 && r != 0) {
                             finished = true;
                             break;
                         }
                         if waited >= 8_000 {
-                            sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+                            kill_pid((pid) as i32, SIGKILL);
                             break;
                         }
                         sleep_ms(40);
@@ -25890,15 +27696,89 @@ fn audio_idle(log: isize) {
             ("Ext_Speaker_Amp_Switch", "Off"),
         ],
     );
-    unsafe {
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(AUDIO_BUSY) as usize, 0);
+    {
+        unlink_path(AUDIO_BUSY);
     }
 }
 
 /// The player, by the path the ramdisk installs.
 const VXPLAY: &[u8] = b"/chime/vxplay\0";
+const RINGBACK_WAV: &[u8] = b"/chime/ringback.wav\0";
+const SMS_WAV: &[u8] = b"/chime/sms.wav\0";
 
-/// `snd <close|open|ring>`: build the loudspeaker route, play one chime, and
+fn ringback_route(log: isize, speaker: bool) {
+    write_file_create(AUDIO_BUSY, b"1\n");
+    if speaker {
+        mixer_route_batch(
+            log,
+            &[
+                ("Voice_Amp_Switch", "Off"),
+                ("Audio_Sidetone_Switch", "Off"),
+                ("AUD_CLK_BUF_Switch", "On"),
+                ("Audio_PGA1_Setting", "12Db"),
+                ("Audio_PGA2_Setting", "12Db"),
+                ("Speaker_Amp_Switch", "On"),
+                ("Ext_Speaker_Amp_Switch", "On"),
+                ("Lineout_PGAL_GAIN", "0Db"),
+                ("Lineout_PGAR_GAIN", "0Db"),
+            ],
+        );
+    } else {
+        mixer_route_batch(
+            log,
+            &[
+                ("Ext_Speaker_Amp_Switch", "Off"),
+                ("Speaker_Amp_Switch", "Off"),
+                ("Audio_Sidetone_Switch", "Off"),
+                ("Audio_PGA1_Setting", "12Db"),
+                ("Audio_PGA2_Setting", "12Db"),
+                ("AUD_CLK_BUF_Switch", "On"),
+                ("Handset_PGA_GAIN", "4Db"),
+                ("Voice_Amp_Switch", "On"),
+            ],
+        );
+    }
+}
+
+fn ringback_stop(pid: &mut isize) {
+    let p = *pid;
+    if p <= 0 {
+        return;
+    }
+    *pid = -1;
+    let _ = kill_pid(p as i32, 15);
+    let mut st: i32 = 0;
+    for _ in 0..12 {
+        let r = wait4_pid(p as i32, &mut st, 1);
+        if r == p || r < 0 {
+            return;
+        }
+        sleep_ms(10);
+    }
+    let _ = kill_pid(p as i32, SIGKILL);
+    for _ in 0..5 {
+        let r = wait4_pid(p as i32, &mut st, 1);
+        if r == p || r < 0 {
+            break;
+        }
+        sleep_ms(10);
+    }
+}
+
+fn ringback_start(log: isize, vol: i32) -> isize {
+    if !exists(RINGBACK_WAV) {
+        return -1;
+    }
+    let pct = ((vol.clamp(1, VOL_MAX) * 100) / VOL_MAX).clamp(35, 100);
+    let mut pbuf = [0u8; 8];
+    let mut k = 0usize;
+    push_dec(&mut pbuf, &mut k, pct);
+    pbuf[k] = 0;
+    k += 1;
+    start_bg(VXPLAY, &[b"--gain\0", &pbuf[..k], RINGBACK_WAV], -1, log, false)
+}
+
+/// `snd <close|open|ring|sms|rb>`: build the route, play one sound, and
 /// schedule NO teardown.
 ///
 /// This exists to separate two things a flip cannot separate, because a flip
@@ -25915,6 +27795,13 @@ const VXPLAY: &[u8] = b"/chime/vxplay\0";
 /// The eight controls are ring_route(true)'s, in its order, because a probe on a
 /// different path would be measuring a different phone.
 fn chime_probe(tty: isize, arg: &[u8]) {
+    if arg.starts_with(b"rb") {
+        ringback_route(tty, false);
+        sleep_ms(40);
+        say_bytes(tty, -1, b"snd: playing /chime/ringback.wav (earpiece)\n");
+        let _ = start_bg(VXPLAY, &[b"--gain\0", b"85\0", RINGBACK_WAV], tty, tty, false);
+        return;
+    }
     // NUL-terminated, every one of them. Without the terminator execve reads
     // through this literal into whichever one the linker laid out next, and the
     // probe is handed "/chime/flip_close.wav/chime/ring.wav/..." -- which fails
@@ -25922,6 +27809,8 @@ fn chime_probe(tty: isize, arg: &[u8]) {
     // DASHDASH above, and it silently disabled this probe for four builds.
     let file: &[u8] = if arg.starts_with(b"op") {
         b"/chime/flip_open.wav\0"
+    } else if arg.starts_with(b"sm") {
+        SMS_WAV
     } else if arg.starts_with(b"ri") {
         b"/chime/ring.wav\0"
     } else {
@@ -25938,50 +27827,57 @@ fn chime_probe(tty: isize, arg: &[u8]) {
     mixer_set(tty, "Ext_Speaker_Amp_Switch", "On");
     // The same settle the flip path waits before feeding the amplifier.
     sleep_ms(60);
-    unsafe {
+    {
         say_bytes(tty, -1, b"snd: playing ");
         say_bytes(tty, -1, file);
         say_bytes(tty, -1, b" (route left on, no teardown)\n");
     }
-    start_bg(VXPLAY, &[file], tty, tty, false);
+    let _ = start_bg(VXPLAY, &[file], tty, tty, false);
 }
 
 /// Tear down in the HAL's order: mute the uplink, close the PCMs, switch the
 /// analog path off, then `SPH_OFF`. Gains and rates stay, as on stock.
 fn speech_down(log: isize) {
-    unsafe {
-        if SPH_AUD >= 0 {
-            sph_send(SPH_AUD, SPH_UL_MUTE, 1, 0);
+    {
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 {
+            sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_MUTE, 1, 0);
         }
-        voice_pcm_close(SPH_UL);
-        voice_pcm_close(SPH_DL);
-        SPH_UL = -1;
-        SPH_DL = -1;
-        if SPH_SPEAKER {
+        voice_pcm_close(SPH_UL.load(Ordering::Relaxed));
+        voice_pcm_close(SPH_DL.load(Ordering::Relaxed));
+        SPH_UL.store(-1, Ordering::Relaxed);
+        SPH_DL.store(-1, Ordering::Relaxed);
+        if SPH_SPEAKER.load(Ordering::Relaxed) {
             mixer_set(log, "Ext_Speaker_Amp_Switch", "Off");
             mixer_set(log, "Speaker_Amp_Switch", "Off");
         }
-        SPH_SPEAKER = false;
-        SPH_MUTED = false;
+        SPH_SPEAKER.store(false, Ordering::Relaxed);
+        SPH_MUTED.store(false, Ordering::Relaxed);
     }
-    mixer_set(log, "Voice_Amp_Switch", "Off");
-    mixer_set(log, "Audio_Sidetone_Switch", "Off");
-    mixer_set(log, "Audio_ADC_1_Switch", "Off");
-    mixer_set(log, "Audio_Preamp1_Switch", "OPEN");
-    mixer_set(log, "Audio_Preamp2_Switch", "OPEN");
-    mixer_set(log, "AUD_CLK_BUF_Switch", "Off");
+    mixer_route_batch(
+        log,
+        &[
+            ("Ext_Speaker_Amp_Switch", "Off"),
+            ("Speaker_Amp_Switch", "Off"),
+            ("Voice_Amp_Switch", "Off"),
+            ("Audio_Sidetone_Switch", "Off"),
+            ("Audio_ADC_1_Switch", "Off"),
+            ("Audio_Preamp1_Switch", "OPEN"),
+            ("Audio_Preamp2_Switch", "OPEN"),
+            ("AUD_CLK_BUF_Switch", "Off"),
+        ],
+    );
     mixer_set(log, "Speech_MD_Status", "0");
-    unsafe {
+    {
         let mut acked = false;
-        if SPH_AUD >= 0 {
-            sph_send(SPH_AUD, SPH_OFF, 0, 0);
-            acked = sph_wait_ack(log, SPH_AUD, SPH_OFF, 1_000).is_some();
-            sys3(SYS_CLOSE, SPH_AUD as usize, 0, 0);
-            SPH_AUD = -1;
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 {
+            sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_OFF, 0, 0);
+            acked = sph_wait_ack(log, SPH_AUD.load(Ordering::Relaxed), SPH_OFF, 1_000).is_some();
+            close_fd(SPH_AUD.load(Ordering::Relaxed));
+            SPH_AUD.store(-1, Ordering::Relaxed);
         }
-        if SPH_SMEM >= 0 {
-            sys3(SYS_CLOSE, SPH_SMEM as usize, 0, 0);
-            SPH_SMEM = -1;
+        if SPH_SMEM.load(Ordering::Relaxed) >= 0 {
+            close_fd(SPH_SMEM.load(Ordering::Relaxed));
+            SPH_SMEM.store(-1, Ordering::Relaxed);
         }
         say(-1, log, if acked {
             "init: call audio off, modem acked SPH_OFF\n"
@@ -25998,54 +27894,72 @@ fn speech_down(log: isize) {
 /// defines), name the device's parameters with `SPH_ROUTE`, set its gains, hand
 /// the unit over again with `SPH_DYN_PARAM`, and unmute.
 fn speech_route(log: isize, speaker: bool) {
-    unsafe {
-        if SPH_AUD < 0 || SPH_SPEAKER == speaker {
+    {
+        if SPH_AUD.load(Ordering::Relaxed) < 0 || SPH_SPEAKER.load(Ordering::Relaxed) == speaker {
             return;
         }
-        sph_send(SPH_AUD, SPH_DL_MUTE, 1, 0);
-        sph_send(SPH_AUD, SPH_UL_MUTE, 1, 0);
-        sph_send(SPH_AUD, SPH_UL_SRC_MUTE, 1, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_DL_MUTE, 1, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_MUTE, 1, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_SRC_MUTE, 1, 0);
     }
+    write_file_create(AUDIO_BUSY, b"1\n");
     if speaker {
         // The receiver amp off, the speaker amp and the external speaker amp on,
-        // and the sidetone off (it exists for the earpiece). The two gains are
-        // left where the call put them: the uplink PGA is 12 dB during a call and
-        // 18 dB when idle (logs/stock-call-cap/), so "setting" it here would be a
-        // 6 dB jump in what the far end hears, not a route change.
-        mixer_set(log, "Voice_Amp_Switch", "Off");
-        mixer_set(log, "Audio_Sidetone_Switch", "Off");
-        mixer_set(log, "Audio_PGA1_Setting", "12Db");
-        mixer_set(log, "Audio_PGA2_Setting", "12Db");
-        mixer_set(log, "Lineout_PGAL_GAIN", "-2Db");
-        mixer_set(log, "Lineout_PGAR_GAIN", "-2Db");
-        mixer_set(log, "Speaker_Amp_Switch", "On");
-        mixer_set(log, "Ext_Speaker_Amp_Switch", "On");
+        // and the sidetone off (it exists for the earpiece).
+        // Speaker_Amp_Change(true) resets ZCD_CON1 to -40 dB inside the codec
+        // driver, so Lineout_PGAL/R_GAIN and speakerphone mic PGA (18Db) are
+        // applied after Speaker_Amp_Switch=On and SPH_ROUTE (matching stock HAL).
+        mixer_route_batch(
+            log,
+            &[
+                ("Voice_Amp_Switch", "Off"),
+                ("Audio_Sidetone_Switch", "Off"),
+                ("AUD_CLK_BUF_Switch", "On"),
+                ("Speaker_Amp_Switch", "On"),
+                ("Ext_Speaker_Amp_Switch", "On"),
+            ],
+        );
     } else {
-        mixer_set(log, "Ext_Speaker_Amp_Switch", "Off");
-        mixer_set(log, "Speaker_Amp_Switch", "Off");
-        mixer_set(log, "Audio_PGA1_Setting", "12Db");
-        mixer_set(log, "Audio_PGA2_Setting", "12Db");
-        mixer_set(log, "Lineout_PGAL_GAIN", "-2Db");
-        mixer_set(log, "Lineout_PGAR_GAIN", "-2Db");
-        mixer_set(log, "Handset_PGA_GAIN", "4Db");
-        mixer_set(log, "Voice_Amp_Switch", "On");
-        mixer_set(log, "Audio_Sidetone_Switch", "On");
+        mixer_route_batch(
+            log,
+            &[
+                ("Ext_Speaker_Amp_Switch", "Off"),
+                ("Speaker_Amp_Switch", "Off"),
+                ("AUD_CLK_BUF_Switch", "On"),
+                ("Audio_PGA1_Setting", "12Db"),
+                ("Audio_PGA2_Setting", "12Db"),
+                ("Handset_PGA_GAIN", "4Db"),
+                ("Voice_Amp_Switch", "On"),
+                ("Audio_Sidetone_Switch", "On"),
+            ],
+        );
     }
-    unsafe {
-        SPH_SPEAKER = speaker;
+    {
+        SPH_SPEAKER.store(speaker, Ordering::Relaxed);
         let unit = if speaker { SPH_PARAM_SPEAKER } else { SPH_PARAM_HANDSET };
         let acked = match sph_param_put(log, unit) {
             Some(at) => {
-                sph_send_info(SPH_AUD, SPH_ROUTE, unit.len() as u16, at)
-                    && sph_wait_ack(log, SPH_AUD, SPH_ROUTE, 300).is_some()
+                sph_send_info(SPH_AUD.load(Ordering::Relaxed), SPH_ROUTE, unit.len() as u16, at)
+                    && sph_wait_ack(log, SPH_AUD.load(Ordering::Relaxed), SPH_ROUTE, 300).is_some()
             }
             None => false,
         };
+        if speaker {
+            mixer_route_batch(
+                log,
+                &[
+                    ("Lineout_PGAL_GAIN", "0Db"),
+                    ("Lineout_PGAR_GAIN", "0Db"),
+                    ("Audio_PGA1_Setting", "18Db"),
+                    ("Audio_PGA2_Setting", "18Db"),
+                ],
+            );
+        }
         sph_gains();
-        sph_send(SPH_AUD, SPH_UL_SRC_MUTE, 0, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_SRC_MUTE, 0, 0);
         sph_dyn_param(log, unit);
-        sph_send(SPH_AUD, SPH_UL_MUTE, SPH_MUTED as u16, 0);
-        sph_send(SPH_AUD, SPH_DL_MUTE, 0, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_MUTE, SPH_MUTED.load(Ordering::Relaxed) as u16, 0);
+        sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_DL_MUTE, 0, 0);
         out2(-1, log, if speaker { b"init: call audio on the loudspeaker" } else { b"init: call audio on the earpiece" });
         out2(-1, log, if acked { b", modem acked the route\n" } else { b", modem never acked the route\n" });
     }
@@ -26053,23 +27967,23 @@ fn speech_route(log: isize, speaker: bool) {
 
 /// Mute or unmute the microphone. Stock's mute is the uplink mute alone.
 fn speech_mute(log: isize, on: bool) {
-    unsafe {
-        SPH_MUTED = on;
-        if SPH_AUD >= 0 {
-            sph_send(SPH_AUD, SPH_UL_MUTE, on as u16, 0);
+    {
+        SPH_MUTED.store(on, Ordering::Relaxed);
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 {
+            sph_send(SPH_AUD.load(Ordering::Relaxed), SPH_UL_MUTE, on as u16, 0);
         }
         say(-1, log, if on { "init: microphone muted\n" } else { "init: microphone unmuted\n" });
     }
 }
 
 fn speech_volume(log: isize, v: i32) {
-    unsafe {
-        SPH_VOLUME = v.clamp(1, VOL_MAX);
-        if SPH_AUD >= 0 {
+    {
+        SPH_VOLUME.store(v.clamp(1, VOL_MAX), Ordering::Relaxed);
+        if SPH_AUD.load(Ordering::Relaxed) >= 0 {
             sph_gains();
         }
         out2(-1, log, b"init: call volume ");
-        put_dec(log, SPH_VOLUME);
+        put_dec(log, SPH_VOLUME.load(Ordering::Relaxed));
         out2(-1, log, b"\n");
     }
 }
@@ -26099,7 +28013,7 @@ enum Clcc {
 /// one opener per channel, and each open/close made the mux log "Appl. dropped
 /// connection ... Set to be reopened" and rebuild the channel under the running
 /// call. One `AT+CLCC` every two seconds must not cost the call its port.
-unsafe fn clcc_state(fd: isize) -> Clcc {
+fn clcc_state(fd: isize) -> Clcc {
     if fd < 0 {
         return Clcc::Unknown;
     }
@@ -26108,8 +28022,7 @@ unsafe fn clcc_state(fd: isize) -> Clcc {
     at_put(fd, b"AT+CLCC");
     let mut waited = 0i64;
     while waited < 1_500 && n < reply.len() {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
+                if poll_one(fd, 1, 100).0 <= 0 {
             waited += 100;
             if n > 0 {
                 break;
@@ -26171,7 +28084,7 @@ unsafe fn clcc_state(fd: isize) -> Clcc {
 /// even when idle, so it cannot distinguish a stuck call from a healthy phone.
 /// `AT+CLCC` is the test. Deliberately no `mdreset` either: that resets the whole
 /// baseband, costing a SIM reload and a full re-registration.
-unsafe fn modem_repair(log: isize) -> bool {
+fn modem_repair(log: isize) -> bool {
     let fd = open_at_retry();
     if fd < 0 {
         say(-1, log, "init: modem repair cannot open the port\n");
@@ -26206,7 +28119,7 @@ unsafe fn modem_repair(log: isize) -> bool {
         let _ = at_io(fd, -1, b"AT+CFUN=1", &mut reply, false);
         true
     })();
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     // The radio needs time to attach again; publishing before then would show
     // CSQ 99 and look like the repair failed.
     if done {
@@ -26227,13 +28140,13 @@ enum CallEv {
 }
 
 /// Byte length of `/tmp/logd.log`, i.e. where anything logged from now on starts.
-unsafe fn logd_len() -> usize {
+fn logd_len() -> usize {
     let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
     if fd < 0 {
         return 0;
     }
-    let end = sys3(SYS_LSEEK, fd as usize, 0, 2);
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    let end = lseek_fd(fd, (0) as isize, 2);
+    close_fd(fd);
     if end > 0 {
         end as usize
     } else {
@@ -26261,7 +28174,7 @@ fn ecpi_peer(line: &[u8], peer: &mut [u8; 24], n: &mut usize) {
 
 /// Call events rild logged in `/tmp/logd.log` from `*pos` on, oldest first.
 /// `*pos` moves past the last complete line read, so each event is seen once.
-unsafe fn logd_call_events(pos: &mut usize, out: &mut [CallEv; 8], peer: &mut [u8; 24],
+fn logd_call_events(pos: &mut usize, out: &mut [CallEv; 8], peer: &mut [u8; 24],
                            np: &mut usize) -> usize {
     let fd = open(b"/tmp/logd.log\0", O_RDONLY, 0);
     if fd < 0 {
@@ -26271,14 +28184,14 @@ unsafe fn logd_call_events(pos: &mut usize, out: &mut [CallEv; 8], peer: &mut [u
     // silently stop producing events for the rest of the call, so restart at the
     // beginning instead: the cost is re-reading lines this call already saw, and
     // `logd_call_events` is driven by phase changes, not by this offset alone.
-    let size = sys3(SYS_LSEEK, fd as usize, 0, 2);
+    let size = lseek_fd(fd, (0) as isize, 2);
     if size < 0 || *pos as isize > size {
         *pos = 0;
     }
     let mut n = 0usize;
     let mut buf = [0u8; 4096];
     loop {
-        sys3(SYS_LSEEK, fd as usize, *pos, 0);
+        lseek_fd(fd, (*pos) as isize, 0);
         let got = read_fd(fd, &mut buf);
         if got <= 0 {
             break;
@@ -26322,7 +28235,7 @@ unsafe fn logd_call_events(pos: &mut usize, out: &mut [CallEv; 8], peer: &mut [u
             break;
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     n
 }
 
@@ -26336,7 +28249,7 @@ const CALL_STATE: &[u8] = b"/tmp/call-state\0";
 /// asked for during this call (`-` for none), so the child sends only new ones.
 const CALL_CTL: &[u8] = b"/tmp/call-ctl\0";
 
-unsafe fn call_publish(phase: &[u8], since_ms: i64, peer: &[u8]) {
+fn call_publish(phase: &[u8], since_ms: i64, speaker: bool, peer: &[u8]) {
     let mut out = [0u8; 96];
     let mut k = 0usize;
     out[..phase.len()].copy_from_slice(phase);
@@ -26344,7 +28257,7 @@ unsafe fn call_publish(phase: &[u8], since_ms: i64, peer: &[u8]) {
     out[k] = b' ';
     k += 1;
     push_dec(&mut out, &mut k, (since_ms / 1000) as i32);
-    for v in [SPH_MUTED as i32, SPH_SPEAKER as i32, SPH_VOLUME] {
+    for v in [SPH_MUTED.load(Ordering::Relaxed) as i32, speaker as i32, SPH_VOLUME.load(Ordering::Relaxed)] {
         out[k] = b' ';
         k += 1;
         push_dec(&mut out, &mut k, v);
@@ -26413,7 +28326,7 @@ fn call_ctl_read() -> CallCtl {
 }
 
 /// One DTMF tone as the dialer's keypad sends it: start, hold, stop.
-unsafe fn call_tone(log: isize, fd: isize, t: u8) {
+fn call_tone(log: isize, fd: isize, t: u8) {
     let cmd = [b'A', b'T', b'+', b'E', b'V', b'T', b'S', b'=', b'0', b',', b'"', t, b'"'];
     at_put(fd, &cmd);
     speech_wait(log, 180);
@@ -26426,18 +28339,18 @@ unsafe fn call_tone(log: isize, fd: isize, t: u8) {
 /// Bring the call in line with what the UI asked for. True when the state file
 /// needs rewriting. Routing waits for the speech chain; tones asked for before
 /// the far end answered are dropped rather than sent into ringback.
-unsafe fn call_apply(log: isize, fd: isize, c: &CallCtl, audio_on: bool, talking: bool,
+fn call_apply(log: isize, fd: isize, c: &CallCtl, audio_on: bool, talking: bool,
                      sent: &mut usize) -> bool {
     let mut changed = false;
-    if c.volume.clamp(1, VOL_MAX) != SPH_VOLUME {
+    if c.volume.clamp(1, VOL_MAX) != SPH_VOLUME.load(Ordering::Relaxed) {
         speech_volume(log, c.volume);
         changed = true;
     }
-    if c.mute != SPH_MUTED {
+    if c.mute != SPH_MUTED.load(Ordering::Relaxed) {
         speech_mute(log, c.mute);
         changed = true;
     }
-    if audio_on && c.speaker != SPH_SPEAKER {
+    if audio_on && c.speaker != SPH_SPEAKER.load(Ordering::Relaxed) {
         speech_route(log, c.speaker);
         changed = true;
     }
@@ -26467,7 +28380,7 @@ unsafe fn call_apply(log: isize, fd: isize, c: &CallCtl, audio_on: bool, talking
 /// and `+CRING` (logs/stock-call-cap2/); with no framework nothing approved it,
 /// which is why this phone never rang. Stock answered with `ATA` and released the
 /// call it had answered with `AT+CHLD=1<id>`.
-unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
+fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
                            incoming: Option<(i32, i32)>) {
     let mut pos = logd_len();
     let mut peer = [0u8; 24];
@@ -26509,7 +28422,8 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
 
     let started = now_ms();
     let mut since = started;
-    call_publish(phase, since, &peer[..np]);
+    let mut last_pub_speaker = false;
+    call_publish(phase, since, false, &peer[..np]);
     let mut assigned = incoming.is_some();
     let mut rang = incoming.is_some();
     let mut answered = incoming.is_none();
@@ -26517,6 +28431,10 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
     let mut audio_on = false;
     let mut answered_at = 0i64;
     let mut minutes_reported = 0i64;
+    let mut rb_pid: isize = -1;
+    let mut rb_routed = false;
+    let mut rb_speaker = false;
+    let mut rb_next: i64 = 0;
     // Tones left over from an earlier call (the console's `call` does not reset
     // the request file) are not this call's.
     let mut tones_sent = call_ctl_read().ntones;
@@ -26568,6 +28486,8 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
                                 dirty = true;
                             }
                             if !audio_on {
+                                ringback_stop(&mut rb_pid);
+                                rb_routed = false;
                                 audio_on = true;
                                 speech_up(log);
                             }
@@ -26581,6 +28501,8 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
                 // An offered call's path is not ours until it is answered.
                 CallEv::Speech(1) => {
                     if !audio_on && answered {
+                        ringback_stop(&mut rb_pid);
+                        rb_routed = false;
                         audio_on = true;
                         out2(tty, log, b"init: modem speech on (ESPEECH 1)\n");
                         speech_up(log);
@@ -26608,12 +28530,45 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
         if call_apply(log, fd, &c, audio_on, answered_at > 0, &mut tones_sent) {
             dirty = true;
         }
+        if !audio_on && c.speaker != last_pub_speaker {
+            dirty = true;
+        }
         if ended {
             out2(tty, log, b"init: the call ended\n");
             break;
         }
+        // Reap a completed outgoing ringback pass.
+        if rb_pid > 0 {
+            let mut st: i32 = 0;
+            let r = wait4_pid(rb_pid as i32, &mut st, 1);
+            if r == rb_pid || r < 0 {
+                rb_pid = -1;
+            }
+        }
+        // Local outgoing ringback while waiting for the far end to answer
+        // (stopped cleanly before `speech_up` takes over the codec).
+        if incoming.is_none() && phase == b"ringing" && !audio_on {
+            if rb_routed && rb_speaker != c.speaker {
+                ringback_stop(&mut rb_pid);
+                rb_routed = false;
+                rb_next = 0;
+            }
+            if now_ms() >= rb_next {
+                if !rb_routed {
+                    ringback_route(log, c.speaker);
+                    sleep_ms(40);
+                    rb_routed = true;
+                    rb_speaker = c.speaker;
+                }
+                ringback_stop(&mut rb_pid);
+                rb_pid = ringback_start(log, c.volume);
+                rb_next = now_ms() + 5_500;
+            }
+        }
         if dirty {
-            call_publish(phase, since, &peer[..np]);
+            let pub_spk = if audio_on { SPH_SPEAKER.load(Ordering::Relaxed) } else { c.speaker };
+            call_publish(phase, since, pub_spk, &peer[..np]);
+            last_pub_speaker = pub_spk;
         }
         let waited = now_ms() - started;
         if incoming.is_some() {
@@ -26691,15 +28646,18 @@ unsafe fn call_follow_rild(tty: isize, log: isize, fd: isize, number: &[u8],
             }
         }
     }
+    ringback_stop(&mut rb_pid);
     if audio_on {
         speech_down(log);
+    } else if rb_routed {
+        audio_idle(log);
     }
     let missed = incoming.is_some() && answered_at == 0 && !exists(CALL_ABORT);
-    call_publish(if missed { b"missed" } else { b"ended" }, now_ms(), &peer[..np]);
+    call_publish(if missed { b"missed" } else { b"ended" }, now_ms(), false, &peer[..np]);
 }
 
 /// Take a call the modem offered: the incoming twin of `call_hold`'s rild path.
-unsafe fn call_take(tty: isize, log: isize, id: i32, seq: i32, number: &[u8]) {
+fn call_take(tty: isize, log: isize, id: i32, seq: i32, number: &[u8]) {
     let fd = open_at_retry();
     if fd < 0 {
         out2(tty, log, b"call: cannot open the AT channel for an incoming call\n");
@@ -26707,8 +28665,8 @@ unsafe fn call_take(tty: isize, log: isize, id: i32, seq: i32, number: &[u8]) {
     }
     write_file_create(CALL_ACTIVE, b"1\n");
     call_follow_rild(tty, log, fd, number, Some((id, seq)));
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
-    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+    close_fd(fd);
+    unlink_path(CALL_ACTIVE);
 }
 
 /// Dial a call the user placed, and stay on the line until it ends.
@@ -26721,7 +28679,7 @@ unsafe fn call_take(tty: isize, log: isize, id: i32, seq: i32, number: &[u8]) {
 ///
 /// Cancelling is the same marker file as the console's: whichever side asks, the
 /// caller writes `/tmp/call-abort` and this notices within two seconds.
-unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
+fn call_hold(tty: isize, log: isize, number: &[u8]) {
     let fd = open_at_retry();
     if fd < 0 {
         out2(tty, log, b"call: cannot open /dev/ttyC0\n");
@@ -26730,8 +28688,8 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
     if proc_pid_named("mtkfusionrild") > 0 {
         write_file_create(CALL_ACTIVE, b"1\n");
         call_follow_rild(tty, log, fd, number, None);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+        close_fd(fd);
+        unlink_path(CALL_ACTIVE);
         return;
     }
     // Stale URCs from boot so the state below belongs to this call.
@@ -26894,7 +28852,7 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
             print_at_reply(tty, log, fd, 1_000);
         }
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
 
     if !released {
         if seen_listed {
@@ -26908,7 +28866,7 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
     }
 
     // Hand the port back to the publisher, on every exit path.
-    unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0) };
+    { unlink_path(CALL_ACTIVE) };
 }
 
 /// Validate a number and fork the call. True means the child is running.
@@ -26921,24 +28879,24 @@ unsafe fn call_hold(tty: isize, log: isize, number: &[u8]) {
 /// to tell a rejected number from a refused dial from a silent network.
 fn dial_start(out: isize, log: isize, number: &[u8]) -> bool {
     if number.is_empty() || number.len() > 20 {
-        unsafe { out2(out, log, b"init: dial refused, number must be 1..20 chars\n") };
+        { out2(out, log, b"init: dial refused, number must be 1..20 chars\n") };
         return false;
     }
     for c in number {
         if !c.is_ascii_digit() && *c != b'+' {
-            unsafe { out2(out, log, b"init: dial refused, only digits and + are accepted\n") };
+            { out2(out, log, b"init: dial refused, only digits and + are accepted\n") };
             return false;
         }
     }
     if call_running() {
-        unsafe { out2(out, log, b"init: dial refused, a call is already up\n") };
+        { out2(out, log, b"init: dial refused, a call is already up\n") };
         return false;
     }
-    unsafe {
+    {
         // A marker left by the previous call would end this one immediately.
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ABORT) as usize, 0);
+        let _ = unlink_path(CALL_ABORT);
         // And any stale "a call owns the port" marker would silence publishing.
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+        let _ = unlink_path(CALL_ACTIVE);
         call_ctl_reset();
         // A probe in flight holds the port for a moment; let the call win.
         preempt_modem_probe();
@@ -26946,51 +28904,50 @@ fn dial_start(out: isize, log: isize, number: &[u8]) -> bool {
         // leave a window where the publisher could start a probe and fuse its write
         // into our dial.
         write_file_create(CALL_ACTIVE, b"1\n");
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+        let pid = fork_proc();
         if pid == 0 {
             call_hold(out, log, number);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1_000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             // With the claim already written, a fork failure would leave the
             // publisher silenced for the rest of the boot. Undo it.
-            let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+            let _ = unlink_path(CALL_ACTIVE);
             out2(out, log, b"init: dial refused, fork failed\n");
             return false;
         }
-        CALL_PID = pid as i32;
+        CALL_PID.store(pid as i32, Ordering::Relaxed);
         true
     }
 }
 
-static mut CTL_MUTE: bool = false;
-static mut CTL_SPEAKER: bool = false;
-static mut CTL_VOLUME: i32 = VOL_MAX;
-static mut CTL_ANSWER: bool = false;
-static mut CTL_TONES: [u8; 64] = [0; 64];
-static mut CTL_NTONES: usize = 0;
+static CTL_MUTE: AtomicBool = AtomicBool::new(false);
+static CTL_SPEAKER: AtomicBool = AtomicBool::new(false);
+static CTL_VOLUME: AtomicI32 = AtomicI32::new(VOL_MAX);
+static CTL_ANSWER: AtomicBool = AtomicBool::new(false);
+static CTL_TONES: BssCell<[u8; 64]> = BssCell::new([0; 64]);
+static CTL_NTONES: AtomicUsize = AtomicUsize::new(0);
 
-unsafe fn call_ctl_write() {
+fn call_ctl_write() {
     let mut out = [0u8; 128];
     let mut k = 0usize;
-    for v in [CTL_MUTE as i32, CTL_SPEAKER as i32, CTL_VOLUME, CTL_ANSWER as i32] {
+    for v in [CTL_MUTE.load(Ordering::Relaxed) as i32, CTL_SPEAKER.load(Ordering::Relaxed) as i32, CTL_VOLUME.load(Ordering::Relaxed), CTL_ANSWER.load(Ordering::Relaxed) as i32] {
         push_dec(&mut out, &mut k, v);
         out[k] = b' ';
         k += 1;
     }
-    if CTL_NTONES == 0 {
+    if CTL_NTONES.load(Ordering::Relaxed) == 0 {
         out[k] = b'-';
         k += 1;
     }
+    let ct = CTL_TONES.borrow();
     let mut i = 0usize;
-    while i < CTL_NTONES {
-        out[k] = CTL_TONES[i];
+    while i < CTL_NTONES.load(Ordering::Relaxed) {
+        out[k] = ct[i];
         k += 1;
         i += 1;
     }
+    drop(ct);
     out[k] = b'\n';
     k += 1;
     write_file_atomic(CALL_CTL, b"/tmp/call-ctl.new\0", &out[..k]);
@@ -26998,18 +28955,18 @@ unsafe fn call_ctl_write() {
 
 /// A new call starts on the earpiece, unmuted and unanswered. The volume is the
 /// user's and carries over.
-unsafe fn call_ctl_reset() {
-    CTL_MUTE = false;
-    CTL_SPEAKER = false;
-    CTL_ANSWER = false;
-    CTL_NTONES = 0;
+fn call_ctl_reset() {
+    CTL_MUTE.store(false, Ordering::Relaxed);
+    CTL_SPEAKER.store(false, Ordering::Relaxed);
+    CTL_ANSWER.store(false, Ordering::Relaxed);
+    CTL_NTONES.store(0, Ordering::Relaxed);
     call_ctl_write();
 }
 
 /// The log sink saw rild log `+EAIC`: the modem is offering a call and holding it
 /// until someone approves it. Fork the child that approves it and sees it through.
 fn incoming_start(out: isize, log: isize, id: i32, seq: i32, number: &[u8]) -> bool {
-    unsafe {
+    {
         if call_running() {
             say(out, log, "init: a call came in during a call; call waiting is not supported\n");
             return false;
@@ -27018,24 +28975,21 @@ fn incoming_start(out: isize, log: isize, id: i32, seq: i32, number: &[u8]) -> b
             say(out, log, "init: a call came in but rild is not running\n");
             return false;
         }
-        let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ABORT) as usize, 0);
+        let _ = unlink_path(CALL_ABORT);
         call_ctl_reset();
         preempt_modem_probe();
         write_file_create(CALL_ACTIVE, b"1\n");
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+        let pid = fork_proc();
         if pid == 0 {
             call_take(out, log, id, seq, number);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1_000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
-            let _ = sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+            let _ = unlink_path(CALL_ACTIVE);
             say(out, log, "init: incoming call lost, fork failed\n");
             return false;
         }
-        CALL_PID = pid as i32;
+        CALL_PID.store(pid as i32, Ordering::Relaxed);
         true
     }
 }
@@ -27046,8 +29000,8 @@ fn incoming_start(out: isize, log: isize, id: i32, seq: i32, number: &[u8]) -> b
 /// shows CALLING or NO MODEM from it, so "I heard you and I am dialling" has to
 /// come back over this socket rather than be assumed.
 fn req_serve(out: isize, log: isize) {
-    unsafe {
-        if REQ_FD < 0 {
+    {
+        if REQ_FD.load(Ordering::Relaxed) < 0 {
             return;
         }
         // Drain what poll said was there, then stop. The listener is non-blocking
@@ -27056,7 +29010,7 @@ fn req_serve(out: isize, log: isize) {
         let mut rounds = 0u32;
         while rounds < 4 {
             rounds += 1;
-            let cfd = sys3(SYS_ACCEPT, REQ_FD as usize, 0, 0);
+            let cfd = accept_fd(REQ_FD.load(Ordering::Relaxed));
             if cfd < 0 {
                 // -EAGAIN: nothing queued, which is the normal exit.
                 return;
@@ -27071,8 +29025,7 @@ fn req_serve(out: isize, log: isize) {
             let mut buf = [0u8; 256];
             let mut n = 0usize;
             {
-                let mut pfd = [cfd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-                if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 500) > 0 {
+                                if poll_one(cfd, 1, 500).0 > 0 {
                     let r = read_fd(cfd, &mut buf);
                     if r > 0 {
                         n = r as usize;
@@ -27080,7 +29033,7 @@ fn req_serve(out: isize, log: isize) {
                 }
             }
             if n == 0 {
-                sys3(SYS_CLOSE, cfd as usize, 0, 0);
+                close_fd(cfd);
                 continue;
             }
             let mut m = 0usize;
@@ -27107,46 +29060,72 @@ fn req_serve(out: isize, log: isize) {
                     let _ = write_fd(cfd, b"err number\n");
                 }
             } else if req == b"smsq" {
-                if sms_fetch_queue(out, log) {
+                if exists(SMS_BUSY) {
+                    write_file_create(SMS_AGAIN, b"1\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else if sms_fetch_queue(out, log, false) {
                     say(out, log, "init: ui asked for unread messages\n");
                     let _ = write_fd(cfd, b"ok\n");
                 } else {
                     let _ = write_fd(cfd, b"err smsq\n");
                 }
             } else if req == b"smsin" {
-                // The log sink saw +CMTI or +CMT. One fetch at a time: a second
-                // notice while the first is still reading would open the AT port
-                // twice.
+                // The log sink saw +CMTI / SMS_INBOUND_3GPP_CMTI. Queue a
+                // re-run if a fetch is already in flight.
                 if exists(SMS_BUSY) {
+                    write_file_create(SMS_AGAIN, b"1\n");
                     let _ = write_fd(cfd, b"ok\n");
-                } else if sms_fetch_queue(out, log) {
+                } else if sms_fetch_queue(out, log, false) {
                     say(out, log, "init: incoming text\n");
                     let _ = write_fd(cfd, b"ok\n");
                 } else {
                     let _ = write_fd(cfd, b"err smsin\n");
+                }
+            } else if req == b"smscmt" {
+                // rild reverted CNMI to +CMT and redacted the body. Send
+                // AT+CNMA=2 so the network retries, re-assert CNMI=2,1, and
+                // check unread storage.
+                if exists(SMS_BUSY) {
+                    write_file_create(SMS_AGAIN, b"1\n");
+                    write_file_create(SMS_NACK, b"1\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else if sms_fetch_queue(out, log, true) {
+                    say(out, log, "init: incoming +CMT fallback (nack + cnmi=2,1)\n");
+                    let _ = write_fd(cfd, b"ok\n");
+                } else {
+                    let _ = write_fd(cfd, b"err smscmt\n");
                 }
             } else if req == b"hangup" {
                 write_file_create(CALL_ABORT, b"1");
                 say(out, log, "init: ui requested hangup\n");
                 let _ = write_fd(cfd, b"ok\n");
             } else if req == b"answer" {
-                CTL_ANSWER = true;
+                CTL_ANSWER.store(true, Ordering::Relaxed);
                 call_ctl_write();
                 say(out, log, "init: ui answered the call\n");
+                let _ = write_fd(cfd, b"ok\n");
+            } else if req == b"usb on" {
+                if usb_storage_set(out, log, true) {
+                    let _ = write_fd(cfd, b"ok\n");
+                } else {
+                    let _ = write_fd(cfd, b"err usb\n");
+                }
+            } else if req == b"usb off" {
+                let _ = usb_storage_set(out, log, false);
                 let _ = write_fd(cfd, b"ok\n");
             } else if starts_with(req, b"mute ") || starts_with(req, b"spk ") {
                 let on = req[req.len() - 1] == b'1';
                 if req[0] == b'm' {
-                    CTL_MUTE = on;
+                    CTL_MUTE.store(on, Ordering::Relaxed);
                 } else {
-                    CTL_SPEAKER = on;
+                    CTL_SPEAKER.store(on, Ordering::Relaxed);
                 }
                 call_ctl_write();
                 let _ = write_fd(cfd, b"ok\n");
             } else if starts_with(req, b"vol ") {
                 match parse_num(&req[4..]) {
                     Some(v) if v >= 1 && v <= VOL_MAX as u64 => {
-                        CTL_VOLUME = v as i32;
+                        CTL_VOLUME.store(v as i32, Ordering::Relaxed);
                         call_ctl_write();
                         let _ = write_fd(cfd, b"ok\n");
                     }
@@ -27157,9 +29136,9 @@ fn req_serve(out: isize, log: isize) {
             } else if starts_with(req, b"dtmf ") && req.len() == 6
                 && (req[5].is_ascii_digit() || req[5] == b'*' || req[5] == b'#')
             {
-                if CTL_NTONES < 64 {
-                    CTL_TONES[CTL_NTONES] = req[5];
-                    CTL_NTONES += 1;
+                if CTL_NTONES.load(Ordering::Relaxed) < 64 {
+                    CTL_TONES.borrow_mut()[CTL_NTONES.load(Ordering::Relaxed)] = req[5];
+                    CTL_NTONES.fetch_add(1, Ordering::Relaxed);
                     call_ctl_write();
                 }
                 let _ = write_fd(cfd, b"ok\n");
@@ -27202,10 +29181,10 @@ fn req_serve(out: isize, log: isize) {
                         if on {
                             write_file_create(AIRPLANE_FILE, b"1\n");
                         } else {
-                            sys3(SYS_UNLINKAT, AT_FDCWD, cstr(AIRPLANE_FILE) as usize, 0);
+                            unlink_path(AIRPLANE_FILE);
                         }
                     } else if on {
-                        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CELL_OFF_FILE) as usize, 0);
+                        unlink_path(CELL_OFF_FILE);
                     } else {
                         write_file_create(CELL_OFF_FILE, b"1\n");
                     }
@@ -27216,7 +29195,7 @@ fn req_serve(out: isize, log: isize) {
             } else {
                 let _ = write_fd(cfd, b"err unknown\n");
             }
-            sys3(SYS_CLOSE, cfd as usize, 0, 0);
+            close_fd(cfd);
         }
     }
 }
@@ -27228,8 +29207,8 @@ fn req_serve(out: isize, log: isize) {
 /// key, and "the socket never accepted" and "the button is broken" look identical
 /// from the outside.
 fn req_client(tty: isize, log: isize, line: &[u8]) {
-    unsafe {
-        let fd = sys3(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+    {
+        let fd = socket_fd(AF_UNIX, SOCK_STREAM, 0);
         if fd < 0 {
             out2(tty, log, b"ask: cannot create a socket\n");
             return;
@@ -27239,9 +29218,9 @@ fn req_client(tty: isize, log: isize, line: &[u8]) {
         addr[1] = 0;
         let n = cpath_len(REQ_SOCK).min(107);
         addr[2..2 + n].copy_from_slice(&REQ_SOCK[..n]);
-        if sys3(SYS_CONNECT, fd as usize, addr.as_ptr() as usize, 2 + n + 1) < 0 {
+        if connect_bytes(fd, &addr[..2 + n + 1]) < 0 {
             out2(tty, log, b"ask: init is not listening (no request socket)\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_fd(fd);
             return;
         }
         let mut req = [0u8; 96];
@@ -27264,8 +29243,7 @@ fn req_client(tty: isize, log: isize, line: &[u8]) {
         let mut got = 0usize;
         let mut waited = 0i64;
         while waited < 3_000 && got < reply.len() {
-            let mut pfd = [fd as i32, 1i32, 0i32];
-            if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
+                        if poll_one(fd, 1, 100).0 <= 0 {
                 waited += 100;
                 if got > 0 {
                     break;
@@ -27279,7 +29257,7 @@ fn req_client(tty: isize, log: isize, line: &[u8]) {
             got += r as usize;
             waited += 100;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if got == 0 {
             out2(tty, log, b"ask: no reply from init\n");
         } else {
@@ -27307,7 +29285,7 @@ const CONSOLE_BEAT: &[u8] = b"/tmp/.console-beat\0";
 /// The loop wakes at least once every ten seconds (the poll timeout), so a live
 /// console beats that often. Sixty seconds leaves room for a slow status write
 /// without ever mistaking a working console for a dead one.
-const CONSOLE_BEAT_STALE_MS: i64 = 60_000;
+const CONSOLE_BEAT_STALE_MS: i64 = 150_000;
 
 /// Is the radio sequence still running? A dead or missing pid means nothing is
 /// going to write `/tmp/modem-ready`, so the console loop may take over.
@@ -27342,7 +29320,7 @@ fn radio_seq_dead() -> bool {
 ///
 /// Returns the CFUN value read back at the end, so callers log a failure instead
 /// of assuming success.
-unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
+fn radio_power_on(fd: isize, log: isize) -> i32 {
     // Speak on the descriptor we were given.
     //
     // This used to call `at_io(fd, ...)` for every step, and `at_io`'s first
@@ -27358,7 +29336,7 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
     // With `fd >= 0` everything goes through `at_exchange_budget(fd, ...)`, which
     // is the same descriptor the caller owns. `fd < 0` still means "open our own",
     // which is what the `adopt_radio` caller wants.
-    unsafe fn rp(fd: isize, log: isize, text: &[u8], out: &mut [u8]) -> Option<usize> {
+    fn rp(fd: isize, log: isize, text: &[u8], out: &mut [u8]) -> Option<usize> {
         if fd >= 0 {
             at_exchange_budget(fd, -1, log, text, out, false, 9_000)
         } else {
@@ -27366,7 +29344,7 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
         }
     }
     fn read_cfun(fd: isize, log: isize, reply: &mut [u8; 160]) -> i32 {
-        let r = unsafe { rp(fd, log, b"AT+CFUN?", &mut reply[..]) };
+        let r = { rp(fd, log, b"AT+CFUN?", &mut reply[..]) };
         let mut v = [0i32; 1];
         match r {
             Some(n) if ints_after(&reply[..n], b"+CFUN:", &mut v) > 0 => v[0],
@@ -27420,7 +29398,7 @@ unsafe fn radio_power_on(fd: isize, log: isize) -> i32 {
 /// exists to avoid -- so this is safe to run at any time the sequence is gone.
 fn adopt_radio(verbose_log: isize) {
     let mut reply = [0u8; 160];
-    let r = unsafe { at_io(-1, verbose_log, b"AT+CFUN?", &mut reply, false) };
+    let r = { at_io(-1, verbose_log, b"AT+CFUN?", &mut reply, false) };
     let mut v = [0i32; 1];
     let k = if let Some(n) = r {
         ints_after(&reply[..n], b"+CFUN:", &mut v)
@@ -27429,7 +29407,7 @@ fn adopt_radio(verbose_log: isize) {
     };
     if k > 0 && v[0] == 1 {
         write_file_create(MODEM_READY, b"1\n");
-        unsafe {
+        {
             say(-1, verbose_log, "vortex-init: radio was already on, adopted\n");
         }
         return;
@@ -27450,13 +29428,13 @@ fn adopt_radio(verbose_log: isize) {
     let sn = read_file_bytes(b"/sys/kernel/ccci/boot\0", &mut st);
     let up = sn >= 5 && &st[..5] == b"md1:4";
     if k > 0 && v[0] != 1 && up {
-        unsafe {
+        {
             say(-1, verbose_log, "vortex-init: radio is at CFUN ");
             put_dec(verbose_log, v[0]);
             say(-1, verbose_log, " and nobody owns it, cycling it back on\n");
         }
-        let got = unsafe { radio_power_on(-1, verbose_log) };
-        unsafe {
+        let got = { radio_power_on(-1, verbose_log) };
+        {
             say(-1, verbose_log, "vortex-init: radio power -> CFUN ");
             put_dec(verbose_log, got);
             say(-1, verbose_log, "\n");
@@ -27470,7 +29448,7 @@ fn adopt_radio(verbose_log: isize) {
 /// Separate from `at_send` because the whole point here is that the descriptor
 /// stays open: CCCI's AT port is stateful, and closing it between commands risks
 /// dropping a call that was just placed.
-unsafe fn at_put(fd: isize, text: &[u8]) -> bool {
+fn at_put(fd: isize, text: &[u8]) -> bool {
     let mut line = [0u8; 256];
     let mut ln = 0usize;
     for &b in text {
@@ -27498,16 +29476,15 @@ unsafe fn at_put(fd: isize, text: &[u8]) -> bool {
     let mut tries = 0u32;
     while sent < ln && tries < 60 {
         tries += 1;
-        let mut wfd = [fd as i32, 4i32, 0i32]; // fd, POLLOUT, revents
-        if sys3(SYS_POLL, wfd.as_mut_ptr() as usize, 1, 100) < 0 {
+                if poll_one(fd, 4, 100).0 < 0 {
             break;
         }
-        let n = sys3(
+        let n = unsafe { sys3(
             SYS_WRITE,
             fd as usize,
             line[sent..].as_ptr() as usize,
             ln - sent,
-        );
+        ) };
         if n > 0 {
             sent += n as usize;
         } else {
@@ -27531,7 +29508,7 @@ unsafe fn at_put(fd: isize, text: &[u8]) -> bool {
 /// whether the network and the modem agree to put a call up at all. If they do,
 /// the next step is the voice PCM (`/dev/snd/pcmC0D2*`) and the `Speech_*`
 /// controls the mt6739 voice DAI exposes.
-unsafe fn call_test(tty: isize, log: isize, number: &[u8]) {
+fn call_test(tty: isize, log: isize, number: &[u8]) {
     if number.is_empty() {
         out2(tty, log, b"usage: call <number>\n");
         return;
@@ -27559,11 +29536,11 @@ unsafe fn call_test(tty: isize, log: isize, number: &[u8]) {
         call_test_now(tty, log, number)
     });
     // Clear it either way: a leftover marker would abort the next call instantly.
-    unsafe { sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ABORT) as usize, 0) };
-    unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+    { unlink_path(CALL_ABORT) };
+    { unlink_path(CONSOLE_WANT) };
 }
 
-unsafe fn call_test_now(tty: isize, log: isize, number: &[u8]) {
+fn call_test_now(tty: isize, log: isize, number: &[u8]) {
     // The console is the port's only user (see at_send), so holding it for the
     // whole call needs no coordination -- just one open descriptor. open_at_retry
     // rides out a background publish that was already in flight.
@@ -27633,10 +29610,10 @@ unsafe fn call_test_now(tty: isize, log: isize, number: &[u8]) {
     out2(tty, log, b"--- hanging up ---\n");
     at_put(fd, b"ATH");
     print_at_reply(tty, log, fd, 1_500);
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_fd(fd);
     // Release the port even if the probe was cancelled early: a leaked marker would
     // block the publisher forever and the signal indicator would go stale.
-    sys3(SYS_UNLINKAT, AT_FDCWD, cstr(CALL_ACTIVE) as usize, 0);
+    unlink_path(CALL_ACTIVE);
 }
 
 /// Write raw bytes with no terminator, waiting for writability.
@@ -27654,17 +29631,18 @@ unsafe fn call_test_now(tty: isize, log: isize, number: &[u8]) {
 /// poll < 0 and writes anyway on a timeout, so the difference hid inside two
 /// functions that look equivalent. Do the write, and wait only when the write
 /// itself reports no room.
-unsafe fn at_put_raw(fd: isize, bytes: &[u8]) -> bool {
+#[allow(dead_code)]
+fn at_put_raw(fd: isize, bytes: &[u8]) -> bool {
     let mut sent = 0usize;
     let mut tries = 0u32;
     while sent < bytes.len() && tries < 120 {
         tries += 1;
-        let n = sys3(
+        let n = unsafe { sys3(
             SYS_WRITE,
             fd as usize,
             bytes[sent..].as_ptr() as usize,
             bytes.len() - sent,
-        );
+        ) };
         if n > 0 {
             sent += n as usize;
             continue;
@@ -27677,8 +29655,7 @@ unsafe fn at_put_raw(fd: isize, bytes: &[u8]) -> bool {
         // the write, so a loop that only polls burns its whole retry budget in
         // microseconds and the data never goes out.
         sleep_ms(10);
-        let mut pfd = [fd as i32, 4i32, 0i32]; // fd, POLLOUT, revents
-        sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100);
+                poll_one(fd, 4, 100).0;
     }
     sent == bytes.len()
 }
@@ -27697,20 +29674,18 @@ const READ_TAIL: usize = 64;
 /// retained for the search. The old version searched a fixed 256-byte buffer and
 /// gave up when it filled, so a burst of URCs before the prompt made a healthy
 /// send look like a dead modem.
-unsafe fn wait_for_prompt(tty: isize, log: isize, fd: isize, ms: i64) -> bool {
+#[allow(dead_code)]
+fn wait_for_prompt(tty: isize, log: isize, fd: isize, ms: i64) -> bool {
     let mut chunk = [0u8; 128];
     let mut tail = [0u8; READ_TAIL];
     let mut tn = 0usize;
-    let mut waited = 0i64;
     let mut heard = false;
     // Wall-clock bound. `waited` below only advances when a poll times out or a
     // read errors, so a continuous URC stream kept this loop running past `ms`
     // forever. Same defect as `answer_eimspdis`, where it is measured on hardware.
     let deadline = now_ms() + ms;
     while now_ms() < deadline {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
-            waited += 100;
+                if poll_one(fd, 1, 100).0 <= 0 {
             continue;
         }
         let n = read_fd(fd, &mut chunk);
@@ -27721,7 +29696,6 @@ unsafe fn wait_for_prompt(tty: isize, log: isize, fd: isize, ms: i64) -> bool {
             // A negative here is an errno, not data. EINTR is the realistic one
             // (a signal landed between poll and read) and it must not be read as
             // "the modem refused": retry until the deadline instead.
-            waited += 100;
             continue;
         }
         let n = n as usize;
@@ -27747,7 +29721,7 @@ unsafe fn wait_for_prompt(tty: isize, log: isize, fd: isize, ms: i64) -> bool {
 
 /// Keep the last READ_TAIL bytes of the stream, so a marker split across two
 /// reads is still whole in the window.
-unsafe fn push_tail(tail: &mut [u8], tn: &mut usize, new: &[u8]) {
+fn push_tail(tail: &mut [u8], tn: &mut usize, new: &[u8]) {
     if new.len() >= tail.len() {
         tail.copy_from_slice(&new[new.len() - tail.len()..]);
         *tn = tail.len();
@@ -27778,19 +29752,16 @@ unsafe fn push_tail(tail: &mut [u8], tn: &mut usize, new: &[u8]) {
 ///
 /// Streaming matters for `sms list` too: a listing is unbounded, and the old
 /// fixed buffer silently cut it off at 1 KiB.
-unsafe fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
+fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
     let mut chunk = [0u8; 128];
     let mut tail = [0u8; READ_TAIL];
     let mut tn = 0usize;
-    let mut waited = 0i64;
     let mut heard = false;
     let mut verdict = 0i32;
     // Wall-clock bound; see `answer_eimspdis` and `wait_for_prompt`.
     let deadline = now_ms() + ms;
     while now_ms() < deadline && verdict == 0 {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
-            waited += 100;
+                if poll_one(fd, 1, 100).0 <= 0 {
             continue;
         }
         let n = read_fd(fd, &mut chunk);
@@ -27799,7 +29770,6 @@ unsafe fn wait_final(tty: isize, log: isize, fd: isize, ms: i64) -> i32 {
         }
         if n < 0 {
             // Errno, not data: EINTR must not end the wait for a verdict.
-            waited += 100;
             continue;
         }
         let n = n as usize;
@@ -27831,19 +29801,24 @@ const SMS_STORE: &[u8] = b"/mnt/vendor/nvdata/vortex/sms\0";
 /// Set while a text is being pulled out of the modem, so standby does not
 /// suspend in the middle of the fetch.
 const SMS_BUSY: &[u8] = b"/tmp/vx-sms-busy\0";
+/// Set when another +CMTI/+CMT arrives while a fetch child is already running.
+const SMS_AGAIN: &[u8] = b"/tmp/vx-sms-again\0";
+/// Set when a +CMT/+EIMSCMT arrives while a fetch child is busy so the rerun
+/// still sends the Phase 2+ RP-ERROR NACK.
+const SMS_NACK: &[u8] = b"/tmp/vx-sms-nack\0";
 /// Set after at least one new text was stored. The UI reads this, lights the
 /// screen, and removes it.
 const SMS_NEW: &[u8] = b"/tmp/vx-sms-new\0";
 
 /// `wait_final`'s verdict for the message just sent: 1 accepted, -1 refused,
 /// 0 no final result. Read by the child that queues a send from the UI.
-static mut SMS_RESULT: i32 = 0;
+static SMS_RESULT: AtomicI32 = AtomicI32::new(0);
 
 /// Wall-clock milliseconds. The UI timestamps the mailbox on the same clock, so a
 /// monotonic stamp here would sort every received message into 1970.
 fn realtime_ms() -> i64 {
     let mut ts: [i32; 2] = [0, 0];
-    let rc = unsafe { sys3(SYS_CLOCK_GETTIME, 0, ts.as_mut_ptr() as usize, 0) };
+    let rc = { clock_gettime_into(0, &mut ts) };
     if rc < 0 {
         return 0;
     }
@@ -27852,17 +29827,19 @@ fn realtime_ms() -> i64 {
 
 /// Append one message to the mailbox. Best effort: the send already happened and
 /// a record that cannot be written must not report the send as failed.
-unsafe fn sms_store_append(incoming: bool, peer: &[u8], text: &[u8]) {
-    let text = &text[..text.len().min(120)];
-    let mut line = [0u8; 200];
+fn sms_store_append(incoming: bool, peer: &[u8], text: &[u8]) {
+    let text = &text[..text.len().min(160)];
+    let mut line = [0u8; 240];
     let mut k = 0usize;
     line[k] = if incoming { b'i' } else { b'o' };
     k += 1;
     line[k] = b'|';
     k += 1;
     let pn = peer.len().min(20);
-    line[k..k + pn].copy_from_slice(&peer[..pn]);
-    k += pn;
+    for &b in &peer[..pn] {
+        line[k] = if b == b'|' || b == b'\r' || b == b'\n' { b' ' } else { b };
+        k += 1;
+    }
     line[k] = b'|';
     k += 1;
     let mut tbuf = [0u8; 24];
@@ -27871,17 +29848,28 @@ unsafe fn sms_store_append(incoming: bool, peer: &[u8], text: &[u8]) {
     k += tn;
     line[k] = b'|';
     k += 1;
-    line[k..k + text.len()].copy_from_slice(text);
-    k += text.len();
+    for &b in text {
+        line[k] = if b == b'\r' || b == b'\n' { b' ' } else { b };
+        k += 1;
+    }
     line[k] = b'\n';
     k += 1;
 
+    mkdir(b"/mnt/photos\0");
+    mkdir(b"/mnt/photos/messages\0");
+    let sfd = open(b"/mnt/photos/messages/messages.txt\0", O_WRONLY | O_CREAT | O_APPEND, 0o644);
+    if sfd >= 0 {
+        write_fd(sfd, &line[..k]);
+        let _ = fsync_fd(sfd);
+        close_fd(sfd);
+    }
     mkdir(b"/mnt/vendor/nvdata\0");
     mkdir(b"/mnt/vendor/nvdata/vortex\0");
     let fd = open(SMS_STORE, O_WRONLY | O_CREAT | O_APPEND, 0o644);
     if fd >= 0 {
         write_fd(fd, &line[..k]);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        let _ = fsync_fd(fd);
+        close_fd(fd);
     }
 }
 
@@ -27914,8 +29902,27 @@ fn fmt_dec(mut v: i64, out: &mut [u8]) -> usize {
 /// Text mode, same as `sms list`: a PDU decoder is another thing that can be
 /// wrong, and an undecodable body looks exactly like a message that never
 /// arrived.
-unsafe fn sms_fetch_now(tty: isize, log: isize) -> i32 {
-    let fd = open_at_retry();
+/// Prefer `/dev/radio/pttynwcmd` for SMS because `mtkfusionrild` owns
+/// `/dev/radio/atci1` and swallows replies on it.
+fn open_sms_at() -> isize {
+    if mux_channels_up() {
+        let fd = open_path_retry(b"/dev/radio/pttynwcmd\0");
+        if fd >= 0 {
+            return fd;
+        }
+    }
+    open_at_retry()
+}
+
+fn wait_sms_idle() {
+    let deadline = now_ms() + 15_000;
+    while exists(SMS_BUSY) && now_ms() < deadline {
+        sleep_ms(50);
+    }
+}
+
+fn sms_fetch_now(tty: isize, log: isize, nack_cmt: bool) -> i32 {
+    let fd = open_sms_at();
     if fd < 0 {
         out2(tty, log, b"sms: cannot open the AT port\n");
         return -1;
@@ -27928,47 +29935,84 @@ unsafe fn sms_fetch_now(tty: isize, log: isize) -> i32 {
         }
         guard += 1;
     }
-    at_put(fd, b"AT+CMGF=1");
+    at_put(fd, b"AT+CMGF=0");
     wait_final(tty, log, fd, 1_500);
-    at_put(fd, b"AT+CMGL=\"REC UNREAD\"");
+    if nack_cmt {
+        // Phase 2+ (CSMS=1) PDU-mode RP-ERROR NACK matching stock libmtk-ril.so.
+        at_put(fd, b"AT+CNMA=2, 3, \"00FF00\"");
+        if wait_final(tty, log, fd, 1_500) < 0 {
+            at_put(fd, b"AT+CNMA=2");
+            wait_final(tty, log, fd, 1_500);
+        }
+    }
+    at_put(fd, b"AT+CSMS=1");
+    wait_final(tty, log, fd, 1_000);
+    at_put(fd, b"AT+ECFGSET=\"sms_over_ip\",\"0\"");
+    wait_final(tty, log, fd, 1_000);
+    at_put(fd, b"AT+CPMS=\"MT\",\"ME\",\"ME\"");
+    if wait_final(tty, log, fd, 1_500) < 0 {
+        at_put(fd, b"AT+CPMS=\"MT\",\"SM\",\"SM\"");
+        if wait_final(tty, log, fd, 1_500) < 0 {
+            at_put(fd, b"AT+CPMS=\"SM\",\"SM\",\"SM\"");
+            wait_final(tty, log, fd, 1_500);
+        }
+    }
+    at_put(fd, b"AT+CNMI=2,1,0,0,0");
+    if wait_final(tty, log, fd, 1_500) < 0 {
+        at_put(fd, b"AT+CNMI=1,1,0,0,0");
+        wait_final(tty, log, fd, 1_500);
+    }
+    // Drain any trailing bytes/OK before sending AT+CMGL=4.
+    let mut dg = 0u32;
+    while dg < 32 {
+        if read_fd(fd, &mut junk) <= 0 {
+            break;
+        }
+        dg += 1;
+    }
+    at_put(fd, b"AT+CMGL=4");
 
-    // One page of unread messages. 4 KiB holds several 160-byte texts plus their
-    // headers, and more than that is a backlog to clear on the console.
-    static mut PAGE: [u8; 4096] = [0; 4096];
+    // 16 KiB holds many unread PDUs plus headers.
+    static PAGE: BssCell<[u8; 16384]> = BssCell::new([0; 16384]);
+    let mut page = PAGE.borrow_mut();
     let mut n = 0usize;
     let deadline = now_ms() + 10_000;
     loop {
-        if now_ms() >= deadline || n >= 4096 {
+        if now_ms() >= deadline || n >= 16384 {
             break;
         }
-        let mut pfd = [fd as i32, 1i32, 0i32];
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 200) <= 0 {
+        if poll_one(fd, 1, 200).0 <= 0 {
             continue;
         }
-        let r = read_fd(fd, &mut (&mut (*(&raw mut PAGE)))[n..]);
+        let r = read_fd(fd, &mut page[n..]);
         if r <= 0 {
             continue;
         }
         n += r as usize;
-        let b = &(&(*(&raw const PAGE)))[..n];
+        let b = &page[..n];
         if find_bytes(b, b"OK\r\n").is_some() || find_bytes(b, b"ERROR").is_some() {
             break;
         }
     }
-    let b = &(&(*(&raw const PAGE)))[..n];
-    let stored = sms_parse_cmgl(tty, log, fd, b);
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    let b = &page[..n];
+    let stored = sms_parse_cmgl_pdu(tty, log, fd, b);
+    let mut summary = [0u8; 48];
+    let mut sk = copy_bytes(b"sms: cnmi=2,1 cmgl=4 stored=", &mut summary);
+    sk += fmt_dec(stored as i64, &mut summary[sk..]);
+    summary[sk] = b'\n';
+    sk += 1;
+    out2(tty, log, &summary[..sk]);
+    close_fd(fd);
     if stored > 0 {
         write_file_create(SMS_NEW, b"1\n");
     }
     stored
 }
 
-/// Pull the bodies out of an `AT+CMGL` reply, record them, and delete the ones
-/// that were stored. Delete-after-store is what stops the next CHECK from
-/// duplicating the same message; a failed delete repeats it once, which the user
-/// can see, rather than losing it silently.
-unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
+/// Pull the PDUs out of an `AT+CMGL=0` reply, decode & record them, and delete
+/// the ones that were stored. Delete-after-store prevents duplicates on the
+/// next fetch.
+fn sms_parse_cmgl_pdu(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
     let mut stored = 0i32;
     let mut dels = [0i32; 16];
     let mut ndel = 0usize;
@@ -27983,24 +30027,8 @@ unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
         if !starts_with(line, b"+CMGL:") {
             continue;
         }
-        let mut quotes: [&[u8]; 3] = [&[]; 3];
-        let mut nq = 0usize;
-        let mut k = 6usize;
-        while k < line.len() && nq < 3 {
-            if line[k] == b'"' {
-                let s = k + 1;
-                let mut e = s;
-                while e < line.len() && line[e] != b'"' {
-                    e += 1;
-                }
-                quotes[nq] = &line[s..e.min(line.len())];
-                nq += 1;
-                k = e;
-            }
-            k += 1;
-        }
-        // Field 2 is the sender; index is the first number after the colon.
         let mut idx = -1i32;
+        let mut stat = -1i32;
         let mut d = 6usize;
         while d < line.len() {
             if line[d].is_ascii_digit() {
@@ -28014,9 +30042,24 @@ unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
             }
             d += 1;
         }
-        let peer = if nq >= 2 { quotes[1] } else { &b[..0] };
-
-        // The body is the next non-empty line that is not another header.
+        while d < line.len() && line[d] != b',' {
+            d += 1;
+        }
+        if d < line.len() {
+            d += 1;
+            while d < line.len() && line[d] == b' ' {
+                d += 1;
+            }
+            if d < line.len() && line[d].is_ascii_digit() {
+                let mut v = 0i32;
+                while d < line.len() && line[d].is_ascii_digit() {
+                    v = v.saturating_mul(10).saturating_add((line[d] - b'0') as i32);
+                    d += 1;
+                }
+                stat = v;
+            }
+        }
+        // Next non-empty line is the hex PDU.
         loop {
             if i >= b.len() {
                 break;
@@ -28025,17 +30068,54 @@ unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
             while i < b.len() && b[i] != b'\n' {
                 i += 1;
             }
-            let body = trim_cr(&b[bs..i]);
+            let pdu = trim_cr(&b[bs..i]);
             i += 1;
-            if body.is_empty() {
+            if pdu.is_empty() {
                 continue;
             }
-            if body[0] == b'+' || starts_with(body, b"OK") || starts_with(body, b"ERROR") {
+            if pdu[0] == b'+' {
+                // Rewind so the outer loop processes the next +CMGL: header.
+                i = bs;
                 break;
             }
-            if !peer.is_empty() {
-                sms_store_append(true, peer, body);
+            if starts_with(pdu, b"OK") || starts_with(pdu, b"ERROR") {
+                break;
+            }
+            // Skip stored outgoing drafts/sent items (stat 2=STO UNSENT, 3=STO SENT).
+            if stat == 2 || stat == 3 {
+                break;
+            }
+            let mut peer = [0u8; 20];
+            let mut text = [0u8; 160];
+            if let Some((plen, tlen)) = sms_decode_pdu(pdu, &mut peer, &mut text) {
+                sms_store_append(true, &peer[..plen], &text[..tlen]);
                 stored += 1;
+                let mut msg = [0u8; 64];
+                let mut mk = copy_bytes(b"sms: stored idx=", &mut msg);
+                mk += fmt_dec(idx as i64, &mut msg[mk..]);
+                mk += copy_bytes(b" plen=", &mut msg[mk..]);
+                mk += fmt_dec(plen as i64, &mut msg[mk..]);
+                mk += copy_bytes(b" bytes=", &mut msg[mk..]);
+                mk += fmt_dec(tlen as i64, &mut msg[mk..]);
+                msg[mk] = b'\n';
+                mk += 1;
+                out2(tty, log, &msg[..mk]);
+                if idx >= 0 && ndel < dels.len() {
+                    dels[ndel] = idx;
+                    ndel += 1;
+                }
+            } else if stat == 0 || stat == 1 {
+                let mut msg = [0u8; 64];
+                let mut mk = copy_bytes(b"sms: undecoded idx=", &mut msg);
+                mk += fmt_dec(idx as i64, &mut msg[mk..]);
+                mk += copy_bytes(b" stat=", &mut msg[mk..]);
+                mk += fmt_dec(stat as i64, &mut msg[mk..]);
+                mk += copy_bytes(b" len=", &mut msg[mk..]);
+                mk += fmt_dec(pdu.len() as i64, &mut msg[mk..]);
+                msg[mk] = b'\n';
+                mk += 1;
+                out2(tty, log, &msg[..mk]);
+                // Delete undecodable incoming/carrier PDUs so they cannot fill the 5-slot SIM.
                 if idx >= 0 && ndel < dels.len() {
                     dels[ndel] = idx;
                     ndel += 1;
@@ -28046,9 +30126,9 @@ unsafe fn sms_parse_cmgl(tty: isize, log: isize, fd: isize, b: &[u8]) -> i32 {
     }
     for t in 0..ndel {
         let mut cmd = [0u8; 24];
-        cmd[..9].copy_from_slice(b"AT+CMGD=");
-        let vn = fmt_dec(dels[t] as i64, &mut cmd[9..]);
-        at_put(fd, &cmd[..9 + vn]);
+        cmd[..8].copy_from_slice(b"AT+CMGD=");
+        let vn = fmt_dec(dels[t] as i64, &mut cmd[8..]);
+        at_put(fd, &cmd[..8 + vn]);
         wait_final(tty, log, fd, 1_500);
     }
     stored
@@ -28066,7 +30146,7 @@ fn trim_cr(s: &[u8]) -> &[u8] {
 /// round-trip takes seconds and PID 1 cannot spend them, and the reply the UI
 /// waits for means "the send is running", not "the message was delivered" -- the
 /// mailbox is what reports delivery.
-unsafe fn sms_queue(out: isize, log: isize, args: &[u8]) -> bool {
+fn sms_queue(out: isize, log: isize, args: &[u8]) -> bool {
     let mut sp = 0usize;
     while sp < args.len() && args[sp] != b' ' {
         sp += 1;
@@ -28084,28 +30164,35 @@ unsafe fn sms_queue(out: isize, log: isize, args: &[u8]) -> bool {
         return false;
     }
     preempt_modem_probe();
-    let pid = sys3(SYS_FORK, 0, 0, 0);
+    let pid = fork_proc();
     if pid == 0 {
-        // The child owns the AT port for this send and nothing else.
+        // Serialize against sms_fetch_queue and block s2idle suspend mid-send.
+        wait_sms_idle();
+        write_file_create(SMS_BUSY, b"1\n");
         preempt_modem_probe();
         write_file_create(CONSOLE_WANT, b"1");
+        wait_keeper_idle();
         sms_cmd_now(out, log, args);
-        let ok = unsafe { SMS_RESULT };
+        let ok = SMS_RESULT.load(Ordering::Relaxed);
         if ok == 1 {
             sms_store_append(false, number, text);
+            write_file_create(b"/tmp/vx-sms-last\0", b"ok\n");
         } else {
             // Leave a note the UI can show instead of a bubble that implies a
             // delivery the network never acknowledged.
             write_file_create(b"/tmp/vx-sms-last\0", b"failed\n");
         }
-        if ok == 1 {
-            write_file_create(b"/tmp/vx-sms-last\0", b"ok\n");
+        if exists(SMS_AGAIN) {
+            unlink_path(SMS_AGAIN);
+            let do_nack = exists(SMS_NACK);
+            if do_nack {
+                unlink_path(SMS_NACK);
+            }
+            let _ = sms_fetch_now(out, log, do_nack);
         }
-        sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
-        sys3(SYS_EXIT, 0, 0, 0);
-        loop {
-            sleep_ms(1_000);
-        }
+        unlink_path(SMS_BUSY);
+        unlink_path(CONSOLE_WANT);
+        exit_proc(0);
     }
     pid > 0
 }
@@ -28119,18 +30206,21 @@ unsafe fn sms_queue(out: isize, log: isize, args: &[u8]) -> bool {
 ///
 /// Runs in a child with a deadline like `call`: a send waits on the network, and
 /// PID 1 must not.
-unsafe fn sms_cmd(tty: isize, log: isize, args: &[u8]) {
+fn sms_cmd(tty: isize, log: isize, args: &[u8]) {
     if args.is_empty() {
         out2(tty, log, b"usage: sms <number> <text> | sms list | sms unread | sms fetch\n");
         return;
     }
+    wait_sms_idle();
+    write_file_create(SMS_BUSY, b"1\n");
     preempt_modem_probe();
     write_file_create(CONSOLE_WANT, b"1");
+    wait_keeper_idle();
     if args == b"fetch" {
         console_child(tty, log, 60_000, None, || {
-            let n = sms_fetch_now(tty, log);
+            let n = sms_fetch_now(tty, log, false);
             let mut b = [0u8; 40];
-            let mut k = 0usize;
+            let mut k;
             if n < 0 {
                 k = copy_bytes(b"fetch failed\n", &mut b);
             } else {
@@ -28140,11 +30230,17 @@ unsafe fn sms_cmd(tty: isize, log: isize, args: &[u8]) {
             }
             out2(tty, log, &b[..k]);
         });
-        unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+        {
+            unlink_path(SMS_BUSY);
+            unlink_path(CONSOLE_WANT);
+        }
         return;
     }
     console_child(tty, log, 120_000, None, || sms_cmd_now(tty, log, args));
-    unsafe { sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0) };
+    {
+        unlink_path(SMS_BUSY);
+        unlink_path(CONSOLE_WANT);
+    }
 }
 
 fn copy_bytes(src: &[u8], dst: &mut [u8]) -> usize {
@@ -28154,42 +30250,156 @@ fn copy_bytes(src: &[u8], dst: &mut [u8]) -> usize {
 }
 
 /// Fetch unread messages for the UI, in a child: the AT round-trip is seconds.
-unsafe fn sms_fetch_queue(out: isize, log: isize) -> bool {
+fn sms_fetch_queue(out: isize, log: isize, nack_cmt: bool) -> bool {
     preempt_modem_probe();
     // Mark busy before the fork so a second +CMTI cannot start another fetch
     // in the gap before the child runs.
     write_file_create(SMS_BUSY, b"1\n");
-    let pid = sys3(SYS_FORK, 0, 0, 0);
+    let pid = fork_proc();
     if pid == 0 {
         write_file_create(CONSOLE_WANT, b"1");
-        let n = sms_fetch_now(out, log);
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(SMS_BUSY) as usize, 0);
-        let mut b = [0u8; 16];
-        let k = if n < 0 {
-            copy_bytes(b"fail\n", &mut b)
-        } else {
-            let mut k = copy_bytes(b"ok ", &mut b);
-            k += fmt_dec(n as i64, &mut b[k..]);
-            b[k] = b'\n';
-            k + 1
-        };
-        write_file_create(b"/tmp/vx-sms-last\0", &b[..k]);
-        sys3(SYS_UNLINKAT, (-100isize) as usize, CONSOLE_WANT.as_ptr() as usize, 0);
-        sys3(SYS_EXIT, 0, 0, 0);
-        loop {
-            sleep_ms(1_000);
+        wait_keeper_idle();
+        let mut total = 0i32;
+        let mut pass = 0u32;
+        let mut any_err = false;
+        while pass < 4 {
+            let need_nack = exists(SMS_NACK);
+            if need_nack {
+                unlink_path(SMS_NACK);
+            }
+            let do_nack = (pass == 0 && nack_cmt) || need_nack;
+            let n = sms_fetch_now(out, log, do_nack);
+            if n < 0 {
+                any_err = true;
+            } else {
+                total += n;
+            }
+            if !exists(SMS_AGAIN) {
+                break;
+            }
+            unlink_path(SMS_AGAIN);
+            pass += 1;
         }
+        unlink_path(SMS_BUSY);
+        if !exists(b"/tmp/vx-sms-last\0") && (total > 0 || any_err) {
+            let mut b = [0u8; 16];
+            let k = if any_err && total == 0 {
+                copy_bytes(b"fail\n", &mut b)
+            } else {
+                let mut k = copy_bytes(b"ok ", &mut b);
+                k += fmt_dec(total as i64, &mut b[k..]);
+                b[k] = b'\n';
+                k + 1
+            };
+            write_file_create(b"/tmp/vx-sms-last\0", &b[..k]);
+        }
+        unlink_path(CONSOLE_WANT);
+        exit_proc(0);
     }
     if pid < 0 {
-        sys3(SYS_UNLINKAT, AT_FDCWD, cstr(SMS_BUSY) as usize, 0);
+        unlink_path(SMS_BUSY);
         return false;
     }
     true
 }
 
-unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
-    unsafe { SMS_RESULT = 0 };
-    let fd = open_at_retry();
+fn close_sms_at(fd: isize) {
+    // Restore PDU mode and UCS2 for mtkfusionrild after SMS operations.
+    at_put(fd, b"AT+CMGF=0");
+    sleep_ms(100);
+    at_put(fd, b"AT+CSCS=\"UCS2\"");
+    sleep_ms(100);
+    close_fd(fd);
+}
+
+/// Encode a 3GPP TS 23.040 SMS-SUBMIT PDU (GSM 7-bit default alphabet, DCS=0x00)
+/// as uppercase ASCII hex. Returns `Some((tpdu_bytes, hex_len))` where
+/// `tpdu_bytes` is the byte count after the leading `00` SMSC length byte.
+fn encode_sms_submit_pdu(number: &[u8], text: &[u8], hex_out: &mut [u8]) -> Option<(usize, usize)> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let (toa, digits) = if number.first() == Some(&b'+') {
+        (0x91u8, &number[1..])
+    } else {
+        (0x81u8, number)
+    };
+    if digits.is_empty() || digits.len() > 20 || text.is_empty() || text.len() > 160 {
+        return None;
+    }
+    let mut raw = [0u8; 200];
+    let mut rlen = 0usize;
+    raw[rlen] = 0x00; rlen += 1; // Use SIM SMSC
+    raw[rlen] = 0x11; rlen += 1; // SMS-SUBMIT, relative VP, no UDH/SRR
+    raw[rlen] = 0x00; rlen += 1; // TP-MR = 0
+    raw[rlen] = digits.len() as u8; rlen += 1;
+    raw[rlen] = toa; rlen += 1;
+    let mut i = 0usize;
+    while i < digits.len() {
+        let d0 = digits[i];
+        if !d0.is_ascii_digit() {
+            return None;
+        }
+        let lo = d0 - b'0';
+        let hi = if i + 1 < digits.len() {
+            let d1 = digits[i + 1];
+            if !d1.is_ascii_digit() {
+                return None;
+            }
+            d1 - b'0'
+        } else {
+            0x0f
+        };
+        raw[rlen] = (hi << 4) | lo;
+        rlen += 1;
+        i += 2;
+    }
+    raw[rlen] = 0x00; rlen += 1; // TP-PID
+    raw[rlen] = 0x00; rlen += 1; // TP-DCS (GSM 7-bit default alphabet)
+    raw[rlen] = 0xA7; rlen += 1; // TP-VP (24 hours)
+
+    let mut septets = [0u8; 160];
+    let mut slen = 0usize;
+    for &c in text {
+        septets[slen] = match c {
+            b'@' => 0x00,
+            b'$' => 0x02,
+            b'_' => 0x11,
+            0x20..=0x7e | 0x0a | 0x0d => c,
+            _ => b'?',
+        };
+        slen += 1;
+    }
+    raw[rlen] = slen as u8;
+    rlen += 1;
+    let mut bits = 0u32;
+    let mut nbits = 0u32;
+    for &s in &septets[..slen] {
+        bits |= ((s & 0x7f) as u32) << nbits;
+        nbits += 7;
+        while nbits >= 8 {
+            raw[rlen] = (bits & 0xff) as u8;
+            rlen += 1;
+            bits >>= 8;
+            nbits -= 8;
+        }
+    }
+    if nbits > 0 {
+        raw[rlen] = (bits & 0xff) as u8;
+        rlen += 1;
+    }
+    let hex_len = rlen * 2;
+    if hex_len > hex_out.len() {
+        return None;
+    }
+    for (idx, &b) in raw[..rlen].iter().enumerate() {
+        hex_out[idx * 2] = HEX[(b >> 4) as usize];
+        hex_out[idx * 2 + 1] = HEX[(b & 0x0f) as usize];
+    }
+    Some((rlen - 1, hex_len))
+}
+
+fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
+    SMS_RESULT.store(0, Ordering::Relaxed);
+    let fd = open_sms_at();
     if fd < 0 {
         out2(tty, log, b"sms: cannot open /dev/ttyC0\n");
         return;
@@ -28206,11 +30416,14 @@ unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
 
     at_put(fd, b"AT+CMEE=2");
     print_at_reply(tty, log, fd, 800);
-    out2(tty, log, b"--- text mode ---\n");
-    at_put(fd, b"AT+CMGF=1");
-    print_at_reply(tty, log, fd, 1_500);
 
     if args == b"list" || args == b"unread" {
+        out2(tty, log, b"--- text mode ---\n");
+        at_put(fd, b"AT+CMGF=1");
+        print_at_reply(tty, log, fd, 1_500);
+        // rild leaves the modem in UCS2; switch to GSM for ASCII text-mode SMS.
+        at_put(fd, b"AT+CSCS=\"GSM\"");
+        print_at_reply(tty, log, fd, 800);
         out2(tty, log, b"--- stored messages ---\n");
         if args == b"list" {
             at_put(fd, b"AT+CMGL=\"ALL\"");
@@ -28220,7 +30433,7 @@ unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
         if wait_final(tty, log, fd, 10_000) < 0 {
             out2(tty, log, b"\nsms: the modem rejected the query\n");
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_sms_at(fd);
         return;
     }
 
@@ -28237,64 +30450,75 @@ unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
     let text = &args[text_at..];
     if number.is_empty() || text.is_empty() {
         out2(tty, log, b"usage: sms <number> <text>\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_sms_at(fd);
         return;
     }
     for c in number {
         if !c.is_ascii_digit() && *c != b'+' {
             out2(tty, log, b"sms: number must be digits (optionally +)\n");
-            sys3(SYS_CLOSE, fd as usize, 0, 0);
+            close_sms_at(fd);
             return;
         }
     }
     if text.len() > 160 {
         out2(tty, log, b"sms: text is over 160 bytes; not sending\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_sms_at(fd);
         return;
     }
-    // Refuse rather than truncate: a silently shortened number reaches a
-    // different handset, which is worse than an error.
     if number.len() > 20 {
         out2(tty, log, b"sms: number is longer than 20 digits\n");
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_sms_at(fd);
         return;
     }
 
-    let mut cmgs = [0u8; 40];
-    cmgs[..10].copy_from_slice(b"AT+CMGS=\"");
-    let n = number.len();
-    cmgs[10..10 + n].copy_from_slice(number);
-    cmgs[10 + n] = b'"';
+    // Single-line PDU mode matches mtkfusionrild's RmcGsmSmsRequestHandler:
+    //   AT+CMGF=0, AT+CSMS=1, AT+CMGS=<tpdu_len>, "<00+tpdu_hex>"
+    // Ensure sms_over_ip="0" so SGs/NAS delivers even if IMS SMS is disabled.
+    out2(tty, log, b"--- pdu mode ---\n");
+    at_put(fd, b"AT+CMGF=0");
+    wait_final(tty, log, fd, 1_500);
+    at_put(fd, b"AT+CSMS=1");
+    wait_final(tty, log, fd, 1_000);
+    at_put(fd, b"AT+ECFGSET=\"sms_over_ip\",\"0\"");
+    wait_final(tty, log, fd, 800);
+    at_put(fd, b"AT+CNMI=2,1,0,0,0");
+    wait_final(tty, log, fd, 800);
+    let mut dg = 0u32;
+    while dg < 32 {
+        if read_fd(fd, &mut junk) <= 0 {
+            break;
+        }
+        dg += 1;
+    }
+
+    let mut pdu_hex = [0u8; 400];
+    let Some((tpdu_len, hex_len)) = encode_sms_submit_pdu(number, text, &mut pdu_hex) else {
+        out2(tty, log, b"sms: failed to encode PDU\n");
+        close_sms_at(fd);
+        return;
+    };
+    let mut cmd = [0u8; 440];
+    let mut clen = copy_bytes(b"AT+CMGS=", &mut cmd);
+    clen += fmt_dec(tpdu_len as i64, &mut cmd[clen..]);
+    clen += copy_bytes(b", \"", &mut cmd[clen..]);
+    if clen + hex_len + 1 > cmd.len() {
+        out2(tty, log, b"sms: PDU command too long\n");
+        close_sms_at(fd);
+        return;
+    }
+    cmd[clen..clen + hex_len].copy_from_slice(&pdu_hex[..hex_len]);
+    clen += hex_len;
+    cmd[clen] = b'"';
+    clen += 1;
+
     out2(tty, log, b"--- sms to ");
     out2(tty, log, number);
     out2(tty, log, b" ---\n");
-    at_put(fd, &cmgs[..11 + n]);
-    if !wait_for_prompt(tty, log, fd, 15_000) {
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
-        return;
-    }
-
-    // Body, then Ctrl-Z. The modem answers +CMGS: <ref> only after the network
-    // has accepted the message, so the reply window is generous.
-    let mut body = [0u8; 161];
-    let bl = text.len().min(160);
-    body[..bl].copy_from_slice(&text[..bl]);
-    body[bl] = 0x1a;
-    if !at_put_raw(fd, &body[..bl + 1]) {
-        // The modem answered ">" and is now in body-entry state. Leaving without
-        // saying anything hands that state to whatever runs next: the following
-        // AT command would be swallowed as message text. ESC is the documented
-        // way to abandon a pending message (3GPP 27.005), so send it before
-        // giving up.
-        out2(tty, log, b"sms: body not accepted, cancelling the pending message\n");
-        at_put_raw(fd, &[0x1b]);
-        print_at_reply(tty, log, fd, 800);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
-        return;
-    }
+    at_put(fd, &cmd[..clen]);
     out2(tty, log, b"--- waiting for the network ---\n");
     let verdict = wait_final(tty, log, fd, 45_000);
-    unsafe { SMS_RESULT = verdict };
+
+    SMS_RESULT.store(verdict, Ordering::Relaxed);
     match verdict {
         // +CMGS: <ref> then OK means the network took the message.
         1 => out2(tty, log, b"\nsms: the network accepted it\n"),
@@ -28302,17 +30526,16 @@ unsafe fn sms_cmd_now(tty: isize, log: isize, args: &[u8]) {
         -1 => out2(tty, log, b"\nsms: the modem rejected it\n"),
         _ => out2(tty, log, b"\nsms: no final result code; try `sms list`\n"),
     }
-    sys3(SYS_CLOSE, fd as usize, 0, 0);
+    close_sms_at(fd);
 }
 
 /// Read whatever the modem says for up to `ms` milliseconds and print it.
-unsafe fn print_at_reply(tty: isize, log: isize, fd: isize, ms: i64) {
+fn print_at_reply(tty: isize, log: isize, fd: isize, ms: i64) {
     let mut buf = [0u8; 512];
     let mut got = 0usize;
     let mut waited = 0i64;
     while waited < ms && got < buf.len() {
-        let mut pfd = [fd as i32, 1i32, 0i32]; // fd, POLLIN, revents
-        if sys3(SYS_POLL, pfd.as_mut_ptr() as usize, 1, 100) <= 0 {
+                if poll_one(fd, 1, 100).0 <= 0 {
             waited += 100;
             if got > 0 {
                 break;
@@ -28346,7 +30569,7 @@ fn report_stop(tty: isize, log: isize, pid: i32, sig: i32) {
         (8, b"SIGFPE"),
         (11, b"SIGSEGV"),
     ];
-    unsafe {
+    {
         out2(tty, log, b"--- crash: ");
         let mut named = false;
         for (n, name) in NAMES.iter() {
@@ -28367,13 +30590,13 @@ fn report_stop(tty: isize, log: isize, pid: i32, sig: i32) {
         // siginfo_t: si_signo, si_errno, si_code, then si_addr at byte 12 for
         // the fault signals.
         let mut si = [0u8; 128];
-        let got = sys4(
+        let got = unsafe { sys4(
             SYS_PTRACE,
             PTRACE_GETSIGINFO,
             pid as usize,
             0,
             si.as_mut_ptr() as usize,
-        );
+        ) };
         if got == 0 {
             let mut a = [0u8; 4];
             a.copy_from_slice(&si[12..16]);
@@ -28388,13 +30611,13 @@ fn report_stop(tty: isize, log: isize, pid: i32, sig: i32) {
         }
 
         let mut regs = [0u32; 18];
-        let got = sys4(
+        let got = unsafe { sys4(
             SYS_PTRACE,
             PTRACE_GETREGS,
             pid as usize,
             0,
             regs.as_mut_ptr() as usize,
-        );
+        ) };
         let pc = if got == 0 { regs[15] } else { 0 };
         if got == 0 {
             out2(tty, log, b"pc ");
@@ -28433,7 +30656,7 @@ fn report_stop(tty: isize, log: isize, pid: i32, sig: i32) {
 /// Print the child's mappings. The executable range's file offset plus this
 /// listing is everything objdump needs to translate a pc back to source.
 fn dump_maps(tty: isize, log: isize, pid: i32) {
-    unsafe {
+    {
         let mut path = [0u8; 32];
         let mut n = 0usize;
         for &b in b"/proc/" {
@@ -28547,7 +30770,7 @@ const WEDGE_COUNT: &[u8] = b"/data/vendor/vortex/console-wedges\0";
 /// case where a respawn cannot help -- a kernel wedged in a write. Two minutes of
 /// a dead console is already unambiguous, and waiting longer only makes the user
 /// hold the power button for longer.
-const WEDGE_REBOOT_MS: i64 = 120_000;
+const WEDGE_REBOOT_MS: i64 = 300_000;
 
 /// Reboots allowed for the same wedge before giving up.
 ///
@@ -28559,7 +30782,7 @@ const WEDGE_REBOOT_MAX: i64 = 3;
 
 /// Whether the console has already been killed and respawned once for a stale
 /// beat. Reset whenever a fresh beat arrives.
-static mut WEDGE_RESPAWNED: bool = false;
+static WEDGE_RESPAWNED: AtomicBool = AtomicBool::new(false);
 
 /// Restart the phone when its own console has stopped beating.
 ///
@@ -28590,16 +30813,16 @@ fn wedge_watchdog(now_loop: i64, out: isize, log: isize) {
     if stale <= WEDGE_REBOOT_MS {
         // Healthy. Clear the history so one bad boot does not count against the
         // next one.
-        unsafe { WEDGE_RESPAWNED = false };
+        WEDGE_RESPAWNED.store(false, Ordering::Relaxed);
         if read_int(WEDGE_COUNT, 0) != 0 {
             write_num_file(WEDGE_COUNT, 0);
         }
         return;
     }
-    if !unsafe { WEDGE_RESPAWNED } {
+    if !{ WEDGE_RESPAWNED.load(Ordering::Relaxed) } {
         // Stage one: a fresh console process. The respawn itself happens in the
         // caller, which owns GADGET_PID; this only records that it was tried.
-        unsafe { WEDGE_RESPAWNED = true };
+        WEDGE_RESPAWNED.store(true, Ordering::Relaxed);
         return;
     }
     let mut count = read_int(WEDGE_COUNT, 0);
@@ -28612,12 +30835,12 @@ fn wedge_watchdog(now_loop: i64, out: isize, log: isize) {
     // If the counter cannot be persisted, do not reboot: without it every boot
     // would try again and a genuine wedge would become a permanent boot loop.
     if !write_num_file(WEDGE_COUNT, count) {
-        unsafe {
+        {
             say(out, log, "vortex-init: console silent and no /data, not restarting\n")
         };
         return;
     }
-    unsafe {
+    {
         say(out, log, "vortex-init: console silent for ");
         put_dec(out, (stale / 1000) as i32);
         say(out, log, " s and did not come back, restarting the phone (");
@@ -28660,7 +30883,7 @@ fn wedge_watchdog(now_loop: i64, out: isize, log: isize) {
 #[allow(dead_code)]
 fn arm_fastboot(out: isize, log: isize) -> bool {
     const CMD: &[u8] = b"boot-fastboot";
-    unsafe {
+    {
         // Zero the full 2048 bytes rather than just the 32-byte command field: a
         // stale `recovery` or `status` left in the struct would still be read.
         let mut bcb = [0u8; 2048];
@@ -28670,9 +30893,9 @@ fn arm_fastboot(out: isize, log: isize) -> bool {
             say(out, log, "vortex-init: arm fastboot: no para node (BCB unreachable)\n");
             return false;
         }
-        let _ = sys4(SYS_LSEEK, fd as usize, 0, 0, 0);
+        let _ = lseek_fd(fd, (0) as isize, 0);
         let n = write_fd(fd, &bcb);
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if n as usize != bcb.len() {
             say(out, log, "vortex-init: arm fastboot: para write short\n");
             return false;
@@ -28688,14 +30911,15 @@ fn arm_fastboot(out: isize, log: isize) -> bool {
 /// the same request by the same route -- LK reads it and enters fastboot instead
 /// of the kernel. An empty reason is a plain reboot.
 fn reboot_to(reason: &[u8]) -> ! {
-    unsafe {
-        sys4(
+    {
+        sync_fs();
+        unsafe { sys4(
             SYS_REBOOT,
             LINUX_REBOOT_MAGIC1,
             LINUX_REBOOT_MAGIC2,
             LINUX_REBOOT_CMD_RESTART2,
             cstr(reason) as usize,
-        );
+        ) };
         // If the syscall returns, the request failed. Parking here keeps the
         // caller from falling back into a command loop that would look alive.
         loop {
@@ -28712,12 +30936,13 @@ fn restore_settings(out: isize, log: isize) {
     mkdir(b"/data/local\0");
     mkdir(b"/data/local/tmp\0");
     mkdir(b"/mnt/vendor/nvdata/vortex\0");
-    let pairs: [(&[u8], &[u8]); 5] = [
+    let pairs: [(&[u8], &[u8]); 6] = [
         (b"/mnt/vendor/nvdata/vortex/skin\0", b"/data/local/tmp/vx-skin\0"),
         (b"/mnt/vendor/nvdata/vortex/look\0", b"/data/local/tmp/vx-look\0"),
         (b"/mnt/vendor/nvdata/vortex/ringer\0", b"/data/local/tmp/vx-ringer\0"),
         (b"/mnt/vendor/nvdata/vortex/volume\0", b"/data/local/tmp/vx-volume\0"),
         (b"/mnt/vendor/nvdata/vortex/ringtone\0", b"/data/local/tmp/vx-ringtone\0"),
+        (b"/mnt/vendor/nvdata/vortex/cam-mode\0", b"/data/local/tmp/vx-cam-mode\0"),
     ];
     let mut n = 0i32;
     for (src, dst) in pairs {
@@ -28739,7 +30964,7 @@ fn restore_settings(out: isize, log: isize) {
             n += 1;
         }
     }
-    unsafe {
+    {
         say(out, log, "vortex-init: restored ");
         put_dec(out, n);
         say(out, log, " saved settings\n");
@@ -28750,29 +30975,26 @@ const UI_PATH: &[u8] = b"/vortex\0";
 const UI_MAX_TRIES: u32 = 3;
 
 /// Replace this process image with the Rust UI. Only called in the child.
-unsafe fn exec_ui() -> isize {
+fn exec_ui() -> isize {
     let mut argv: [*const u8; 2] = [UI_PATH.as_ptr(), core::ptr::null()];
     let mut envp: [*const u8; 1] = [core::ptr::null()];
-    sys3(
+    unsafe { sys3(
         SYS_EXECVE,
         UI_PATH.as_ptr() as usize,
         argv.as_mut_ptr() as usize,
         envp.as_mut_ptr() as usize,
-    )
+    ) }
 }
 
 /// Start /vortex. PID 1 stays here: the UI is allowed to exit, and a PID 1
 /// that exits panics the kernel. Returns the child pid, or -1.
 fn spawn_ui(out: isize, log: isize) -> isize {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             let rc = exec_ui();
             say(out, log, "vortex-init: exec /vortex failed\n");
-            let _ = sys3(SYS_EXIT, rc.max(1) as usize, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            let _ = exit_proc(rc.max(1) as usize);
         }
         if pid < 0 {
             say(out, log, "vortex-init: fork for ui failed\n");
@@ -28783,8 +31005,8 @@ fn spawn_ui(out: isize, log: isize) -> isize {
     }
 }
 fn spawn_gadget_child(out: isize, log: isize) -> isize {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             gadget_child(out, log);
         }
@@ -28810,14 +31032,11 @@ fn spawn_gadget_child(out: isize, log: isize) -> isize {
 /// So the reset gets its own child and a deadline. Whatever it is doing, the
 /// reboot proceeds once `budget_ms` is spent.
 fn md_reset_bounded(tty: isize, log: isize, budget_ms: i64) {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             md_reset(tty, log);
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             return;
@@ -28831,7 +31050,7 @@ fn md_reset_bounded(tty: isize, log: isize, budget_ms: i64) {
         }
         // Still inside the reset: it is not going to finish in time, and the
         // reboot must not be held hostage by it.
-        sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+        kill_pid((pid) as i32, SIGKILL);
         reap_nohang(pid);
     }
 }
@@ -28858,8 +31077,8 @@ const CCB_NODES: [&[u8]; 5] = [
 ];
 
 fn ccb_probe(tty: isize, log: isize) {
-    unsafe {
-        let pid = sys3(SYS_FORK, 0, 0, 0);
+    {
+        let pid = fork_proc();
         if pid == 0 {
             // Print the intent *before* each open: a blocking open is the likely
             // failure here, and the last line printed then names the exact node
@@ -28893,7 +31112,7 @@ fn ccb_probe(tty: isize, log: isize) {
                 out2(tty, log, b" bytes=");
                 put_dec(tty, total as i32);
                 out2(tty, log, b"\n");
-                sys3(SYS_CLOSE, fd as usize, 0, 0);
+                close_fd(fd);
             }
             if alen > 0 {
                 out2(tty, log, b"--- text ---\n");
@@ -28902,10 +31121,7 @@ fn ccb_probe(tty: isize, log: isize) {
             } else {
                 out2(tty, log, b"--- no printable text ---\n");
             }
-            sys3(SYS_EXIT, 0, 0, 0);
-            loop {
-                sleep_ms(1000);
-            }
+            exit_proc(0);
         }
         if pid < 0 {
             out2(tty, log, b"ccb: fork failed\n");
@@ -28916,7 +31132,7 @@ fn ccb_probe(tty: isize, log: isize) {
             sleep_ms(50);
         }
         if now_ms() >= deadline {
-            sys3(SYS_KILL, pid as usize, SIGKILL, 0);
+            kill_pid((pid) as i32, SIGKILL);
             reap_nohang(pid);
             out2(tty, log, b"ccb: probe abandoned (a driver open blocked)\n");
         }
@@ -28932,16 +31148,16 @@ fn ccb_probe(tty: isize, log: isize) {
 ///
 /// The buffer is deliberately a static rather than a stack array: the module is
 /// ~100 KB and the rest of this function is already deep in the init stack.
-static mut MODBUF: [u8; 192 * 1024] = [0; 192 * 1024];
+static MODBUF: BssCell<[u8; 192 * 1024]> = BssCell::new([0; 192 * 1024]);
 
 fn insmod(tty: isize, log: isize, path: &[u8]) {
-    unsafe {
+    {
         let fd = open(path, O_RDONLY, 0);
         if fd < 0 {
             out2(tty, log, b"insmod: cannot open\n");
             return;
         }
-        let buf = &mut *core::ptr::addr_of_mut!(MODBUF);
+        let mut buf = MODBUF.borrow_mut();
         let mut len = 0usize;
         while len < buf.len() {
             let n = read_fd(fd, &mut buf[len..]);
@@ -28950,7 +31166,7 @@ fn insmod(tty: isize, log: isize, path: &[u8]) {
             }
             len += n as usize;
         }
-        sys3(SYS_CLOSE, fd as usize, 0, 0);
+        close_fd(fd);
         if len == 0 {
             out2(tty, log, b"insmod: empty\n");
             return;
@@ -28963,7 +31179,7 @@ fn insmod(tty: isize, log: isize, path: &[u8]) {
             put_dec(log, len as i32);
         }
         out2(tty, log, b" bytes -> ");
-        let r = sys3(SYS_INIT_MODULE, buf.as_ptr() as usize, len, 0);
+        let r = unsafe { sys3(SYS_INIT_MODULE, buf.as_ptr() as usize, len, 0) };
         if r == 0 {
             out2(tty, log, b"ok\n");
         } else {
@@ -29001,7 +31217,7 @@ pub unsafe extern "C" fn _start() -> ! {
     // binary is run by hand on a booted Android -- which is how it gets smoke
     // tested before a flash -- it is not, and then mounting must be skipped:
     // a tmpfs mount over /tmp would persist in init's namespace and outlive us.
-    let pid1 = sys3(SYS_GETPID, 0, 0, 0) == 1;
+    let pid1 = getpid() == 1;
 
     // Leave the kernel's default umask alone; 0022 is what init normally sets.
     sys3(SYS_UMASK, 0o022, 0, 0);
@@ -29057,14 +31273,14 @@ pub unsafe extern "C" fn _start() -> ! {
     // first line the log is recoverable after a crash. Failure is not fatal and
     // not worth a message: /dev/pmsg0 simply does not exist on every kernel.
     if pid1 {
-        PMSG = open(b"/dev/pmsg0\0", O_WRONLY, 0);
+        PMSG.store(open(b"/dev/pmsg0\0", O_WRONLY, 0), Ordering::Relaxed);
         // Printk is the channel a warm reset preserves on this board; open it
         // before the first message so even a gadget failure at stage 2 is
         // readable afterwards over BROM.
-        KMSG = open(b"/dev/kmsg\0", O_WRONLY, 0);
+        KMSG.store(open(b"/dev/kmsg\0", O_WRONLY, 0), Ordering::Relaxed);
         let mark = b"\n\n=== vortex-init: new boot ===\n";
-        if PMSG >= 0 {
-            write_fd(PMSG, mark);
+        if PMSG.load(Ordering::Relaxed) >= 0 {
+            write_fd(PMSG.load(Ordering::Relaxed), mark);
             say(out, log, "vortex-init: log mirrored to ramoops (/dev/pmsg0)\n");
         } else {
             say(out, log, "vortex-init: no /dev/pmsg0 (log not persisted)\n");
@@ -29072,7 +31288,7 @@ pub unsafe extern "C" fn _start() -> ! {
         say(
             out,
             log,
-            if KMSG >= 0 {
+            if KMSG.load(Ordering::Relaxed) >= 0 {
                 "vortex-init: log mirrored to kmsg (readable over BROM)\n"
             } else {
                 "vortex-init: no /dev/kmsg (log only on tmpfs)\n"
@@ -29115,8 +31331,12 @@ pub unsafe extern "C" fn _start() -> ! {
                 // live phone before anything chatty starts. PID 1 serves logd, so
                 // the flag has to be read here and not in a forked child: a fork
                 // copies memory, and the console loop would keep the old value.
-                if unsafe { pa_fetch() && prop_get(b"vortex.log_verbose") == b"1" } {
-                    unsafe { LOG_VERBOSE = true };
+                if pa_fetch() && {
+                    let mut vb = [0u8; PROP_VALUE_MAX];
+                    let vn = prop_get_copy(b"vortex.log_verbose", &mut vb);
+                    &vb[..vn] == b"1"
+                } {
+                    LOG_VERBOSE.store(true, Ordering::Relaxed);
                 }
                 // The policy is deliberately NOT loaded here. Loading it is the
                 // only change that has ever stopped this OS from reaching its own
@@ -29166,8 +31386,8 @@ pub unsafe extern "C" fn _start() -> ! {
     let tty: isize = -1;
     let mut gadget_tries: u32 = 0;
     if pid1 && ENABLE_GADGET {
-        unsafe { GADGET_PID = spawn_gadget_child(out, log) as i32 };
-        if unsafe { GADGET_PID } > 0 {
+        GADGET_PID.store(spawn_gadget_child(out, log) as i32, Ordering::Relaxed);
+        if { GADGET_PID.load(Ordering::Relaxed) } > 0 {
             gadget_tries += 1;
             say(out, log, "vortex-init: telemetry child started\n");
         }
@@ -29182,7 +31402,7 @@ pub unsafe extern "C" fn _start() -> ! {
 
     // Erase LK's frame. The pixels have to change: dimming alone still reads
     // as the boot logo.
-    let mut painted = unsafe { paint_over_orange(out, log) };
+    let mut painted = { paint_over_orange(out, log) };
 
     // /data is empty on every boot. The settings the user already chose live
     // on nvdata, and the player still reads the /data copies, so those copies
@@ -29191,8 +31411,8 @@ pub unsafe extern "C" fn _start() -> ! {
 
     let mut ui_tries: u32 = 0;
     if pid1 && !charging {
-        unsafe { UI_PID = spawn_ui(out, log) as i32 };
-        if unsafe { UI_PID } > 0 {
+        UI_PID.store(spawn_ui(out, log) as i32, Ordering::Relaxed);
+        if { UI_PID.load(Ordering::Relaxed) } > 0 {
             ui_tries = 1;
         }
     }
@@ -29263,6 +31483,8 @@ pub unsafe extern "C" fn _start() -> ! {
     let mut next_gadget_reap: i64 = 0;
     let mut next_gadget_retry: i64 = 0;
     let mut next_gadget_retry_slow: i64 = 0;
+    let mut sms_arm_at: i64 = 0;
+    let mut sms_armed: bool = false;
     loop {
         // Re-assert both every pass: cheap, and if anything clears them the
         // device would silently go back to draining or suspending.
@@ -29291,7 +31513,7 @@ pub unsafe extern "C" fn _start() -> ! {
             && !charging
             && storage_ok
             && modem_started
-            && unsafe { UI_PID } < 0
+            && { UI_PID.load(Ordering::Relaxed) } < 0
             && quiet > 60_000;
         // Standby is the default once the UI and the modem are up: dark panel,
         // no call, no console traffic. Charging is allowed. The v206 reset loop
@@ -29305,7 +31527,7 @@ pub unsafe extern "C" fn _start() -> ! {
             && storage_ok
             && modem_started
             && exists(MODEM_READY)
-            && unsafe { UI_PID } > 0
+            && { UI_PID.load(Ordering::Relaxed) } > 0
             && !exists(AWAKE_FILE)
             && !call_live()
             && !exists(SMS_BUSY)
@@ -29319,10 +31541,12 @@ pub unsafe extern "C" fn _start() -> ! {
         // milliamps against single digits suspended, so those ten seconds cost
         // more than an hour of the following sleep.
         let mut napped_full = false;
+        let mut dark_early_wake = false;
 
         if idle_until != 0 && now_boot >= idle_until {
-            unsafe {
-                sys3(SYS_UNLINKAT, AT_FDCWD, cstr(IDLE_UNTIL) as usize, 0);
+            {
+                unlink_path(IDLE_UNTIL);
+                unlink_path(IDLE_MEM_ONCE);
             }
             write_str(WAKE_LOCK, "vx-init\n");
             say(out, log, "vortex-init: idle window closed, wake lock re-held\n");
@@ -29366,32 +31590,43 @@ pub unsafe extern "C" fn _start() -> ! {
             };
             let nap = if budget > nap_cap { nap_cap } else { budget };
             if nap > 1 {
+                let nap_mem = use_mem_suspend();
                 let slept = suspend_for(nap, out, log);
                 write_str(WAKE_LOCK, "vx-init\n");
+                // The console child owns ttyGS0. Ask it to open the port again
+                // now that USB has resumed. The gadget stays connected.
+                if cable_present() != Some(false) {
+                    let _ = write_file_create(USB_REOPEN, b"1\n");
+                }
                 // The modem can rebuild ccmni across a suspend, and IMS has
                 // nowhere to bind until the address is back. data_keep is the
                 // AP-side repair and does not open the AT port, so it runs
-                // after every nap. The keeper kick is an AT round: do it when
-                // something woke the phone early, or when the screen or a call
-                // needs the radio checked now. A nap that ran to its alarm,
-                // with the glass still dark, leaves the keeper on its backoff.
+                // after every nap. The keeper kick is an AT round: only do it
+                // when the screen, a call, or an SMS actually needs the radio
+                // checked now. Dark early wakes leave the keeper on backoff so
+                // paging/spurious IRQs do not pull LTE out of DRX.
                 if slept >= 0 {
-                    data_keep();
+                    let awake_now = exists(AWAKE_FILE) || call_live() || exists(SMS_NEW);
                     let early = slept + 2 < nap;
-                    if early || exists(AWAKE_FILE) || call_live() {
+                    if awake_now || !early {
+                        data_keep();
+                    }
+                    if awake_now {
                         write_file_create(RADIO_KICK, b"1\n");
                     }
-                }
-                if slept >= 0 {
                     // A nap cut short has a cause, and until one runs to its
                     // alarm the phone stays on short naps so that cause can be
                     // dealt with. Two seconds of slack: the alarm itself lands
                     // within a tick of its deadline, and a busy loop can be a
                     // second late writing the next one.
-                    let early = slept + 2 < nap;
                     if early {
-                        unsafe { EARLY_WAKES = EARLY_WAKES.wrapping_add(1) };
-                        settle_until = boot_ms() + 15_000;
+                        EARLY_WAKES.store(EARLY_WAKES.load(Ordering::Relaxed).wrapping_add(1), Ordering::Relaxed);
+                        if awake_now {
+                            settle_until = boot_ms() + 15_000;
+                        } else {
+                            settle_until = boot_ms() + 5_000;
+                            dark_early_wake = true;
+                        }
                     } else if auto_sleep {
                         // Straight back to the next nap, with no sleep of our own
                         // in between. `early` is false only when the alarm is what
@@ -29400,25 +31635,55 @@ pub unsafe extern "C" fn _start() -> ! {
                     }
                     // One line per nap is 288 a night in a log that a person
                     // reads; the count and the first few are what matter.
-                    unsafe {
-                        SUSPEND_NAPS += 1;
-                        if SUSPEND_NAPS <= 3 || SUSPEND_NAPS % 12 == 0 {
+                    {
+                        SUSPEND_NAPS.fetch_add(1, Ordering::Relaxed);
+                        if SUSPEND_NAPS.load(Ordering::Relaxed) <= 3 || SUSPEND_NAPS.load(Ordering::Relaxed) % 12 == 0 {
                             say(out, log, "vortex-init: suspended, slept ");
                             put_num(log, slept);
                             say(out, log, "s of ");
                             put_num(log, nap);
                             say(out, log, if early { "s (woken early, nap " } else { "s (nap " });
-                            put_num(log, SUSPEND_NAPS as i64);
-                            say(out, log, ")\n");
+                            put_num(log, SUSPEND_NAPS.load(Ordering::Relaxed) as i64);
+                            say(out, log, if nap_mem { ") [mem]\n" } else { ") [freeze]\n" });
                         }
                     }
                 } else {
-                    say(out, log, "vortex-init: suspend refused\n");
+                    say(out, log, if nap_mem {
+                        "vortex-init: suspend refused [mem]"
+                    } else {
+                        "vortex-init: suspend refused [freeze]"
+                    });
+                    let mut db = [0u8; 32];
+                    let dn = read_file_bytes(b"/sys/power/suspend_stats/last_failed_dev\0", &mut db);
+                    let mut e = dn;
+                    while e > 0 && (db[e - 1] == b'\n' || db[e - 1] == b'\r' || db[e - 1] == b' ') {
+                        e -= 1;
+                    }
+                    if e > 0 {
+                        say(out, log, " last=");
+                        if out >= 0 {
+                            write_fd(out, &db[..e]);
+                        }
+                        if log >= 0 && log != out {
+                            write_fd(log, &db[..e]);
+                        }
+                    }
+                    say(out, log, "\n");
                 }
             }
         }
+        if dark_early_wake
+            && !exists(AWAKE_FILE)
+            && !call_live()
+            && !exists(SMS_NEW)
+            && cable_present() == Some(false)
+        {
+            reap_all();
+            sleep_ms(1_000);
+            continue;
+        }
         if !painted {
-            painted = unsafe { paint_over_orange(out, log) };
+            painted = paint_over_orange(out, log);
         }
         // Hand the backlight to the UI, the same way the AT channel is handed to
         // rild. This used to be unconditional, and it was a real defect: PID 1
@@ -29427,17 +31692,17 @@ pub unsafe extern "C" fn _start() -> ! {
         // level again. From the user's seat that is "the screen will not stay
         // off". While the UI is alive it owns the panel's brightness; PID 1 only
         // asserts one when there is no UI to assert it.
-        if !pid1 || unsafe { UI_PID } < 0 {
+        if !pid1 || { UI_PID.load(Ordering::Relaxed) } < 0 {
             set_backlight(if charging { "0\n" } else { BACKLIGHT_DIM });
         }
 
-        if pid1 && !charging && unsafe { UI_PID } > 0 && reap_nohang(unsafe { UI_PID } as isize) {
+        if pid1 && !charging && { UI_PID.load(Ordering::Relaxed) } > 0 && reap_nohang({ UI_PID.load(Ordering::Relaxed) } as isize) {
             say(out, log, "vortex-init: ui exited\n");
-            unsafe { UI_PID = -1 };
+            UI_PID.store(-1, Ordering::Relaxed);
         }
-        if pid1 && !charging && unsafe { UI_PID } < 0 && ui_tries < UI_MAX_TRIES {
-            unsafe { UI_PID = spawn_ui(out, log) as i32 };
-            if unsafe { UI_PID } > 0 {
+        if pid1 && !charging && { UI_PID.load(Ordering::Relaxed) } < 0 && ui_tries < UI_MAX_TRIES {
+            UI_PID.store(spawn_ui(out, log) as i32, Ordering::Relaxed);
+            if { UI_PID.load(Ordering::Relaxed) } > 0 {
                 ui_tries += 1;
             }
         }
@@ -29451,7 +31716,7 @@ pub unsafe extern "C" fn _start() -> ! {
             // respawns it. The heartbeat is the only thing that can tell the two
             // apart, and without it a hang here silently stops the signal
             // publisher -- which reads as "the modem lost signal".
-            if unsafe { GADGET_PID } > 0 && now_loop > 90_000 {
+            if { GADGET_PID.load(Ordering::Relaxed) } > 0 && now_loop > 90_000 {
                 let beat = read_int(CONSOLE_BEAT, 0);
                 if beat > 0 && now_loop - beat > CONSOLE_BEAT_STALE_MS {
                     // Respawn first: that is the right fix when the console
@@ -29460,10 +31725,10 @@ pub unsafe extern "C" fn _start() -> ! {
                     // attempt and only escalates to a reboot if the replacement
                     // fails to beat too.
                     say(out, log, "vortex-init: console wedged, restarting it\n");
-                    unsafe {
-                        sys3(SYS_KILL, GADGET_PID as usize, SIGKILL, 0);
-                        reap_nohang(GADGET_PID as isize);
-                        GADGET_PID = -1;
+                    {
+                        kill_pid((GADGET_PID.load(Ordering::Relaxed)) as i32, SIGKILL);
+                        reap_nohang(GADGET_PID.load(Ordering::Relaxed) as isize);
+                        GADGET_PID.store(-1, Ordering::Relaxed);
                     }
                 }
             }
@@ -29471,15 +31736,15 @@ pub unsafe extern "C" fn _start() -> ! {
             // exists for leaves no live console to respawn, and the guard that
             // matters (a beat has been seen at least once) lives inside it.
             wedge_watchdog(now_loop, out, log);
-            if unsafe { GADGET_PID } > 0
+            if { GADGET_PID.load(Ordering::Relaxed) } > 0
                 && now_boot >= next_gadget_reap
-                && reap_nohang(unsafe { GADGET_PID } as isize)
+                && reap_nohang({ GADGET_PID.load(Ordering::Relaxed) } as isize)
             {
                 next_gadget_reap = now_boot + 60_000;
-                unsafe { GADGET_PID = -1 };
+                GADGET_PID.store(-1, Ordering::Relaxed);
                 say(out, log, "vortex-init: telemetry child exited\n");
             }
-            if unsafe { GADGET_PID } < 0 {
+            if { GADGET_PID.load(Ordering::Relaxed) } < 0 {
                 // Fast until the budget is spent, then slow but FOREVER.
                 //
                 // The budget exists for the boot-on-battery case (the UDC only
@@ -29508,8 +31773,8 @@ pub unsafe extern "C" fn _start() -> ! {
                     } else {
                         next_gadget_retry_slow = now_boot + 3_000_000;
                     }
-                    unsafe { GADGET_PID = spawn_gadget_child(out, log) as i32 };
-                    if unsafe { GADGET_PID } > 0 {
+                    GADGET_PID.store(spawn_gadget_child(out, log) as i32, Ordering::Relaxed);
+                    if { GADGET_PID.load(Ordering::Relaxed) } > 0 {
                         gadget_tries = gadget_tries.saturating_add(1);
                         if gadget_tries == GADGET_MAX_TRIES {
                             say(
@@ -29561,10 +31826,26 @@ pub unsafe extern "C" fn _start() -> ! {
         // the IMS/RIL stage has actually run once, retry it from here, where
         // blocking costs nothing.
         if pid1 && storage_ok && !modem_started && mux_channels_up() {
-            unsafe {
+            {
                 say(out, log, "vortex-init: mux channels are up, running the modem stage\n")
             };
             modem_started = start_modem(out, log);
+        }
+        // Once rild owns the AT port and MODEM_READY is published, wait 8 s for
+        // rild's boot AT+CNMI=1,2,2,1,1 to finish, then override to store-and-notify
+        // (AT+CNMI=2,1,0,0,0) and pull any unread SMS.
+        if !rild_owns_at() {
+            sms_armed = false;
+            sms_arm_at = 0;
+        } else if pid1 && !charging && storage_ok && modem_started && exists(MODEM_READY) && !sms_armed {
+            if sms_arm_at == 0 {
+                sms_arm_at = now_boot + 8_000;
+            } else if now_boot >= sms_arm_at && !call_live() && !exists(SMS_BUSY) {
+                sms_armed = true;
+                {
+                    let _ = sms_fetch_queue(out, log, false);
+                }
+            }
         }
 
         // PID 1 owns the estimate: it is the only process that integrates and
@@ -29577,12 +31858,12 @@ pub unsafe extern "C" fn _start() -> ! {
         // with no evidence anywhere. Once a minute, read it and only write when
         // it is off -- so this costs one small read per minute in the good case.
         if pid1 {
-            unsafe { charge_temp_guard(out, log, sample.temp) };
+            { charge_temp_guard(out, log, sample.temp) };
             if now_boot >= next_hk {
                 next_hk = now_boot + 60_000;
-                unsafe {
+                {
                     // Do not undo the temperature back-off by re-asserting.
-                    if !CHARGE_HOT {
+                    if !CHARGE_HOT.load(Ordering::Relaxed) {
                         charge_fast_assert(out, log, true);
                     }
                     spin_watch(out, log);
@@ -29622,11 +31903,11 @@ pub unsafe extern "C" fn _start() -> ! {
                 if busy || backstop {
                     next_audio_idle = now_boot + if busy { 15_000 } else { 60_000 };
                     if backstop {
-                        next_audio_backstop = now_boot + 300_000;
+                        next_audio_backstop = now_boot + 1_800_000;
                     }
                     fork_child(move || audio_idle(-1));
                 } else {
-                    next_audio_idle = now_boot + 15_000;
+                    next_audio_idle = now_boot + if !exists(AWAKE_FILE) && !call_live() { 60_000 } else { 15_000 };
                 }
             }
         }
@@ -29686,9 +31967,10 @@ pub unsafe extern "C" fn _start() -> ! {
         if log_line_due {
             next_log_line = now_boot + 60_000;
         }
+        let skip_tty = !exists(AWAKE_FILE) && !call_live() && cable_present() == Some(false);
         while si < sinks.len() {
             let fd = sinks[si];
-            if fd != log || log_line_due {
+            if (fd != log || log_line_due) && !(fd == tty && skip_tty) {
                 report(fd, uptime_s, out, &sample);
             }
             si += 1;
@@ -29699,7 +31981,7 @@ pub unsafe extern "C" fn _start() -> ! {
         // adb and observed. PID 1 never leaves this loop.
         if !pid1 && iter >= 3 {
             say(out, log, "vortex-init: test mode complete\n");
-            sys3(SYS_EXIT, 0, 0, 0);
+            exit_proc(0);
         }
         // Sleep, and nothing else. The request socket deliberately does *not*
         // live here: this loop does not own /dev/ttyC0, so a dial handled from
@@ -29713,13 +31995,205 @@ pub unsafe extern "C" fn _start() -> ! {
         // would have.
         if !napped_full {
             // 10 s while anything is happening: the panel is lit, a call is up,
-            // the cable is in, or bring-up has not finished. Once the phone is
-            // dark on battery the same loop only has housekeeping to do, and
-            // 30 s cuts those wakeups by two thirds without delaying a call --
-            // calls arrive on the request socket, not on this tick.
+            // the cable is in, or bring-up has not finished. After a dark early
+            // wake, pause only 3 s before suspending again instead of sitting
+            // awake for a full minute.
             let settled = storage_ok && modem_started;
-            let dark = !exists(AWAKE_FILE) && !call_live() && cable_present() == Some(false);
-            sleep_ms(if settled && dark { 30_000 } else { 10_000 });
+            let dark = !exists(AWAKE_FILE) && !call_live() && !exists(SMS_NEW);
+            let on_batt = cable_present() == Some(false);
+            if dark_early_wake && dark {
+                sleep_ms(1_000);
+            } else {
+                sleep_ms(if settled && dark && on_batt { 60_000 } else { 10_000 });
+            }
         }
     }
 }
+
+#[repr(C)]
+struct I2cMsg {
+    addr: u16,
+    flags: u16,
+    len: u16,
+    buf: *mut u8,
+}
+
+#[repr(C)]
+struct I2cRdwr {
+    msgs: *mut I2cMsg,
+    nmsgs: u32,
+}
+
+const I2C_M_RD: u16 = 0x0001;
+const I2C_RDWR: usize = 0x0707;
+
+fn i2c_read_reg(fd: isize, addr: u16, reg: u8, out: &mut [u8]) -> isize {
+    let mut r = reg;
+    let mut msgs = [
+        I2cMsg {
+            addr,
+            flags: 0,
+            len: 1,
+            buf: &mut r,
+        },
+        I2cMsg {
+            addr,
+            flags: I2C_M_RD,
+            len: out.len() as u16,
+            buf: out.as_mut_ptr(),
+        },
+    ];
+    let mut data = I2cRdwr {
+        msgs: msgs.as_mut_ptr(),
+        nmsgs: 2,
+    };
+    ioctl_ref(fd, I2C_RDWR, &mut data)
+}
+
+fn i2c_write_reg(fd: isize, addr: u16, reg: u8, val: u8) -> isize {
+    let mut buf = [reg, val];
+    let mut msg = I2cMsg {
+        addr,
+        flags: 0,
+        len: 2,
+        buf: buf.as_mut_ptr(),
+    };
+    let mut data = I2cRdwr {
+        msgs: &mut msg,
+        nmsgs: 1,
+    };
+    ioctl_ref(fd, I2C_RDWR, &mut data)
+}
+
+fn accel_probe(tty: isize) {
+    {
+        let fd = open(b"/dev/i2c-1\0", O_RDWR, 0);
+        if fd < 0 {
+            write_fd(tty, b"accel: open /dev/i2c-1 failed rc=");
+            put_dec(tty, fd as i32);
+            write_fd(tty, b"\n");
+            return;
+        }
+        let mut found = false;
+
+        // 1) Probe SC7A20 (0x11) / LIS3DH (0x33) at 0x18 and 0x19.
+        let sc_addrs: [u16; 2] = [0x18, 0x19];
+        let mut ai = 0usize;
+        while ai < sc_addrs.len() {
+            let addr = sc_addrs[ai];
+            let mut id = [0u8; 1];
+            let rc = i2c_read_reg(fd, addr, 0x0f, &mut id);
+            write_fd(tty, b"accel: probe 0x");
+            put_hex(tty, tty, addr as u32);
+            write_fd(tty, b" reg0F rc=");
+            put_dec(tty, rc as i32);
+            write_fd(tty, b" id=0x");
+            put_hex(tty, tty, id[0] as u32);
+            write_fd(tty, b"\n");
+            if rc >= 0 && (id[0] == 0x11 || id[0] == 0x33) {
+                found = true;
+                write_fd(tty, if id[0] == 0x11 {
+                    b"accel: found SC7A20\n"
+                } else {
+                    b"accel: found LIS3DH\n"
+                });
+                let _ = i2c_write_reg(fd, addr, 0x20, 0x37); // 25 Hz XYZ normal
+                let _ = i2c_write_reg(fd, addr, 0x23, 0x88); // BDU + HR ±2g
+                sleep_ms(50);
+                let mut s = 0usize;
+                while s < 5 {
+                    let mut b = [0u8; 6];
+                    let r = i2c_read_reg(fd, addr, 0xa8, &mut b);
+                    if r >= 0 {
+                        let rx = i16::from_le_bytes([b[0], b[1]]) >> 4;
+                        let ry = i16::from_le_bytes([b[2], b[3]]) >> 4;
+                        let rz = i16::from_le_bytes([b[4], b[5]]) >> 4;
+                        write_fd(tty, b"accel: sample ");
+                        put_dec(tty, s as i32);
+                        write_fd(tty, b" raw=( ");
+                        put_dec(tty, rx as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, ry as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, rz as i32);
+                        write_fd(tty, b" )\n");
+                    } else {
+                        write_fd(tty, b"accel: read err rc=");
+                        put_dec(tty, r as i32);
+                        write_fd(tty, b"\n");
+                    }
+                    sleep_ms(40);
+                    s += 1;
+                }
+                let _ = i2c_write_reg(fd, addr, 0x20, 0x00); // power down
+                write_fd(tty, b"accel: powered down\n");
+            }
+            ai += 1;
+        }
+
+        // 2) Probe MIR3DA (CHIPID 0x13) at 0x27 and 0x26.
+        let mir_addrs: [u16; 2] = [0x27, 0x26];
+        ai = 0;
+        while ai < mir_addrs.len() {
+            let addr = mir_addrs[ai];
+            let mut id = [0u8; 1];
+            let rc = i2c_read_reg(fd, addr, 0x01, &mut id);
+            write_fd(tty, b"accel: probe 0x");
+            put_hex(tty, tty, addr as u32);
+            write_fd(tty, b" reg01 rc=");
+            put_dec(tty, rc as i32);
+            write_fd(tty, b" id=0x");
+            put_hex(tty, tty, id[0] as u32);
+            write_fd(tty, b"\n");
+            if rc >= 0 && id[0] == 0x13 {
+                found = true;
+                write_fd(tty, b"accel: found MIR3DA\n");
+                let _ = i2c_write_reg(fd, addr, 0x0f, 0x00); // ±2g, 14-bit
+                let _ = i2c_write_reg(fd, addr, 0x10, 0x05); // 31.25 Hz
+                let _ = i2c_write_reg(fd, addr, 0x11, 0x34); // normal mode
+                sleep_ms(50);
+                let mut s = 0usize;
+                while s < 5 {
+                    let mut b = [0u8; 6];
+                    let r = i2c_read_reg(fd, addr, 0x02, &mut b);
+                    if r >= 0 {
+                        let rx16 = i16::from_le_bytes([b[0], b[1]]);
+                        let ry16 = i16::from_le_bytes([b[2], b[3]]);
+                        let rz16 = i16::from_le_bytes([b[4], b[5]]);
+                        write_fd(tty, b"accel: sample ");
+                        put_dec(tty, s as i32);
+                        write_fd(tty, b" s16=( ");
+                        put_dec(tty, rx16 as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, ry16 as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, rz16 as i32);
+                        write_fd(tty, b" ) >>2=( ");
+                        put_dec(tty, (rx16 >> 2) as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, (ry16 >> 2) as i32);
+                        write_fd(tty, b", ");
+                        put_dec(tty, (rz16 >> 2) as i32);
+                        write_fd(tty, b" )\n");
+                    } else {
+                        write_fd(tty, b"accel: read err rc=");
+                        put_dec(tty, r as i32);
+                        write_fd(tty, b"\n");
+                    }
+                    sleep_ms(40);
+                    s += 1;
+                }
+                let _ = i2c_write_reg(fd, addr, 0x11, 0x80); // suspend/power down
+                write_fd(tty, b"accel: powered down\n");
+            }
+            ai += 1;
+        }
+
+        if !found {
+            write_fd(tty, b"accel: no known chip responded\n");
+        }
+        let _ = close_fd(fd);
+    }
+}
+
+include!("camera.rs");

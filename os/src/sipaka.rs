@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+#![forbid(unsafe_code)]
 // SIP Digest authentication and the AKA composition IMS uses on top of it.
 //
 // Why this exists as its own module: the IMS registration this OS has to perform

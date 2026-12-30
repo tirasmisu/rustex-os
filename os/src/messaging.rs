@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 //! Message threads: one append-only file, read back into a fixed ring.
 //!
@@ -20,17 +21,20 @@
 //! the writer, so this is a ring of the whole conversation the device can hold
 //! rather than a window that silently loses the start of a thread.
 
-pub const TEXT_MAX: usize = 120;
+pub const TEXT_MAX: usize = 160;
 pub const PEER_MAX: usize = 20;
 /// Messages held in RAM. Enough for a long conversation on a 256x320 panel,
 /// small enough that the array is not worth allocating.
 pub const MAX: usize = 64;
 
+const SD_PATH: &[u8] = b"/mnt/photos/messages/messages.txt\0";
+const LEGACY_SD_PATH: &[u8] = b"/mnt/photos/vortex/sms\0";
 const PATH: &[u8] = b"/mnt/vendor/nvdata/vortex/sms\0";
 
 #[derive(Clone, Copy)]
 pub struct Msg {
     pub out: bool,
+    pub delivered: bool,
     pub peer: [u8; PEER_MAX],
     pub plen: usize,
     pub ts: i64,
@@ -41,6 +45,7 @@ pub struct Msg {
 impl Msg {
     pub const EMPTY: Msg = Msg {
         out: false,
+        delivered: false,
         peer: [0; PEER_MAX],
         plen: 0,
         ts: 0,
@@ -57,44 +62,77 @@ impl Msg {
     }
 }
 
-static mut RING: [Msg; MAX] = [Msg::EMPTY; MAX];
-static mut N: usize = 0;
+use core::sync::atomic::{AtomicUsize, Ordering};
+
+static RING: crate::BssCell<[Msg; MAX]> = crate::BssCell::new([Msg::EMPTY; MAX]);
+static N: AtomicUsize = AtomicUsize::new(0);
 
 pub fn count() -> usize {
-    unsafe { N }
+    N.load(Ordering::Relaxed)
 }
 
-pub fn get(i: usize) -> Option<&'static Msg> {
-    unsafe {
-        if i < N {
-            Some(&*(&raw const RING).cast::<Msg>().add(i))
-        } else {
-            None
-        }
+pub fn get(i: usize) -> Option<Msg> {
+    if i < count() {
+        Some(RING.borrow()[i])
+    } else {
+        None
     }
 }
 
 fn push(m: Msg) {
-    unsafe {
-        if N < MAX {
-            RING[N] = m;
-            N += 1;
-        } else {
-            // Full: drop the oldest. The visible thread stays the recent one.
-            for j in 0..MAX - 1 {
-                RING[j] = RING[j + 1];
-            }
-            RING[MAX - 1] = m;
+    let n = count();
+    let mut ring = RING.borrow_mut();
+    if n < MAX {
+        ring[n] = m;
+        drop(ring);
+        N.store(n + 1, Ordering::Relaxed);
+    } else {
+        // Full: drop the oldest. The visible thread stays the recent one.
+        for j in 0..MAX - 1 {
+            ring[j] = ring[j + 1];
         }
+        ring[MAX - 1] = m;
     }
 }
 
 #[cfg(target_os = "linux")]
-pub fn load() {
-    let mut buf = [0u8; MAX * 200];
-    let n = crate::read_file(PATH, &mut buf);
-    unsafe { N = 0 };
+fn read_tail(path: &[u8], buf: &mut [u8]) -> (usize, usize, bool) {
+    let fd = crate::open(path, crate::O_RDONLY | crate::O_CLOEXEC);
+    if fd < 0 {
+        return (0, 0, false);
+    }
+    let end = crate::lseek(fd, 0, 2);
+    if end <= 0 {
+        crate::close(fd);
+        return (0, 0, false);
+    }
+    let file_len = end as usize;
+    let start = file_len.saturating_sub(buf.len());
+    let _ = crate::lseek(fd, start as isize, 0);
+    let mut got = 0usize;
+    while got < buf.len() {
+        let r = crate::read_fd(fd, &mut buf[got..]);
+        if r <= 0 {
+            break;
+        }
+        got += r as usize;
+    }
+    crate::close(fd);
+    (file_len, got, start > 0)
+}
+
+#[cfg(target_os = "linux")]
+fn merge_file(path: &[u8], buf: &mut [u8], merge: &mut [Msg], mcnt: &mut usize) {
+    let (_len, n, skipped_head) = read_tail(path, buf);
     let mut i = 0usize;
+    if skipped_head {
+        while i < n && buf[i] != b'\n' {
+            i += 1;
+        }
+        if i < n {
+            i += 1;
+        }
+    }
     while i < n {
         let start = i;
         while i < n && buf[i] != b'\n' {
@@ -103,8 +141,58 @@ pub fn load() {
         let line = &buf[start..i];
         i += 1;
         if let Some(m) = parse_line(line) {
-            push(m);
+            let mut dup = false;
+            for existing in merge[..*mcnt].iter_mut() {
+                let peer_match = crate::contacts::digits_eq(existing.peer(), m.peer())
+                    || existing.peer() == m.peer();
+                if existing.out == m.out
+                    && existing.ts == m.ts
+                    && peer_match
+                    && existing.text() == m.text()
+                {
+                    if m.delivered {
+                        existing.delivered = true;
+                    }
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup && *mcnt < merge.len() {
+                merge[*mcnt] = m;
+                *mcnt += 1;
+            }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn load() {
+    const CAP: usize = MAX * 240;
+    const MERGE_CAP: usize = MAX * 2;
+    static LOAD_BUF: crate::BssCell<[u8; CAP]> = crate::BssCell::new([0; CAP]);
+    static MERGE: crate::BssCell<[Msg; MERGE_CAP]> = crate::BssCell::new([Msg::EMPTY; MERGE_CAP]);
+    let mut buf = LOAD_BUF.borrow_mut();
+    let mut merge = MERGE.borrow_mut();
+    let mut mcnt = 0usize;
+    merge_file(SD_PATH, &mut *buf, &mut *merge, &mut mcnt);
+    merge_file(PATH, &mut *buf, &mut *merge, &mut mcnt);
+    merge_file(LEGACY_SD_PATH, &mut *buf, &mut *merge, &mut mcnt);
+    // Stable insertion sort ascending by timestamp.
+    let mut i = 1usize;
+    while i < mcnt {
+        let key = merge[i];
+        let mut j = i;
+        while j > 0 && merge[j - 1].ts > key.ts {
+            merge[j] = merge[j - 1];
+            j -= 1;
+        }
+        merge[j] = key;
+        i += 1;
+    }
+    N.store(0, Ordering::Relaxed);
+    let start = mcnt.saturating_sub(MAX);
+    for m in &merge[start..mcnt] {
+        push(*m);
     }
 }
 
@@ -136,7 +224,8 @@ fn parse_line(line: &[u8]) -> Option<Msg> {
         return None;
     }
     let mut m = Msg::EMPTY;
-    m.out = dir == b"o";
+    m.out = dir == b"o" || dir == b"d";
+    m.delivered = dir == b"d";
     m.peer[..peer.len()].copy_from_slice(peer);
     m.plen = peer.len();
     m.ts = num(ts);
@@ -173,7 +262,7 @@ pub fn append(out: bool, peer: &[u8], ts: i64, text: &[u8]) -> bool {
     m.tlen = text.len();
     push(m);
 
-    let mut line = [0u8; 200];
+    let mut line = [0u8; 240];
     let mut k = 0usize;
     line[k] = if out { b'o' } else { b'i' };
     k += 1;
@@ -194,15 +283,23 @@ pub fn append(out: bool, peer: &[u8], ts: i64, text: &[u8]) -> bool {
     line[k] = b'\n';
     k += 1;
 
-    unsafe {
-        let fd = crate::open(PATH, crate::O_WRONLY | crate::O_CREAT | crate::O_APPEND | crate::O_CLOEXEC);
-        if fd < 0 {
-            return false;
-        }
-        let w = crate::write_fd(fd, &line[..k]);
-        crate::close(fd);
-        w == k as isize
+    let _ = crate::mkdir_p_one(b"/mnt/photos\0", 0o755);
+    let _ = crate::mkdir_p_one(b"/mnt/photos/messages\0", 0o755);
+    let mut ok = false;
+    let sfd = crate::open(SD_PATH, crate::O_WRONLY | crate::O_CREAT | crate::O_APPEND | crate::O_CLOEXEC);
+    if sfd >= 0 {
+        ok = crate::write_fd(sfd, &line[..k]) == k as isize;
+        crate::fsync_fd(sfd);
+        crate::close(sfd);
     }
+    let fd = crate::open(PATH, crate::O_WRONLY | crate::O_CREAT | crate::O_APPEND | crate::O_CLOEXEC);
+    if fd >= 0 {
+        let w = crate::write_fd(fd, &line[..k]);
+        crate::fsync_fd(fd);
+        crate::close(fd);
+        ok = ok || w == k as isize;
+    }
+    ok
 }
 
 #[cfg(not(target_os = "linux"))]
