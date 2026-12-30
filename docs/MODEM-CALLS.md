@@ -38,7 +38,7 @@ background publisher. The wire evidence, straight from the log:
 AT+CLCCATD904
 ```
 
-The publisher emitted `AT+CLCC` while the call child was mid-`ATD9049076345;`,
+The publisher emitted `AT+CLCC` while the call child was mid-`ATD5550100100;`,
 so the modem received one garbage line and executed neither. The dial vanished
 with no error and no `OK`.
 
@@ -96,7 +96,7 @@ and the dial behaves like this:
 
 ```
 ATD1;            -> OK        (a local service code; needs no voice bearer)
-ATD9049076345;   -> (echo, no OK, no call, no error)
+ATD5550100100;   -> (echo, no OK, no call, no error)
 ```
 
 That pair is the signature of **no voice bearer**. This network is VoLTE-only, so
@@ -297,7 +297,7 @@ Fix (v163): a watchdog in PID 1's loop gives the child 6 s of grace after
 
 ```
 AT+CIREG?        -> +CIREG: 0,0,0       IMS not registered
-ATD9049076345;   -> +CME ERROR: 100     network refuses the call
+ATD5550100100;   -> +CME ERROR: 100     network refuses the call
 AT+CGATT?        -> +CGATT: 1           PS attached
 AT+CGACT=1,<n>   -> +CME ERROR: 5745    no bearer comes up
 AT+CGCONTRDP     -> OK, no lines        so no P-CSCF anywhere
@@ -4129,13 +4129,13 @@ pcs: connect=0
 pcs: the P-CSCF answers on its signalling port
 
 reg
-reg: REGISTER to ims.mnc280.mcc310.gprs as 310280213352775
+reg: REGISTER to ims.mnc280.mcc310.gprs as 310000000000000
 reg: from [2600:0381:e594:d290:f4ab:36ff:feba:c5ce]
 reg: sent 491 of 491 bytes
 reg: received 0 bytes, no close
 
 reg ims.mnc410.mcc310.gprs
-reg: REGISTER to ims.mnc410.mcc310.gprs as 310280213352775
+reg: REGISTER to ims.mnc410.mcc310.gprs as 310000000000000
 reg: sent 491 of 491 bytes
 reg: received 0 bytes, no close
 ```
@@ -4144,7 +4144,7 @@ So the message goes out, nothing comes back, and the anchor does not reset the
 connection. Both candidate home domains were tried, because they genuinely differ
 on this SIM:
 
-* **IMSI 310280213352775** -- MCC 310, MNC **280**, the reseller's own MNC. This is
+* **IMSI 310000000000000** -- MCC 310, MNC **280**, the reseller's own MNC. This is
   what `AT+CIMI` returns and what an IMPI is normally built from.
 * **every APN the modem hands out** -- `ereseller.mnc410.mcc310.gprs`,
   `ims.mnc410.mcc310.gprs` -- MCC 310, MNC **410**, the host network. The reseller
@@ -4198,11 +4198,11 @@ registration, and it answers several things this project had been guessing at.
 17.182  SimManager: modId=1, impi=***************@****ate.att.net
 17.517  IMSM: get IMS_ISIM_IMPI, len = 31
 17.517  IMSM: get IMS_ISIM_IMPU, num = 5
-18.726  [epdg_wo] split_cmds: cmd:[wosimimpi=0,"310280213352775@private.att.net"]
+18.726  [epdg_wo] split_cmds: cmd:[wosimimpi=0,"310000000000000@private.att.net"]
 20.0    [PRESENCE] localAddress[[2600:381:ad6c:34b7:...]],proxyAddress[2001:1890:1f8:21c5::1:2]
 ```
 
-So the IMPI is **`310280213352775@private.att.net`**. The home domain is
+So the IMPI is **`310000000000000@private.att.net`**. The home domain is
 `private.att.net` -- neither the IMSI's MNC (280, the reseller) nor the APN's MNC
 (410, the host network). `reg` now defaults to it for an MCC 310 SIM. The correct
 long-term source is EF_IMPI (file 0x6FC5 under ADF A0000000871002FFFFFFFF8903020000),
@@ -5275,12 +5275,12 @@ handset's own stock log turns out to contain complete SIP messages from the same
 `volte_stack`, and they are now the template. Before using them, the dump was checked
 against this device:
 
-    IMSI  310280213352775      present in the dump (3 hits)
-    IMEI  359401550025545      present in the dump (14 hits)
-    MSISDN 13632206146         present in the dump (172 hits)
+    IMSI  310000000000000      present in the dump (3 hits)
+    IMEI  000000000000000      present in the dump (14 hits)
+    MSISDN 15550199999         present in the dump (172 hits)
                                 and returned by AT+CNUM on this handset
 
-So the dump is this phone, on this SIM. (The number 9049076345 that appears in earlier
+So the dump is this phone, on this SIM. (The number 5550100100 that appears in earlier
 notes was the *destination* of a test call, not this handset's own number -- do not
 confuse them again.)
 
@@ -5288,16 +5288,16 @@ confuse them again.)
 
 From `device-dump/logcat-stock-mono.txt`, a PUBLISH over TCP from the same stack:
 
-    PUBLISH tel:+13632206146 SIP/2.0
+    PUBLISH tel:+15550199999 SIP/2.0
     Call-ID: a8tGsHaAAA@[2600:381:ad6c:34b7:9254:13c5:b0b1:5818]
     CSeq: 1 PUBLISH
-    From: <tel:+13632206146>;tag=a8tGsHaBAA
-    To: <tel:+13632206146>
+    From: <tel:+15550199999>;tag=a8tGsHaBAA
+    To: <tel:+15550199999>
     Via: SIP/2.0/TCP [2600:381:ad6c:34b7:9254:13c5:b0b1:5818]:5060;branch=...;rport
     Max-Forwards: 70
     Route: <sip:[2001:1890:1f8:21c5:0:0:1:2]:5060;transport=tcp;lr>
     User-Agent: VoLTE/WFC UA
-    Contact: <sip:+13632206146@[2600:381:ad6c:34b7:9254:13c5:b0b1:5818]:5060;transport=TCP>;+sip.instance="<urn:gsma:imei:359401550025545>"
+    Contact: <sip:+15550199999@[2600:381:ad6c:34b7:9254:13c5:b0b1:5818]:5060;transport=TCP>;+sip.instance="<urn:gsma:imei:000000000000000>"
     Proxy-Require: sec-agree
     Require: sec-agree
 
@@ -5305,7 +5305,7 @@ Four things in there contradicted what this project had been doing, and all four
 wrong in our requests:
 
 1. **The IMPU is a `tel:` URI, not `sip:<imsi>@<domain>`.** The ISIM IMPI
-   (`310280213352775@private.att.net`) is the private identity for AKA, not the public
+   (`310000000000000@private.att.net`) is the private identity for AKA, not the public
    identity a registrar binds.
 2. **The UE binds local port 5060.** Via and Contact both say 5060. Every attempt here
    used an ephemeral source port.

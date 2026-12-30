@@ -1160,7 +1160,7 @@
 12-08 01:42:53.114  1024  1043 I WindowManager: turn on keyboard light.
 12-08 01:42:53.114  1402  1402 V ViewRootImpl[MainActivity]: enqueueInputEvent: event = KeyEvent { action=ACTION_DOWN, keyCode=KEYCODE_5, scanCode=6, metaState=0, flags=0x8, repeatCount=0, eventTime=404181, downTime=404181, deviceId=2, source=0x301, displayId=-1 },processImmediately = true,mProcessInputEventsScheduled = false, this = android.view.ViewRootImpl@cba6bf2
 12-08 01:42:53.115  1402  1402 D VortexShell: key 12 on DIALER
-12-08 01:42:53.115  1402  1402 D VortexShell: dial="9049076345" matches=0
+12-08 01:42:53.115  1402  1402 D VortexShell: dial="5550100100" matches=0
 12-08 01:42:53.116  1024  1043 E LightsService: readNodeFile error: /sys/devices/platform/hall/lcm_firm_v java.io.FileNotFoundException: /sys/devices/platform/hall/lcm_firm_v: open failed: ENOENT (No such file or directory)
 12-08 01:42:53.116  1024  1043 D LightsService: readHallFromKernel mHallState: 1
 12-08 01:42:53.146   496   520 I BufferQueueProducer: [com.vortex.shell/com.vortex.shell.MainActivity#0](this:0xb5230f80,id:2,api:1,p:1402,c:496) queueBuffer: fps=3.83 dur=1045.63 max=318.84 min=193.60

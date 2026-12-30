@@ -51,7 +51,7 @@ Send one raw CNXN packet to interface 1 with libusb. adbd re-enumerates as
 ```
 $ python tools/adbdirect.py wake
 $ adb devices
-VTXV300002554   device
+VTXV300000000   device
 ```
 
 The first read usually fails with `[Errno 5] Input/Output Error` — **that is the
@@ -70,8 +70,8 @@ touches a system INF, so it is left as a deliberate decision, not a side effect.
 | Target | How | Verification |
 |---|---|---|
 | Android | `adb reboot` | `adb devices` returns `device`, `sys.boot_completed=1` |
-| Recovery | `adb reboot recovery` | **has adbd**: shows as `VTXV300002554  recovery` |
-| Bootloader | `adb reboot bootloader` | `fastboot devices` returns `VTXV300002554  fastboot` |
+| Recovery | `adb reboot recovery` | **has adbd**: shows as `VTXV300000000  recovery` |
+| Bootloader | `adb reboot bootloader` | `fastboot devices` returns `VTXV300000000  fastboot` |
 | Back from fastboot | `fastboot reboot` | boots Android ~30-45 s later |
 
 All three verified working on this unit.

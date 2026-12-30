@@ -2,7 +2,7 @@ Vortex V3 device probe
 generated: 2026-11-16 15:43:07 -05:00
 host:      EDUARDO-DESKTOP
 adb:       Android Debug Bridge version 1.0.41
-device:    VTXV300002554	device
+device:    VTXV300000000	device
 root:      no
 
 ==============================================================================
@@ -27,7 +27,7 @@ google/pixel/pixel:10/QP1A.190711.020/5839501:user/release-keys
 [ro.boot.hardware]: [mt6739]
 [ro.boot.meta_log_disable]: [0]
 [ro.boot.mode]: [normal]
-[ro.boot.serialno]: [VTXV300002554]
+[ro.boot.serialno]: [VTXV300000000]
 [ro.boot.slot]: [a]
 [ro.boot.slot_suffix]: [_a]
 [ro.boot.vbmeta.avb_version]: [1.1]
@@ -655,7 +655,7 @@ Isolated storage, resolved: true
 [gsm.sim.operator.alpha]: [Ztar Mobile]
 [gsm.sim.operator.iso-country]: [us]
 [gsm.sim.operator.numeric]: [310280]
-[gsm.sim.preiccid_0]: [8901280]
+[gsm.sim.preiccid_0]: [8901000]
 [gsm.sim.state]: [LOADED]
 [gsm.sim1.type]: [-1]
 [gsm.version.ril-impl]: [android reference-ril 1.0]

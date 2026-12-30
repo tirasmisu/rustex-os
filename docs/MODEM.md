@@ -1346,7 +1346,7 @@ needs none of that: it is the same AT channel plus a text body, so it can be bui
 and tried entirely from the console.
 
 ```
-sms 9049076345 hello from vortex
+sms 5550100100 hello from vortex
 sms list            # AT+CMGL="ALL"
 sms unread          # AT+CMGL="REC UNREAD"
 ```
@@ -1580,7 +1580,7 @@ v134 is v133 plus a fix to the battery publisher (two processes were writing
 
 ### v135: SMS send worked, and why it never had
 
-**SMS send is proven against the live network.** On v135, `sms 9049076345 vortex
+**SMS send is proven against the live network.** On v135, `sms 5550100100 vortex
 os sms test` returned `+CMGS: 2` and `OK`:
 
 ```

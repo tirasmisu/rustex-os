@@ -20071,17 +20071,17 @@ fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     // Stock does NOT register with `sip:<imsi>@<domain>`. Its captured SIP
     // (device-dump/logcat-stock-mono.txt) uses the MSISDN throughout:
     //
-    //     From: <tel:+13632206146>;tag=a8tGsHaBAA
-    //     To:   <tel:+13632206146>
-    //     Contact: <sip:+13632206146@[2600:381:...]:5060;transport=TCP>
+    //     From: <tel:+15550199999>;tag=a8tGsHaBAA
+    //     To:   <tel:+15550199999>
+    //     Contact: <sip:+15550199999@[2600:381:...]:5060;transport=TCP>
     //
-    // The ISIM IMPI (310280213352775@private.att.net) is the *private* identity
+    // The ISIM IMPI (310000000000000@private.att.net) is the *private* identity
     // used for AKA, not the IMPU this registrar is asked to bind. Registering a
     // sip: URI the core has no record of is one more way to be dropped silently,
     // which is all this anchor has ever done to us.
     //
     // The number comes from the SIM: AT+CNUM returns
-    //     +CNUM: "13632206146","13632206146",129,0,4
+    //     +CNUM: "15550199999","15550199999",129,0,4
     // and IMEI/IMSI here match the stock dump exactly, so this is the right SIM.
     let mut msisdn = [0u8; 20];
     let mut mlen = 0usize;
@@ -20125,8 +20125,8 @@ fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
     }
 
     // IMEI, for Contact's +sip.instance. Stock sends
-    //   ;+sip.instance="<urn:gsma:imei:359401550025545>"
-    // and 359401550025545 is this handset's IMEI (same value in the stock dump).
+    //   ;+sip.instance="<urn:gsma:imei:000000000000000>"
+    // and 000000000000000 is this handset's IMEI (same value in the stock dump).
     // Optional: omitted rather than faked if unreadable.
     let mut imei = [0u8; 20];
     let mut ieln = 0usize;
@@ -20197,7 +20197,7 @@ fn sip_register(tty: isize, log: isize, cmd: &[u8]) {
         let mut d = [0u8; 48];
         let mut k = 0usize;
         // Measured on this handset: stock's ISIM advertises
-        //   310280213352775@private.att.net
+        //   310000000000000@private.att.net
         // (device-dump/logcat-stock-mono.txt, get IMS_ISIM_IMPI, and the
         // [epdg_wo] wosimimpi line). The IMSI-derived form is therefore WRONG for
         // this SIM -- the MNC in the IMSI (280) is the reseller, while the home
@@ -28155,7 +28155,7 @@ fn logd_len() -> usize {
 }
 
 /// The far end's number from an `+ECPI` line. rild masks the number fields
-/// (`+19*****6345`) but logs the SIP identity whole: `<sip:+19049076345;verstat=...>`.
+/// (`+19*****6345`) but logs the SIP identity whole: `<sip:+15550100100;verstat=...>`.
 fn ecpi_peer(line: &[u8], peer: &mut [u8; 24], n: &mut usize) {
     let Some(i) = find_bytes(line, b"sip:") else { return };
     let mut k = 0usize;
@@ -29202,7 +29202,7 @@ fn req_serve(out: isize, log: isize) {
 
 /// Speak the request protocol from the console, exactly as the UI does.
 ///
-/// `ask call 9049076345` proves the socket, the accept, the fork and the dial in
+/// `ask call 5550100100` proves the socket, the accept, the fork and the dial in
 /// one command. Without it the only way to test the UI's dial path is to press a
 /// key, and "the socket never accepted" and "the button is broken" look identical
 /// from the outside.

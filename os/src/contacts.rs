@@ -275,8 +275,8 @@ pub fn update(i: usize, name: &[u8], number: &[u8]) -> bool {
 
 /// Digits only, with a US country code and any trunk prefix dropped.
 ///
-/// This is what makes caller ID work: the network sends `+19049076345` on one
-/// call and a stored number is `9049076345`, and a byte compare says those are
+/// This is what makes caller ID work: the network sends `+15550100100` on one
+/// call and a stored number is `5550100100`, and a byte compare says those are
 /// two different people. Comparing the last ten digits matches both.
 pub fn digits_eq(a: &[u8], b: &[u8]) -> bool {
     let mut da = [0u8; 10];

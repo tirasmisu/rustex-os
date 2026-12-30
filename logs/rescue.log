@@ -5,8 +5,8 @@ window: 1500s -- unplug, hold Power ~20 s, plug back in
     ...waiting 1484s  adb=none  mtk=none
     ...waiting 1469s  adb=none  mtk=none
     ...waiting 1454s  adb=none  mtk=none
-    adb device VTXV300002554 (device) -- trying userspace flash
-    adb VTXV300002554: pushing boot_a.ledfix.pad.img
+    adb device VTXV300000000 (device) -- trying userspace flash
+    adb VTXV300000000: pushing boot_a.ledfix.pad.img
     on-device hash: 2545a55fa2af5ac44e683e5083b2c0476ba32eae1e62008b6d72f8deb9aea72b
     writing boot_a
     conv=1 24+0 records in 24+0 records out 25165824 bytes (24 M) copied, 0.687546 s, 35 M/s

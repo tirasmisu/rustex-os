@@ -118,7 +118,7 @@ Content-Length: 0\r\n\r\n";
     let n = digest_response(
         &w.realm[..w.realm_len],
         &w.nonce[..w.nonce_len],
-        b"+13632206146",
+        b"+15550199999",
         b"sip:ims.mnc410.mcc310.3gppnetwork.org",
         b"REGISTER",
         &key,
